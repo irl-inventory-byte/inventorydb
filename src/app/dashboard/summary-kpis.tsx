@@ -387,9 +387,10 @@ export async function SummaryKpis({
               d.oldestWaitingDays
             )}`
           : "Nothing waiting",
-      href: hubParam
-        ? list({ status: "pending,traveling" })
-        : "/handover/receive",
+      // Always opens the filtered list of items actually waiting to be received (same list a hub page
+      // already opened here) — this used to go to the Receive page instead on the main dashboard, which
+      // is for receiving one item at a time, not for seeing the whole list of what's waiting.
+      href: list({ status: "pending,traveling" }),
     },
     {
       key: "late",
