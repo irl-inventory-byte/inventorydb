@@ -27,8 +27,8 @@ export default async function AttentionPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  // Same roles as the "Need attention" tile on the home page — Admin and IM only.
-  const user = await requireRole("admin", "im");
+  // Admin, IM and Internal can open this page (the user asked for Internal access).
+  const user = await requireRole("admin", "im", "internal");
 
   const sp = await searchParams;
   const minDaysRaw = Number(one(sp.days) || "0");

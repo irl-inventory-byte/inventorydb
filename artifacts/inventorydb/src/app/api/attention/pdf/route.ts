@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 // Same login restriction as the /attention page itself — Admin and IM only.
 export async function GET() {
-  const user = await requireRole("admin", "im");
+  const user = await requireRole("admin", "im", "internal");
 
   const store = storeForAll(user.role);
   const [items, events, people, hubs] = await Promise.all([

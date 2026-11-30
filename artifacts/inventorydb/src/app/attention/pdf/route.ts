@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 // Same login restriction as the /attention page itself — Admin and IM only.
 export async function GET(request: NextRequest) {
-  const user = await requireRole("admin", "im");
+  const user = await requireRole("admin", "im", "internal");
 
   const sp = request.nextUrl.searchParams;
   const minDaysRaw = Number(sp.get("days") || "0");
