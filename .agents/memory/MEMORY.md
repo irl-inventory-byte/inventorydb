@@ -1,1 +1,1 @@
-- [Next.js on Replit proxy](nextjs-on-replit.md) — AUTH_URL behind proxy; firewall blocks Next 16.3.x; dashboard render cache; never mutate read event rows
+- [Next.js on Replit proxy](nextjs-on-replit.md) — AUTH_URL behind proxy; firewall blocks Next 16.3.x; dev run must be a string; dashboard render cache; never mutate read event rows
