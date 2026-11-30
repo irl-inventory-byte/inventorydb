@@ -66,8 +66,8 @@ export function ackByRole(acks: Acknowledgment[], people: Person[], roleFilter: 
 export function ackByDay(acks: Acknowledgment[], people: Person[], roleFilter: "" | "fo" | "ifo" | "internal" = ""): AckBucket[] {
   const roleOf = new Map(people.map((p) => [p.person_id, p.role]));
   const buckets = new Map<string, AckBucket>();
-  const dayLabel = (iso: string) =>
-    new Date(`${iso}T00:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
+  const fmt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
+  const dayLabel = (iso: string) => fmt.format(new Date(`${iso}T00:00:00+05:30`));
   for (const a of acks) {
     const role = roleOf.get(a.to_id);
     if (role !== "fo" && role !== "ifo" && role !== "internal") continue;

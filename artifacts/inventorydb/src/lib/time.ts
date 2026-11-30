@@ -25,9 +25,12 @@ export function istHour(d: Date): number {
   return new Date(d.getTime() + IST_OFFSET_MS).getUTCHours();
 }
 
+// Built once: creating a formatter on every call (toLocaleString) was a large share of dashboard CPU time.
+const IST_DATE_TIME = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+
 /** A stored timestamp as a readable IST date and time for the screen, whatever format it was saved in. */
 export function formatIst(value: string): string {
   const t = Date.parse(value);
   if (Number.isNaN(t)) return value || "—";
-  return new Date(t).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+  return IST_DATE_TIME.format(new Date(t));
 }

@@ -6,10 +6,11 @@ import MultiSelect from "../inventory/MultiSelect";
 import { n } from "./charts";
 import styles from "./dashboard.module.css";
 
-const shortDate = (iso: string) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const when = (ts: string) =>
-  ts ? new Date(Date.parse(ts)).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Kolkata" }) : "Never";
+// Formatters built once (creating one per call was a big share of dashboard CPU time).
+const SHORT_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const WHEN = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Kolkata" });
+const shortDate = (iso: string) => SHORT_DATE.format(new Date(`${iso}T00:00:00Z`));
+const when = (ts: string) => (ts ? WHEN.format(new Date(Date.parse(ts))) : "Never");
 const daysSince = (ts: string, now: Date) => (ts ? Math.floor((now.getTime() - Date.parse(ts)) / 86_400_000) : null);
 
 const TOP = 10;

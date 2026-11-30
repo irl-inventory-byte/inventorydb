@@ -320,7 +320,10 @@ export class SupabaseBackend implements TableBackend {
 
   /** All rows, oldest first; reuses the kept copy when the table has not changed since. */
   async readAll(tab: TabName): Promise<Row[]> {
-    if (tab === "events") return (await this.readEvents()).map((r) => ({ ...r }));
+    // Events (~350K rows): a new array but the SAME row objects, not a copy of every row. Copying every
+    // event on every read cost a lot of CPU and memory per page. Nothing in the app edits event rows it read
+    // (new events are always new objects), so sharing them is safe; the array itself is still a fresh copy.
+    if (tab === "events") return (await this.readEvents()).slice();
 
     // Counter BEFORE rows: a write that lands in between makes the next read fetch again.
     const map = await this.readVersions();

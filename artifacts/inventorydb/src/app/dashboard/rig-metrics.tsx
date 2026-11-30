@@ -36,9 +36,10 @@ const rigLink = (id: string) => (
     {id}
   </Link>
 );
+const IST_DAY = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 const dateOnly = (v: string) => {
   const t = Date.parse(v);
-  return Number.isFinite(t) ? new Date(t).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" }) : "—";
+  return Number.isFinite(t) ? IST_DAY.format(new Date(t)) : "—";
 };
 const rigWord = (c: number) => `${n(c)} rig${c === 1 ? "" : "s"}`;
 

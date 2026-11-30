@@ -1,5 +1,6 @@
 import { TABS, type Row, type TabName } from "../schema";
 import type { DeleteItemResult, TableBackend } from "./backend";
+import { bumpDataVersion } from "./version";
 
 /**
  * Wraps a backend (Google Sheets) so the same tab is not downloaded again and again.
@@ -49,6 +50,7 @@ export class CachedBackend implements TableBackend {
   deleteRow?: (tab: TabName, id: string) => Promise<void>;
 
   private clear(...tabs: TabName[]) {
+    bumpDataVersion();
     for (const t of tabs) {
       this.cache.delete(t);
       this.inFlight.delete(t);
@@ -60,7 +62,9 @@ export class CachedBackend implements TableBackend {
     this.clear(tab);
   }
 
-  private copy(rows: Row[]): Row[] {
+  private copy(rows: Row[], tab?: TabName): Row[] {
+    // Events are shared row objects (see SupabaseBackend.readAll): only the array is copied.
+    if (tab === "events") return rows.slice();
     return rows.map((r) => ({ ...r }));
   }
 
@@ -75,7 +79,7 @@ export class CachedBackend implements TableBackend {
 
   async readAll(tab: TabName): Promise<Row[]> {
     const hit = this.cache.get(tab);
-    if (hit && Date.now() - hit.at < TTL_MS) return this.copy(hit.rows);
+    if (hit && Date.now() - hit.at < TTL_MS) return this.copy(hit.rows, tab);
 
     let pending = this.inFlight.get(tab);
     if (!pending) {
@@ -95,31 +99,35 @@ export class CachedBackend implements TableBackend {
       );
       this.inFlight.set(tab, pending);
     }
-    return this.copy(await pending);
+    return this.copy(await pending, tab);
   }
 
   // Writes go to the backend first. On success the cached copy is updated in place (write-through), so the
   // page shown right after a send, receive or correction does not download the whole tab again. If the
   // write fails, the copy is dropped and the next read is fresh.
   async append(tab: TabName, rows: Row[]) {
+    bumpDataVersion();
     try {
       await this.inner.append(tab, rows);
     } catch (err) {
       this.clear(tab);
       throw err;
     }
+    bumpDataVersion(); // again after the write, so nothing computed during it is reused
     const hit = this.cache.get(tab);
     if (hit && !this.inFlight.has(tab)) hit.rows.push(...this.copy(rows));
     else this.clear(tab);
   }
 
   async upsert(tab: TabName, rows: Row[]) {
+    bumpDataVersion();
     try {
       await this.inner.upsert(tab, rows);
     } catch (err) {
       this.clear(tab);
       throw err;
     }
+    bumpDataVersion(); // again after the write, so nothing computed during it is reused
     const hit = this.cache.get(tab);
     if (!hit || this.inFlight.has(tab)) {
       this.clear(tab);

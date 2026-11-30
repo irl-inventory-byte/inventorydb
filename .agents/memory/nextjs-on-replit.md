@@ -11,3 +11,8 @@ description: Why the Next app needs AUTH_URL and npm (not pnpm), and the package
 ## Production memory (inventorydb)
 - The app holds the whole events history (~350K rows) in memory; the dashboard spends ~10s CPU per load regardless of host (user confirmed it was equally slow on Vercel).
 - Node's default heap limit crashed the Reserved VM (OOM at ~925 MB heap). **Why:** default heap is a fraction of RAM. **How to apply:** keep the start script that sets --max-old-space-size from machine RAM; recommend ≥4 GB VMs.
+
+## Dashboard render cache (single-process VM)
+- The dashboard is reused for 60s per user+role+filters (`cachedRender`); any write through the store bumps a data version that drops all kept results.
+- **Why:** on a Reserved VM one Node process handles everything; a 5–25s dashboard render blocked every other user's click and froze prod. Vercel hid this with parallel instances.
+- **How to apply:** any new heavy page should use the same helper; any new write path must go through the store (CachedBackend) so the version bumps. Event rows are shared, not copied, per read — never mutate an event row you read.

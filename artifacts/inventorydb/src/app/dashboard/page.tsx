@@ -29,6 +29,7 @@ import { ackAvgResponseMinutes, ackByCity, ackByDay, ackByHour, ackByRole, forma
 import AckChart from "./AckChart";
 import { inactiveRigs } from "@/lib/rig-metrics";
 import { getStore } from "@/lib/store";
+import { cachedRender } from "@/lib/page-cache";
 import { MonthlyReportCard } from "./monthly-report";
 import { buildMonthlyReport, pickFilter } from "@/lib/monthly-report";
 import type { Item } from "@/lib/schema";
@@ -70,7 +71,8 @@ function cardColorOf(raw: string): string {
 const days = (d: number | null) => (d === null ? "—" : d === 0 ? "today" : `${d}d`);
 
 /** A time as an IST date, e.g. "8 Oct 2026". */
-const istDay = (t: number) => new Date(t).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+const IST_DAY = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+const istDay = (t: number) => IST_DAY.format(new Date(t));
 
 // One row in the "Needs attention" table.
 interface Attention {
@@ -256,7 +258,29 @@ const HOURLY_KEYS = ["htype", "hperson", "hcity", "hrole", "hfrom", "hto"];
 const MOVE_KEYS = ["mtype", "mperson", "mcity", "mrole", "mfrom", "mto"];
 const TYPE_LABELS: Record<string, string> = { sd_card: "SD cards", rig: "Rigs", mobile: "Mobiles", power_bank: "Power Banks" };
 
-export default async function DashboardPage({ searchParams }: { searchParams: Record<string, string | string[] | undefined> | Promise<Record<string, string | string[] | undefined>> }) {
+type DashboardSearchParams = Record<string, string | string[] | undefined>;
+
+// How long a worked-out dashboard is reused (see lib/page-cache.ts). Anything saved in the app clears it at once.
+const DASHBOARD_CACHE_MS = 60_000;
+
+export default async function DashboardPage({ searchParams }: { searchParams: DashboardSearchParams | Promise<DashboardSearchParams> }) {
+  const user = await requireRole();
+  const sp = await searchParams;
+  // Everything the page depends on: who is looking (and in which role) and every filter in the URL.
+  const key = JSON.stringify([
+    "dashboard",
+    user.email ?? "",
+    user.name ?? "",
+    user.role,
+    user.primaryRole,
+    user.secondaryRole ?? "",
+    user.personId ?? "",
+    Object.entries(sp).sort(([a], [b]) => a.localeCompare(b)),
+  ]);
+  return cachedRender(key, DASHBOARD_CACHE_MS, () => renderDashboard({ searchParams: sp }));
+}
+
+async function renderDashboard({ searchParams }: { searchParams: DashboardSearchParams | Promise<DashboardSearchParams> }) {
   const user = await requireRole();
   const sp = await searchParams;
   // Filter values: a multi-select sends ?x=a&x=b, links carry "a,b"; both are read as a list.

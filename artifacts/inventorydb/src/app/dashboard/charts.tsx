@@ -2,9 +2,11 @@ import Link from "next/link";
 import type { ActivityDay } from "@/lib/dashboard";
 import styles from "./dashboard.module.css";
 
-export const n = (v: number) => v.toLocaleString("en-IN");
-const shortDate = (iso: string) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+// Formatters built once (creating one per call was a big share of dashboard CPU time).
+const NUM = new Intl.NumberFormat("en-IN");
+const SHORT_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+export const n = (v: number) => NUM.format(v);
+const shortDate = (iso: string) => SHORT_DATE.format(new Date(`${iso}T00:00:00Z`));
 
 export interface BarRow {
   key: string;

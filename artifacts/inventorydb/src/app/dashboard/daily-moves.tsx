@@ -7,8 +7,8 @@ import DateRangeInputs from "./DateRangeInputs";
 import { n } from "./charts";
 import styles from "./dashboard.module.css";
 
-const shortDate = (iso: string) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const SHORT_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const shortDate = (iso: string) => SHORT_DATE.format(new Date(`${iso}T00:00:00Z`));
 const dayNum = (iso: string) => String(Number(iso.slice(8, 10)));
 
 // Round a maximum up to 1, 2, 5 x 10^n so the axis ticks are clean numbers.

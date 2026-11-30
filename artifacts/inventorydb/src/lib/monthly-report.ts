@@ -89,8 +89,8 @@ export function pickFilter(get: (k: string) => string | undefined, now: Date): R
   };
 }
 
-const niceDay = (d: string) =>
-  new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const NICE_DAY = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const niceDay = (d: string) => NICE_DAY.format(new Date(`${d}T00:00:00Z`));
 
 /** "1 Oct 2026 – 24 Oct 2026". */
 export const periodLabel = (f: ReportFilter) => (f.from === f.to ? niceDay(f.from) : `${niceDay(f.from)} – ${niceDay(f.to)}`);
