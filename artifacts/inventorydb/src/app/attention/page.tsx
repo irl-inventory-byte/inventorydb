@@ -8,6 +8,7 @@ import { getStore } from "@/lib/store";
 import { formatIst } from "@/lib/time";
 import { buildAttentionReport, filterDelayed, filterOptions, howLong, type AttentionFilters } from "@/lib/attention";
 import { one } from "@/lib/labels";
+import Pager, { pageOf } from "../Pager";
 import { addDelayNote, deleteDelayNote } from "../dashboard/actions";
 import styles from "../dashboard/dashboard.module.css";
 import { Icon } from "../dashboard/icons";
@@ -55,6 +56,8 @@ export default async function AttentionPage({
   const delayNotes = await getStore().list("delay_notes").catch(() => [] as DelayNote[]);
   const delayNoteLog = delayNotes.slice().sort((a, b) => Date.parse(b.recorded_at || "0") - Date.parse(a.recorded_at || "0"));
   // Latest note per item_id — delayNoteLog is already newest-first, so the first one seen per item wins.
+  // Only one page of the notes log is sent to the browser (it had 1,000+ rows).
+  const notesPage = pageOf(delayNoteLog, sp.dnpage, 50);
   const latestNoteByItem = new Map<string, (typeof delayNoteLog)[number]>();
   for (const note of delayNoteLog) if (!latestNoteByItem.has(note.item_id)) latestNoteByItem.set(note.item_id, note);
 
@@ -337,9 +340,10 @@ export default async function AttentionPage({
         )}
 
         {delayNoteLog.length > 0 && (
-          <section className={styles.card} aria-label="Delay notes log" style={{ minWidth: 0 }}>
+          <section className={styles.card} id="delay-notes" aria-label="Delay notes log" style={{ minWidth: 0, scrollMarginTop: 80 }}>
             <h2>Delay notes ({delayNoteLog.length})</h2>
             <p className={styles.muted}>Every note saved above, against an individual item — newest first.</p>
+            <Pager path="/attention" params={sp} param="dnpage" anchor="delay-notes" page={notesPage.page} pages={notesPage.pages} start={notesPage.start} shown={notesPage.rows.length} total={notesPage.total} />
             <div className={styles.tableScroll} style={{ maxHeight: "360px", maxWidth: "100%", overflowY: "auto", overflowX: "auto" }}>
               <table className={styles.table}>
                 <thead>
@@ -355,7 +359,7 @@ export default async function AttentionPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {delayNoteLog.map((note) => (
+                  {notesPage.rows.map((note) => (
                     <tr key={note.note_id}>
                       <td>{note.recorded_at ? formatIst(note.recorded_at) : "—"}</td>
                       <td>{note.item_type || "—"}</td>

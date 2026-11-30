@@ -1,4 +1,5 @@
 import Link from "next/link";
+import Pager, { pageOf } from "../Pager";
 import type { CSSProperties, ReactNode } from "react";
 import { ROLE_LABELS } from "@/lib/labels";
 import { istDate } from "@/lib/time";
@@ -65,9 +66,26 @@ function Leader({ label, who, value }: { label: string; who: string; value: stri
   );
 }
 
-function RigQcTable({ rows, mode }: { rows: RigQcCount[]; mode: "fail" | "pass" }) {
+type Params = Record<string, string | string[] | undefined>;
+const RIG_PAGE_SIZE = 50; // rows per page for the long rig tables; only one page is sent to the browser
+
+/** One page of `rows` plus its pager, kept under its own ?param= and #anchor. */
+function paged<T>(rows: T[], params: Params, param: string, anchor: string) {
+  const pg = pageOf(rows, params[param], RIG_PAGE_SIZE);
+  const pager = (
+    <Pager path="/dashboard" params={params} param={param} anchor={anchor} page={pg.page} pages={pg.pages} start={pg.start} shown={pg.rows.length} total={pg.total} />
+  );
+  return { ...pg, pager };
+}
+
+function RigQcTable({ rows: allRows, mode, params }: { rows: RigQcCount[]; mode: "fail" | "pass"; params: Params }) {
+  const anchor = mode === "fail" ? "qc-failed" : "qc-passed";
+  const pg = paged(allRows, params, mode === "fail" ? "qfpage" : "qppage", anchor);
+  const rows = pg.rows;
   if (!rows.length) return <p className={styles.muted}>{mode === "fail" ? "No rig has failed QC yet." : "No rig has passed QC yet."}</p>;
   return (
+    <div id={anchor} style={{ scrollMarginTop: 80 }}>
+    {pg.pager}
     <div className={styles.tableScroll} style={SCROLL} tabIndex={0} role="region" aria-label={mode === "fail" ? "Most QC failed rigs" : "Most QC passed rigs"}>
       <table className={styles.table}>
         <thead>
@@ -82,7 +100,7 @@ function RigQcTable({ rows, mode }: { rows: RigQcCount[]; mode: "fail" | "pass" 
         <tbody>
           {rows.map((r, idx) => (
             <tr key={r.item_id}>
-              <td>{idx + 1}</td>
+              <td>{pg.start + idx + 1}</td>
               <td>{rigLink(r.item_id)}</td>
               <td style={{ ...R, fontWeight: 700, color: mode === "fail" ? RED : GREEN }}>{n(mode === "fail" ? r.fail : r.pass)}</td>
               <td style={R}>{n(mode === "fail" ? r.pass : r.fail)}</td>
@@ -94,6 +112,7 @@ function RigQcTable({ rows, mode }: { rows: RigQcCount[]; mode: "fail" | "pass" 
           ))}
         </tbody>
       </table>
+    </div>
     </div>
   );
 }
@@ -112,6 +131,7 @@ export function RigMetrics({
   qcKeep = {},
   san = "",
   sanKeep = {},
+  params = {},
 }: {
   items: Item[];
   events: ItemEvent[];
@@ -126,6 +146,7 @@ export function RigMetrics({
   qcKeep?: Record<string, string>; // other query params to preserve when the QC date filter is submitted
   san?: "" | "yes" | "no"; // Sanitization table filter: "" = all, otherwise narrows to that result
   sanKeep?: Record<string, string>; // other query params to preserve when the Sanitization filter is clicked
+  params?: Params; // current dashboard search params, kept by the table pagers
 }) {
   const rigs = items.filter((i) => i.item_type === "rig");
   const rigIds = new Set(rigs.map((i) => i.item_id));
@@ -177,6 +198,9 @@ export function RigMetrics({
   // 6
   const noHardware = noHardwareFor(rigs, rigEvents, hardwareUpdates, people, now, NO_HARDWARE_DAYS);
 
+  const fieldPg = paged(field, params, "flpage", "fo-leaderboard");
+  const noHwPg = paged(noHardware, params, "nhpage", "no-hardware");
+
   // 7. Sanitization, per rig
   const sanitization = sanitizationList(rigs, hardwareUpdates);
   const sanitizedYes = sanitization.filter((r) => r.status === "Yes").length;
@@ -214,9 +238,13 @@ export function RigMetrics({
             Showing {san === "yes" ? "sanitized" : "not sanitized"} rigs only. <Link href={sanLink("")}>Show all →</Link>
           </p>
         )}
-        {sanitizationShown.length === 0 ? (
+        {(() => {
+          const pg = paged(sanitizationShown, params, "sanpage", "sanitization-table");
+          return sanitizationShown.length === 0 ? (
           <p className={styles.muted}>No rigs match.</p>
         ) : (
+          <div id="sanitization-table" style={{ scrollMarginTop: 80 }}>
+          {pg.pager}
           <div className={styles.tableScroll} style={SCROLL} tabIndex={0} role="region" aria-label="Sanitization by rig">
             <table className={styles.table}>
               <thead>
@@ -229,9 +257,9 @@ export function RigMetrics({
                 </tr>
               </thead>
               <tbody>
-                {sanitizationShown.map((r, idx) => (
+                {pg.rows.map((r, idx) => (
                   <tr key={r.item_id}>
-                    <td>{idx + 1}</td>
+                    <td>{pg.start + idx + 1}</td>
                     <td>{rigLink(r.item_id)}</td>
                     <td style={{ fontWeight: 600, color: r.status === "Yes" ? GREEN : r.status === "No" ? RED : undefined }}>{r.status}</td>
                     <td>{r.recordedBy || "—"}</td>
@@ -241,7 +269,9 @@ export function RigMetrics({
               </tbody>
             </table>
           </div>
-        )}
+          </div>
+        );
+        })()}
         <p className={styles.muted}>From each rig&apos;s latest Sanitization hardware update (Yes / No).</p>
       </Card>
 
@@ -325,10 +355,10 @@ export function RigMetrics({
       {/* 1 + 2. MOST FAILED / MOST PASSED RIGS */}
       <div className={styles.chartRow}>
         <Card title="Most QC failed rigs" note={`${rigWord(failed.length)} with a Fail`}>
-          <RigQcTable rows={failed} mode="fail" />
+          <RigQcTable rows={failed} mode="fail" params={params} />
         </Card>
         <Card title="Most QC passed rigs" note={`${rigWord(passed.length)} with a Pass`}>
-          <RigQcTable rows={passed} mode="pass" />
+          <RigQcTable rows={passed} mode="pass" params={params} />
         </Card>
       </div>
 
@@ -337,6 +367,8 @@ export function RigMetrics({
         {field.length === 0 ? (
           <p className={styles.muted}>No rigs have been checked out to an FO or IFO yet.</p>
         ) : (
+          <>
+          <div id="fo-leaderboard" style={{ scrollMarginTop: 80 }}>{fieldPg.pager}</div>
           <div className={styles.tableScroll} style={SCROLL} tabIndex={0} role="region" aria-label="FO and IFO leaderboard table">
             <table className={styles.table} style={{ minWidth: 860 }}>
               <thead>
@@ -354,12 +386,12 @@ export function RigMetrics({
                 </tr>
               </thead>
               <tbody>
-                {field.map((p, idx) => {
+                {fieldPg.rows.map((p, idx) => {
                   const person = personById.get(p.person_id);
                   const rate = passRate(p);
                   return (
                     <tr key={p.person_id}>
-                      <td>{idx + 1}</td>
+                      <td>{fieldPg.start + idx + 1}</td>
                       <td>{nameOf(p.person_id)}</td>
                       <td>{person ? ROLE_LABELS[person.role] : "—"}</td>
                       <td>{person?.hub ? (hubCity.get(person.hub) ?? person.hub) : "—"}</td>
@@ -377,6 +409,7 @@ export function RigMetrics({
               </tbody>
             </table>
           </div>
+          </>
         )}
         <p className={styles.muted}>
           When an FO or IFO checks a rig back in, the next QC result on that rig counts for them. Pass rate = QC pass ÷
@@ -422,6 +455,8 @@ export function RigMetrics({
           {noHardware.length === 0 ? (
             <p className={styles.muted}>Every rig in use had a hardware-team event in the last {NO_HARDWARE_DAYS} days.</p>
           ) : (
+            <>
+            <div id="no-hardware" style={{ scrollMarginTop: 80 }}>{noHwPg.pager}</div>
             <div className={styles.tableScroll} style={SCROLL} tabIndex={0} role="region" aria-label="Rigs with no hardware check for a long time">
               <table className={styles.table}>
                 <thead>
@@ -433,7 +468,7 @@ export function RigMetrics({
                   </tr>
                 </thead>
                 <tbody>
-                  {noHardware.map((r) => (
+                  {noHwPg.rows.map((r) => (
                     <tr key={r.item_id}>
                       <td>{rigLink(r.item_id)}</td>
                       <td>
@@ -447,6 +482,7 @@ export function RigMetrics({
                 </tbody>
               </table>
             </div>
+            </>
           )}
           <p className={styles.muted}>
             No hardware-team event (sent to, received by or back from hardware, or a hardware update) for more than{" "}

@@ -30,6 +30,7 @@ import AckChart from "./AckChart";
 import { inactiveRigs } from "@/lib/rig-metrics";
 import { getStore } from "@/lib/store";
 import { cachedRender } from "@/lib/page-cache";
+import Pager, { pageOf } from "../Pager";
 import { MonthlyReportCard } from "./monthly-report";
 import { buildMonthlyReport, pickFilter } from "@/lib/monthly-report";
 import type { Item } from "@/lib/schema";
@@ -262,6 +263,9 @@ type DashboardSearchParams = Record<string, string | string[] | undefined>;
 
 // How long a worked-out dashboard is reused (see lib/page-cache.ts). Anything saved in the app clears it at once.
 const DASHBOARD_CACHE_MS = 60_000;
+// Rows per page for the long tables (delay notes log, field usage "All" list).
+const NOTES_PAGE_SIZE = 50;
+const USAGE_PAGE_SIZE = 100;
 
 export default async function DashboardPage({ searchParams }: { searchParams: DashboardSearchParams | Promise<DashboardSearchParams> }) {
   const user = await requireRole();
@@ -1337,6 +1341,8 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
   // delayNoteLog is already newest-first, so the first one seen per item wins.
   const latestNoteByItem = new Map<string, (typeof delayNoteLog)[number]>();
   for (const note of delayNoteLog) if (!latestNoteByItem.has(note.item_id)) latestNoteByItem.set(note.item_id, note);
+  // Only one page of the notes log is sent to the browser (it had 1,000+ rows).
+  const notesPage = pageOf(delayNoteLog, sp.dnpage, NOTES_PAGE_SIZE);
   // "Moved per day" and "Moved per hour of day": each has its own Items, Person, City and Role filters, and
   // several values can be ticked in each (?mperson=a&mperson=b, kept in links as "a,b"). Items: empty = all
   // the types this login can see. Default range: the last 14 days.
@@ -2023,6 +2029,7 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
             qcTo={qcTo}
             qcKeep={qcKeep}
             sanKeep={sanKeep}
+            params={sp}
           />
         )}
 
@@ -2247,6 +2254,9 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
           hubNames={new Map(hubs.map((h) => [h.hub_id, h.name]))}
           keep={usageKeep}
           now={now}
+          allPageRaw={sp.fupage}
+          allPageSize={USAGE_PAGE_SIZE}
+          params={sp}
         />
 
         <div style={{ display: "grid", gap: 20 }}>
@@ -2516,8 +2526,9 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
             {/* DELAY NOTES LOG — every note saved above (against an individual delayed item), in its own
                 table: Date, Item type, Item ID, Person, With whom, Note. Newest first. */}
             {delayNoteLog.length > 0 && (
-              <div style={{ marginTop: 24, paddingTop: 20, borderTop: "1px solid var(--border)" }}>
+              <div id="delay-notes" style={{ marginTop: 24, paddingTop: 20, borderTop: "1px solid var(--border)", scrollMarginTop: 80 }}>
                 <h3 style={{ margin: "0 0 10px" }}>Delay notes ({delayNoteLog.length})</h3>
+                <Pager path="/dashboard" params={sp} param="dnpage" anchor="delay-notes" page={notesPage.page} pages={notesPage.pages} start={notesPage.start} shown={notesPage.rows.length} total={notesPage.total} />
                 <div
                   className={styles.tableScroll}
                   role="region"
@@ -2536,7 +2547,7 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
                       </tr>
                     </thead>
                     <tbody>
-                      {delayNoteLog.map((note) => (
+                      {notesPage.rows.map((note) => (
                         <tr key={note.note_id}>
                           <td>{note.recorded_at ? formatIst(note.recorded_at) : "—"}</td>
                           <td>{note.item_type || "—"}</td>

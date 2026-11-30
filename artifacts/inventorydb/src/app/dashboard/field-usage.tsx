@@ -5,6 +5,7 @@ import { modelLabel, type FieldUsage, type UsageRow } from "@/lib/field-usage";
 import MultiSelect from "../inventory/MultiSelect";
 import { n } from "./charts";
 import styles from "./dashboard.module.css";
+import Pager, { pageOf } from "../Pager";
 
 // Formatters built once (creating one per call was a big share of dashboard CPU time).
 const SHORT_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
@@ -55,6 +56,9 @@ export function FieldUsageCard({
   hubNames,
   keep,
   now,
+  allPageRaw,
+  allPageSize = 100,
+  params = {},
 }: {
   unit: string; // "rigs", "SD cards", "mobiles"
   usage: FieldUsage;
@@ -72,6 +76,9 @@ export function FieldUsageCard({
   hubNames: Map<string, string>; // hub_id → name
   keep: Record<string, string>; // other dashboard settings
   now: Date;
+  allPageRaw?: string | string[]; // ?fupage= — which page of the "All" list to show
+  allPageSize?: number;
+  params?: Record<string, string | string[] | undefined>; // current dashboard search params, kept by the pager
 }) {
   const { used, never } = usage;
   const most = used.slice(0, TOP);
@@ -268,11 +275,24 @@ export function FieldUsageCard({
         </div>
 
         {(used.length > TOP || never.length > TOP) && (
-          <details className={styles.details}>
+          <details className={styles.details} id="field-usage-all" open={allPageRaw !== undefined} style={{ scrollMarginTop: 80 }}>
             <summary>
               All {n(used.length + never.length)} {unit}, most used first
             </summary>
-            {table([...used, ...never], true)}
+            {(() => {
+              // Only one page of this list is sent to the browser (it had 1,500+ rows).
+              const all = pageOf([...used, ...never], allPageRaw, allPageSize);
+              const pager = (
+                <Pager path="/dashboard" params={params} param="fupage" anchor="field-usage-all" page={all.page} pages={all.pages} start={all.start} shown={all.rows.length} total={all.total} />
+              );
+              return (
+                <>
+                  {pager}
+                  {table(all.rows, true)}
+                  {pager}
+                </>
+              );
+            })()}
           </details>
         )}
       </div>
