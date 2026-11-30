@@ -23,7 +23,7 @@ args = [ "bash", "-c", "cd artifacts/inventorydb && npm ci && npm run build" ]
 NODE_ENV = "production"
 
 [services.production.run]
-args = [ "bash", "-c", "cd artifacts/inventorydb && export AUTH_URL=\"${AUTH_URL:-https://${REPLIT_DOMAINS%%,*}}\" && exec npm start" ]
+args = [ "bash", "artifacts/inventorydb/scripts/start-prod.sh" ]
 
 [services.production.run.env]
 PORT = "5000"

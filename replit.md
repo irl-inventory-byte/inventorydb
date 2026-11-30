@@ -6,7 +6,7 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 
 - App lives in `artifacts/inventorydb` (Next.js 16 App Router, React 19, Auth.js v5). Managed with **npm** (own `package-lock.json`), not pnpm — it is excluded from the pnpm workspace in `pnpm-workspace.yaml`.
 - Dev: workflow `artifacts/inventorydb: web` runs `next dev -p 5000 -H 0.0.0.0` with `AUTH_URL` derived from `$REPLIT_DEV_DOMAIN`.
-- Production (autoscale): build `npm ci && npm run build`, run `npm start` on port 5000 with `AUTH_URL` derived from the first entry of `$REPLIT_DOMAINS` unless `AUTH_URL` is set explicitly.
+- Production (Reserved VM): build `npm ci && npm run build`, run `scripts/start-prod.sh` → `npm start` on port 5000. The script sets `AUTH_URL` from the first entry of `$REPLIT_DOMAINS` (unless set) and raises Node's heap to ~75% of machine RAM — the app keeps the full events history in memory and crashed with the default heap limit.
 - Install deps: `cd artifacts/inventorydb && npm ci`.
 
 ## Stack

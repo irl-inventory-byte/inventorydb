@@ -7,3 +7,7 @@ description: Why the Next app needs AUTH_URL and npm (not pnpm), and the package
 **How to apply:** keep AUTH_URL injected in both dev and prod commands; if a custom domain is added, set AUTH_URL explicitly in production.
 - Workflow dev `run` must be a plain string; an args array with bash -c lost the env export.
 - Replit's package firewall blocks Next 16.3.x and 16.4.0 (critical CVE); 16.4.3+ allowed.
+
+## Production memory (inventorydb)
+- The app holds the whole events history (~350K rows) in memory; the dashboard spends ~10s CPU per load regardless of host (user confirmed it was equally slow on Vercel).
+- Node's default heap limit crashed the Reserved VM (OOM at ~925 MB heap). **Why:** default heap is a fraction of RAM. **How to apply:** keep the start script that sets --max-old-space-size from machine RAM; recommend ≥4 GB VMs.
