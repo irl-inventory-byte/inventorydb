@@ -1,4 +1,5 @@
 import type { Cell, SheetData } from "./xlsx";
+import { istDay, timeOf } from "./time";
 import { QC_LABELS, ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { HardwareUpdate, Hub, Item, ItemEvent, Person, QcCheck, Status } from "./schema";
 
@@ -60,7 +61,7 @@ export function pickMonth(raw: string | undefined, now: Date): string {
 }
 
 /** "2026-10-24" for an instant, in India time. */
-export const dayKey = (t: number) => new Date(t + IST_OFFSET_MS).toISOString().slice(0, 10);
+export const dayKey = (t: number) => istDay(t);
 
 /** The report's filters. Empty person / city / type = everyone / every city / every type. */
 export interface ReportFilter {
@@ -150,7 +151,7 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     .filter(Boolean)
     .join(" · ");
   const inPeriod = (v: string) => {
-    const t = Date.parse(v);
+    const t = timeOf(v);
     if (!Number.isFinite(t)) return false;
     const d = dayKey(t);
     return d >= filter.from && d <= filter.to;
@@ -177,7 +178,7 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     return Number.isFinite(t) ? { date: new Date(t) } : v || "";
   };
 
-  const monthEvents = events.filter((e) => inPeriod(e.occurred_at)).sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const monthEvents = events.filter((e) => inPeriod(e.occurred_at)).sort((a, b) => timeOf(a.occurred_at) - timeOf(b.occurred_at));
   const types = filter.type
     ? [filter.type]
     : TYPES.filter((t) => input.items.some((i) => typeOf(i) === t));

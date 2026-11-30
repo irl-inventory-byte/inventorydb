@@ -1,5 +1,5 @@
 import type { Hub, ItemEvent, Person } from "./schema";
-import { istDate } from "./time";
+import { istDate, istDay, istHourOf, timeOf } from "./time";
 
 const DAY = 86_400_000;
 
@@ -107,8 +107,8 @@ export function dailyMoves(
     index.set(day.date, day);
   }
   for (const e of events) {
-    const at = Date.parse(e.occurred_at);
-    const day = Number.isNaN(at) ? undefined : index.get(istDate(new Date(at)));
+    const at = timeOf(e.occurred_at);
+    const day = Number.isNaN(at) ? undefined : index.get(istDay(at));
     if (!day || !match(e)) continue;
     if (e.action === "check_out") day.sent++;
     else if (e.action === "receive") day.received++;
@@ -129,9 +129,9 @@ export function moveFilterOptions(events: ItemEvent[], hubs: Hub[], people: Pers
   const personIds = new Map<string, string>();
   const cities = new Set<string>();
   for (const e of events) {
-    const at = Date.parse(e.occurred_at);
+    const at = timeOf(e.occurred_at);
     if (Number.isNaN(at)) continue;
-    const day = istDate(new Date(at));
+    const day = istDay(at);
     if (day < range.from || day > range.to) continue;
     if (e.action !== "check_out" && e.action !== "receive") continue;
     for (const [id, label] of [
@@ -178,12 +178,11 @@ export function hourlyMoves(
   const out: MoveHour[] = Array.from({ length: 24 }, (_, hour) => ({ hour, sent: 0, received: 0 }));
   for (const e of events) {
     if (e.action !== "check_out" && e.action !== "receive") continue;
-    const at = Date.parse(e.occurred_at);
+    const at = timeOf(e.occurred_at);
     if (Number.isNaN(at)) continue;
-    const ist = new Date(at + 5.5 * 3_600_000);
-    const day = ist.toISOString().slice(0, 10);
+    const day = istDay(at);
     if (day < range.from || day > range.to || !match(e)) continue;
-    const slot = out[ist.getUTCHours()];
+    const slot = out[istHourOf(at)];
     if (e.action === "check_out") slot.sent++;
     else slot.received++;
   }

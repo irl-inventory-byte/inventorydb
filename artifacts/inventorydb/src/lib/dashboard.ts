@@ -1,5 +1,5 @@
 import { findInconsistencies, type Inconsistency } from "./consistency";
-import { istDate } from "./time";
+import { istDate, timeOf } from "./time";
 import { OUT_STATUSES, STATUSES, type Hub, type Item, type ItemEvent, type Person, type Role, type Status } from "./schema";
 
 export interface DashboardOptions {
@@ -101,7 +101,7 @@ export function computeDashboard(
   // Most recent event time per card, used for "how long has it been out".
   const lastAt = new Map<string, number>();
   for (const e of events) {
-    const t = Date.parse(e.occurred_at);
+    const t = timeOf(e.occurred_at);
     if (!Number.isNaN(t) && t > (lastAt.get(e.item_id) ?? -Infinity)) lastAt.set(e.item_id, t);
   }
   const ageDays = (item: Item): number | null => {

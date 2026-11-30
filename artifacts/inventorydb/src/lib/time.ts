@@ -8,9 +8,47 @@ export function istTimestamp(d: Date = new Date()): string {
   return new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 19) + "+05:30";
 }
 
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+
+// Dashboards turn ~350K event times into India days several times per render. Building a Date and calling
+// toISOString for each one was the single biggest cost, so the day text is worked out once per day number
+// and reused, and parsed timestamps are remembered (event rows are shared, so the same strings repeat).
+const dayText = new Map<number, string>();
+const parsedTimes = new Map<string, number>();
+const MAX_PARSED = 1_500_000; // safety cap; the map is simply emptied when it gets this big
+
+/** Date.parse, remembered per string. NaN for text that is not a date. */
+export function timeOf(value: string): number {
+  let t = parsedTimes.get(value);
+  if (t === undefined) {
+    t = Date.parse(value);
+    if (parsedTimes.size >= MAX_PARSED) parsedTimes.clear();
+    parsedTimes.set(value, t);
+  }
+  return t;
+}
+
+/** The IST calendar date, YYYY-MM-DD, of an instant given in milliseconds. Fast: no Date per call. */
+export function istDay(ms: number): string {
+  const n = Math.floor((ms + IST_OFFSET_MS) / DAY_MS);
+  let s = dayText.get(n);
+  if (s === undefined) {
+    s = new Date(n * DAY_MS).toISOString().slice(0, 10);
+    dayText.set(n, s);
+  }
+  return s;
+}
+
+/** The IST hour of day (0–23) of an instant given in milliseconds. */
+export function istHourOf(ms: number): number {
+  const inDay = (((ms + IST_OFFSET_MS) % DAY_MS) + DAY_MS) % DAY_MS;
+  return Math.floor(inDay / HOUR_MS);
+}
+
 /** The IST calendar date, YYYY-MM-DD, of an instant. Used to group activity by day. */
 export function istDate(d: Date): string {
-  return new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+  return istDay(d.getTime());
 }
 
 /** Rewrites an old UTC ("...Z") timestamp as IST. Anything else is returned unchanged. */
@@ -22,7 +60,7 @@ export function toIst(value: string): string {
 
 /** The IST hour of day (0–23) of an instant. Used to group activity by hour regardless of date. */
 export function istHour(d: Date): number {
-  return new Date(d.getTime() + IST_OFFSET_MS).getUTCHours();
+  return istHourOf(d.getTime());
 }
 
 // Built once: creating a formatter on every call (toLocaleString) was a large share of dashboard CPU time.

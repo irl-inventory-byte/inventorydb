@@ -16,3 +16,8 @@ description: Why the Next app needs AUTH_URL and npm (not pnpm), and the package
 - The dashboard is reused for 60s per user+role+filters (`cachedRender`); any write through the store bumps a data version that drops all kept results.
 - **Why:** on a Reserved VM one Node process handles everything; a 5–25s dashboard render blocked every other user's click and froze prod. Vercel hid this with parallel instances.
 - **How to apply:** any new heavy page should use the same helper; any new write path must go through the store (CachedBackend) so the version bumps. Event rows are shared, not copied, per read — never mutate an event row you read.
+
+## Per-event Date work is the dashboard's main CPU cost
+Building `new Date()` / `toISOString()` per event (~350K rows, several passes per render) dominated dashboard render time; Next also wraps the Date constructor on the server, making it slower. Use the memoized `timeOf` / `istDay` / `istHourOf` helpers in lib/time.ts in any loop over events.
+**Why:** profiling (node --cpu-prof on `next start`, mapped via .next/server chunk source maps) showed it; switching cut an uncached dashboard from ~3.5s to ~1.3s.
+**How to apply:** profile before optimizing; never add per-event Date construction in hot loops.
