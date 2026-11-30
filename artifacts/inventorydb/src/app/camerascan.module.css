@@ -1,0 +1,225 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid #1a1a1a;
+  border-radius: 6px;
+  background: #1a1a1a;
+  color: #fff;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.trigger:active {
+  transform: translateY(1px);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: #000;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Aiming box: wide enough for a barcode, tall enough for a QR code. */
+.frame {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  width: min(82vw, 420px);
+  height: min(55vw, 280px);
+  transform: translate(-50%, -50%);
+  border: 3px solid rgba(255, 255, 255, 0.9);
+  border-radius: 14px;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.top,
+.bottom {
+  position: relative;
+  padding: 16px;
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+.top {
+  padding-top: max(16px, env(safe-area-inset-top));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: linear-gradient(rgba(0, 0, 0, 0.7), transparent);
+}
+.counter {
+  margin-right: auto;
+  font-weight: 800;
+  font-size: 1.1rem;
+}
+.bottom {
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 12px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75) 35%);
+}
+
+/* The scanned ID / serial, shown big over the aiming box for a moment. */
+.flash {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  transform: translate(-50%, -50%);
+  width: min(88vw, 460px);
+  box-sizing: border-box;
+  padding: 18px 16px;
+  border-radius: 16px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+  animation: pop 0.2s ease-out;
+}
+.flashWait {
+  background: rgba(20, 20, 20, 0.9);
+}
+.flashOk {
+  background: #1e6b2f;
+}
+.flashBad {
+  background: #a3261b;
+}
+.flashRepeat {
+  background: #8a5a00;
+}
+.flashMark {
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.flashCode {
+  font-size: clamp(1.2rem, 6vw, 1.7rem);
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+.flashMsg {
+  font-size: 1rem;
+}
+.type {
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #111;
+}
+
+.status,
+.error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+.status {
+  background: rgba(255, 255, 255, 0.12);
+}
+.error {
+  background: #a3261b;
+}
+
+.done,
+.ghost {
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.done {
+  border: none;
+  background: #fff;
+  color: #111;
+}
+.ghost {
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: transparent;
+  color: #fff;
+}
+
+/* "Added with camera" list on the Add pages. */
+.added {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid #c9c9c9;
+  border-radius: 6px;
+  background: #fafafa;
+}
+.addedHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+.addedClear {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: #666;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.addedList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 0.9rem;
+}
+.addedList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.addedOk {
+  color: #1e6b2f;
+}
+.addedBad {
+  color: #a3261b;
+}
+.addedType {
+  font-size: 0.75rem;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+
+@keyframes pop {
+  from {
+    transform: translate(-50%, -50%) scale(0.94);
+    opacity: 0.6;
+  }
+}

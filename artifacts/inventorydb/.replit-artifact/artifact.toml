@@ -1,0 +1,37 @@
+kind = "web"
+previewPath = "/"
+title = "Inventory DB"
+description = "IRL inventory management web app (Next.js) imported from GitHub: tracks SD cards, mobiles, rigs and power banks across hubs, with handovers, audits, receipts and dashboards. Uses Google sign-in and a Supabase database."
+version = "1.0.0"
+id = "artifacts/inventorydb"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 5000
+
+[services.development]
+run = "AUTH_URL=${AUTH_URL:-https://$REPLIT_DEV_DOMAIN} npm run dev"
+
+[services.production]
+
+[services.production.build]
+args = [ "bash", "-c", "cd artifacts/inventorydb && npm ci && npm run build" ]
+
+[services.production.build.env]
+NODE_ENV = "production"
+
+[services.production.run]
+args = [ "bash", "-c", "cd artifacts/inventorydb && export AUTH_URL=\"${AUTH_URL:-https://${REPLIT_DOMAINS%%,*}}\" && exec npm start" ]
+
+[services.production.run.env]
+PORT = "5000"
+NODE_ENV = "production"
+
+[services.production.health.startup]
+path = "/login"
+
+[services.env]
+PORT = "5000"
+BASE_PATH = "/"

@@ -1,0 +1,194 @@
+.page {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 24px;
+  display: grid;
+  gap: 12px;
+}
+
+.page h1 {
+  margin: 0;
+}
+
+.back {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 0.9rem;
+}
+
+.error {
+  margin: 0;
+  color: var(--error-text);
+}
+
+.list {
+  display: grid;
+  gap: 8px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.row input[type="text"],
+.row input:not([type]) {
+  padding: 6px 8px;
+  border: 1px solid #c9c9c9;
+  border-radius: 6px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.row label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.9rem;
+}
+
+.pageHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pageHead h1 {
+  margin: 0;
+}
+
+.pageWide {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+  display: grid;
+  gap: 12px;
+}
+
+.ok {
+  margin: 0;
+  color: var(--ok-text);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #e3e3e3;
+  vertical-align: top;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--muted-text);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.factRow {
+  display: contents;
+}
+
+.details {
+  border: 1px solid #d9d9d9;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #c9c9c9;
+  border-radius: 6px;
+  font-family: var(--font-geist-mono, monospace);
+  font-size: 0.85rem;
+}
+
+.row button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid #222;
+  background: var(--btn-bg);
+  color: var(--btn-text);
+  cursor: pointer;
+}
+
+/* People: the role / city filter box. Colours follow the page, so it reads in light and dark mode. */
+.filterBox {
+  border: 1px solid #d9d9d9;
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.filterBox h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.filterForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.filterField {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.filterField select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #c9c9c9;
+  border-radius: 6px;
+  font-weight: 400;
+}
+
+.filterForm button {
+  padding: 8px 16px;
+  border-radius: 6px;
+  border: 1px solid #222;
+  background: var(--btn-bg);
+  color: var(--btn-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filterClear {
+  padding: 8px 0;
+  text-decoration: underline;
+}

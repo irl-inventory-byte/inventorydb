@@ -1,0 +1,33 @@
+# IRL Inventory
+
+Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): handovers, audits, receipts and dashboards, with Google sign-in. Imported from GitHub (irl-inventory-byte/inventorydb) and moved from Vercel hosting to Replit.
+
+## Run & Operate
+
+- App lives in `artifacts/inventorydb` (Next.js 16 App Router, React 19, Auth.js v5). Managed with **npm** (own `package-lock.json`), not pnpm — it is excluded from the pnpm workspace in `pnpm-workspace.yaml`.
+- Dev: workflow `artifacts/inventorydb: web` runs `next dev -p 5000 -H 0.0.0.0` with `AUTH_URL` derived from `$REPLIT_DEV_DOMAIN`.
+- Production (autoscale): build `npm ci && npm run build`, run `npm start` on port 5000 with `AUTH_URL` derived from the first entry of `$REPLIT_DOMAINS` unless `AUTH_URL` is set explicitly.
+- Install deps: `cd artifacts/inventorydb && npm ci`.
+
+## Stack
+
+- Data: `STORE=supabase` — existing Supabase project via REST (`src/lib/store/supabase.ts`, schema `supabase/setup.sql`). Not using Replit Postgres.
+- Google service account reads lookup sheets (SD cards, mobiles, rigs) and receipts.
+- Auth: Auth.js Google provider; only emails in the `users` table can sign in. Middleware is `src/proxy.ts` (Next 16 name).
+
+## Architecture decisions
+
+- Hosting-only move: data stays in Supabase. A later task may add a Postgres store backend and copy ~14 tables (events ~300K rows) — only if the user asks.
+- Next was bumped 16.3.6 → 16.4.6 because Replit's package firewall blocks 16.3.x (critical CVE).
+- The template API server artifact was removed because it claimed the `/api` path, which the Next app needs (`/api/auth/*`, `/api/docs/*`).
+- `AUTH_URL` is required on Replit: behind the proxy, Next sees `0.0.0.0:5000` as its origin, which broke the sign-in `callbackUrl`.
+
+## Gotchas
+
+- Read `artifacts/inventorydb/AGENTS.md`: this Next version has breaking changes; consult `node_modules/next/dist/docs` before changing code.
+- `@vercel/analytics` is inactive off Vercel; left in place.
+- Google OAuth client must list `<host>/api/auth/callback/google` for both the dev URL and the published URL.
+
+## Pointers
+
+- See the `pnpm-workspace` skill for workspace structure (applies to `lib/*` and other artifacts only).

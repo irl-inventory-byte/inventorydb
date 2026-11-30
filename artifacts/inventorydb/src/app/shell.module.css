@@ -1,0 +1,49 @@
+.center {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.card {
+  width: 100%;
+  max-width: 380px;
+  padding: 32px;
+  border: 1px solid var(--border, #d9d9d9);
+  border-radius: 12px;
+  display: grid;
+  gap: 16px;
+}
+
+.card h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 0.9rem;
+}
+
+.error {
+  margin: 0;
+  color: var(--error-text);
+  font-size: 0.9rem;
+}
+
+.button {
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: 1px solid #222;
+  background: var(--btn-bg);
+  color: var(--btn-text);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.buttonSecondary {
+  color-scheme: button;
+  background: transparent;
+  color: inherit;
+}
