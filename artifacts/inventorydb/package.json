@@ -23,12 +23,16 @@
     "googleapis": "^182.0.0",
     "next": "16.4.6",
     "next-auth": "^5.0.0-beta.32",
-    "nodemailer": "^8.0.11",
+    "nodemailer": "^10.6.2",
     "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "zod": "^4.6.5"
+    "zod": "^4.6.6"
+  },
+  "overrides": {
+    "nodemailer": "$nodemailer",
+    "source-map-js": "^1.2.2"
   },
   "devDependencies": {
     "@types/node": "^20",

@@ -1,1 +1,2 @@
 - [Next.js on Replit proxy](nextjs-on-replit.md) — AUTH_URL behind proxy; firewall blocks Next 16.3.x; dev run must be a string; dashboard render cache; never mutate read event rows
+- [Email dependency compatibility](email-dependency-compatibility.md) — Auth.js's optional mail peer ranges lag patched Nodemailer; keep one patched mailer without changing Google login.
