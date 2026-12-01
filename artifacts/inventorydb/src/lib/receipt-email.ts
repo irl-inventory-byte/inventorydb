@@ -220,15 +220,14 @@ export async function sendReceiptEmail(options: {
   acknowledgment?: { yesUrl: string };
 }): Promise<ReceiptEmailResult> {
   const { summary, title, pdf, fileName, receiptUrl, totalPenalty, acknowledgment } = options;
-  // Same origin the receipt link itself uses, so these work wherever this is sent from (local dev, a
-  // preview deploy, production) without a separate base-URL setting. The files live in public/docs/,
-  // which src/proxy.ts excludes from the login redirect — so recipients open them with no sign-in,
-  // same as the handover/ack link.
+  // Same origin the receipt link itself uses (this app's own address). Each PDF is served by its own
+  // public route under src/app/api/docs/ (no sign-in needed: FOs/IFOs often have no login). The copies in
+  // public/docs/ are not used here: those addresses went through the login page first.
   const origin = new URL(receiptUrl).origin;
-  const assetHandoverNoticeUrl = `${origin}/docs/Asset-Handover-and-Custody-Notice.pdf`;
-  const fieldOfficerSopUrl = `${origin}/docs/Field-Officer-SOP.pdf`;
-  const foDebuggingSopUrl = `${origin}/docs/FO-Debugging-SOP.pdf`;
-  const powerBankFieldGuideUrl = `${origin}/docs/Power-Bank-Field-Guide.pdf`;
+  const assetHandoverNoticeUrl = `${origin}/api/docs/asset-handover-notice`;
+  const fieldOfficerSopUrl = `${origin}/api/docs/field-officer-sop`;
+  const foDebuggingSopUrl = `${origin}/api/docs/fo-debugging-sop`;
+  const powerBankFieldGuideUrl = `${origin}/api/docs/power-bank-field-guide`;
 
   const recipients = (options.people ?? [{ id: summary.toId, name: summary.toName }]).filter(
     (r) => r.id || r.name,

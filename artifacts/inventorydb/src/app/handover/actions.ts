@@ -25,7 +25,11 @@ import { istTimestamp } from "@/lib/time";
 
 // The site's own address, used for the QR code link inside the archived PDF.
 // Exported so other handover-style flows (e.g. /ic/transfer) can archive + email a receipt the same way.
+// AUTH_URL (set to the published address in production, the preview address in development) comes first,
+// so links in receipt emails always point at this app on Replit.
 export async function siteUrl() {
+  const fixed = process.env.AUTH_URL?.trim().replace(/\/+$/, "");
+  if (fixed && /^https?:\/\//.test(fixed)) return fixed;
   const h = await headers();
   const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
   const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
