@@ -26,3 +26,8 @@ Building `new Date()` / `toISOString()` per event (~350K rows, several passes pe
 Each Supabase request is ~0.3s and changed tables are fully re-downloaded (qc_checks ~13s, acknowledgments ~7s), so a blocking refresh after the old 15s TTL made the first request after a quiet spell take 10–15s. Reads are now stale-while-revalidate with a 1-minute warm timer and a startup preload.
 **Why:** measured per-table download times on a prod build; dashboard after idle dropped from ~10–15s to ~1.3s.
 **How to apply:** keep page reads off the network path; if staleness becomes a problem, shorten the warm interval rather than reintroducing blocking reads.
+
+## Under-1-second target (user requirement)
+The user wants every page/action under 1 second. Measured server times after optimisation: dashboard ~0.1–0.2 s when cached, ~0.6–0.9 s on a fresh render; everything else under 0.6 s. Supabase is ~0.34 s per request from the Replit (US) side, so each save costs at least one such round trip.
+**Why:** the user asked for "everything under 1 second" after the idle-slowness fix.
+**How to apply:** when adding page logic, keep whole-history passes to one or two, and keep HTML small (per-row dropdowns of hundreds of options and unpaginated logs made admin pages 7–10 MB).

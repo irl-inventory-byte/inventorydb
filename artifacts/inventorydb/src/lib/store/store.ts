@@ -14,6 +14,7 @@ import type {
   TableBackend,
 } from "./backend";
 import { matchScan, mobileAliases, scanIndex } from "../scan";
+import { eventTime } from "../time";
 
 // An item's type. Older rows without a type are SD cards. This was missing "power_bank" — every power
 // bank item fell through to the "sd_card" case here, so a store narrowed to just {"power_bank"} (the
@@ -287,8 +288,8 @@ export class Store {
 
     return events.sort(
       (a, b) =>
-        Date.parse(a.occurred_at) -
-        Date.parse(b.occurred_at)
+        eventTime(a) -
+        eventTime(b)
     );
   }
 

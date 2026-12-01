@@ -307,8 +307,11 @@ export async function sendCards(formData: FormData) {
     }),
     async (plan) => {
       // Save the rig QC change (QC result, back to QC pending, or repaired) with the handover.
-      if (qcRows.length) await getStore().appendRows("qc_checks", qcRows);
-      if (hwRows.length) await getStore().appendRows("hardware_updates", hwRows);
+      // Both at the same time: each is one round trip to Supabase.
+      await Promise.all([
+        qcRows.length ? getStore().appendRows("qc_checks", qcRows) : undefined,
+        hwRows.length ? getStore().appendRows("hardware_updates", hwRows) : undefined,
+      ]);
 
       // Save the receipt PDF to Drive and log it in the "Receipts" tab.
       // This runs after the page has redirected, so the user never waits for it,

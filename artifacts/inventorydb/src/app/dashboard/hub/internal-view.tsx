@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { Hub, Item, ItemEvent } from "@/lib/schema";
 import { STATUS_LABELS } from "@/lib/labels";
-import { formatIst } from "@/lib/time";
+import { formatIst, eventTime } from "@/lib/time";
 import { n } from "../charts";
 import styles from "../dashboard.module.css";
 
@@ -23,7 +23,7 @@ export function InternalView({ items, events, hubs }: { items: Item[]; events: I
   // Most recent event time per card, same approach as lib/dashboard.ts's ageDays.
   const lastAt = new Map<string, number>();
   for (const e of events) {
-    const t = Date.parse(e.occurred_at);
+    const t = eventTime(e);
     if (!Number.isNaN(t) && t > (lastAt.get(e.item_id) ?? -Infinity)) lastAt.set(e.item_id, t);
   }
   const ageDays = (i: Item): number | null => {
@@ -47,7 +47,7 @@ export function InternalView({ items, events, hubs }: { items: Item[]; events: I
 
   const moves = events
     .filter((e) => e.status_after === "with_internal")
-    .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at))
+    .sort((a, b) => eventTime(b) - eventTime(a))
     .slice(0, MOVES_SHOWN);
 
   return (

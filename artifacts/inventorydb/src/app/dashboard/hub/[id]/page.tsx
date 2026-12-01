@@ -6,7 +6,7 @@ import { buildHubTree, findNode, pathTo, subtreeIds } from "@/lib/hub-tree";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import type { Action, Status } from "@/lib/schema";
 import { storeFor, typeParam } from "@/lib/access";
-import { formatIst } from "@/lib/time";
+import { formatIst, eventTime } from "@/lib/time";
 import { n } from "../../charts";
 import { Collapsible } from "../../collapsible";
 import styles from "../../dashboard.module.css";
@@ -84,7 +84,7 @@ export default async function HubDetailPage({ params, searchParams }: PageProps<
   // Movements that started or ended at a hub in this scope, newest first.
   const moves = events
     .filter((e) => inScope.has(e.hub) || inScope.has(e.from_hub))
-    .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at))
+    .sort((a, b) => eventTime(b) - eventTime(a))
     .slice(0, MOVES_SHOWN);
 
   const team = people

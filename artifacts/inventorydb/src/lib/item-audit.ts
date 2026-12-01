@@ -1,4 +1,5 @@
 import type { Audit, Hub, Item, ItemEvent, Status } from "./schema";
+import { eventTime } from "./time";
 
 /**
  * CITY / HUB AUDIT: every IN-STOCK item (SD card, rig or mobile) that hasn't had a status change
@@ -22,16 +23,16 @@ export function unusedItems(items: Item[], events: ItemEvent[], hubs: Hub[], now
   const hubCity = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name || h.hub_id).trim()]));
 
   // Latest event per item (events are usually oldest-first, but this doesn't assume that).
-  const lastEventAt = new Map<string, string>();
+  const lastEventAtRow = new Map<string, { occurred_at: string }>();
   for (const e of events) {
-    const prev = lastEventAt.get(e.item_id);
-    if (!prev || Date.parse(e.occurred_at) > Date.parse(prev)) lastEventAt.set(e.item_id, e.occurred_at);
+    const prev = lastEventAtRow.get(e.item_id);
+    if (!prev || !prev.occurred_at || eventTime(e) > eventTime(prev)) lastEventAtRow.set(e.item_id, e);
   }
 
   const out: UnusedItem[] = [];
   for (const i of items) {
     if (i.status !== "in_stock") continue;
-    const last = lastEventAt.get(i.item_id) || i.updated_at || "";
+    const last = lastEventAtRow.get(i.item_id)?.occurred_at || i.updated_at || "";
     const t = Date.parse(last);
     if (!Number.isFinite(t)) continue;
     const days = Math.floor((now.getTime() - t) / 86_400_000);

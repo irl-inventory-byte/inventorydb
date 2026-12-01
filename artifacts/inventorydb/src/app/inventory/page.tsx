@@ -6,7 +6,7 @@ import { LATE_AFTER_HOURS } from "@/lib/dashboard";
 import { QC_LABELS, ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { STATUSES, type QcCheck } from "@/lib/schema";
 import { ADD_ROLES, MOBILE_ADD_ROLES, POWER_BANK_ADD_ROLES, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
-import { formatIst, istDate } from "@/lib/time";
+import { formatIst, istDate, eventTime } from "@/lib/time";
 import styles from "../admin/admin.module.css";
 import { TypeBadge, rowTint } from "../ItemTypeBadge";
 import TypeSwitch from "../TypeSwitch";
@@ -297,7 +297,7 @@ export default async function InventoryPage({
   // since its last movement. Same rule as the "Late items" tile on the dashboard.
   const lastAt = new Map<string, number>();
   for (const e of events) {
-    const t = Date.parse(e.occurred_at);
+    const t = eventTime(e);
     if (!Number.isNaN(t) && t > (lastAt.get(e.item_id) ?? -Infinity)) lastAt.set(e.item_id, t);
   }
   const nowMs = Date.now();

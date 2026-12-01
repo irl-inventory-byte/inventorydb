@@ -1,5 +1,5 @@
 import type { Hub, ItemEvent, Person } from "./schema";
-import { istDate, istDay, istHourOf, timeOf } from "./time";
+import { istDate, istDay, istHourOf, timeOf, eventTime } from "./time";
 
 const DAY = 86_400_000;
 
@@ -107,7 +107,7 @@ export function dailyMoves(
     index.set(day.date, day);
   }
   for (const e of events) {
-    const at = timeOf(e.occurred_at);
+    const at = eventTime(e);
     const day = Number.isNaN(at) ? undefined : index.get(istDay(at));
     if (!day || !match(e)) continue;
     if (e.action === "check_out") day.sent++;
@@ -129,7 +129,7 @@ export function moveFilterOptions(events: ItemEvent[], hubs: Hub[], people: Pers
   const personIds = new Map<string, string>();
   const cities = new Set<string>();
   for (const e of events) {
-    const at = timeOf(e.occurred_at);
+    const at = eventTime(e);
     if (Number.isNaN(at)) continue;
     const day = istDay(at);
     if (day < range.from || day > range.to) continue;
@@ -178,7 +178,7 @@ export function hourlyMoves(
   const out: MoveHour[] = Array.from({ length: 24 }, (_, hour) => ({ hour, sent: 0, received: 0 }));
   for (const e of events) {
     if (e.action !== "check_out" && e.action !== "receive") continue;
-    const at = timeOf(e.occurred_at);
+    const at = eventTime(e);
     if (Number.isNaN(at)) continue;
     const day = istDay(at);
     if (day < range.from || day > range.to || !match(e)) continue;

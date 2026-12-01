@@ -15,7 +15,7 @@ import { DailyMoves, HourlyMoves } from "./daily-moves";
 import { FieldUsageCard } from "./field-usage";
 import { fieldUsage, usageFilterOptions } from "@/lib/field-usage";
 import { dailyMoves, hourlyMoves, manyValues, moveFilterOptions, pickRange } from "@/lib/daily-moves";
-import { formatIst, istDate } from "@/lib/time";
+import { formatIst, istDate, eventTime } from "@/lib/time";
 import styles from "./dashboard.module.css";
 import { HubOrgChart, countHidden } from "./hub-tree-view";
 import AttentionFilter from "./attentionfilter";
@@ -30,6 +30,7 @@ import AckChart from "./AckChart";
 import { inactiveRigs } from "@/lib/rig-metrics";
 import { getStore } from "@/lib/store";
 import { cachedRender } from "@/lib/page-cache";
+import { lastEventsById } from "@/lib/event-lookup";
 import Pager, { pageOf } from "../Pager";
 import { MonthlyReportCard } from "./monthly-report";
 import { buildMonthlyReport, pickFilter } from "@/lib/monthly-report";
@@ -263,6 +264,9 @@ type DashboardSearchParams = Record<string, string | string[] | undefined>;
 
 // How long a worked-out dashboard is reused (see lib/page-cache.ts). Anything saved in the app clears it at once.
 const DASHBOARD_CACHE_MS = 60_000;
+// Up to this old, a kept dashboard is still shown at once while a fresh one is worked out in the background
+// for the next visit. Older than this, the visitor waits for a fresh one (~0.5 s).
+const DASHBOARD_STALE_MS = 10 * 60_000;
 // Rows per page for the long tables (delay notes log, field usage "All" list).
 const NOTES_PAGE_SIZE = 50;
 const USAGE_PAGE_SIZE = 100;
@@ -281,12 +285,12 @@ export default async function DashboardPage({ searchParams }: { searchParams: Da
     user.personId ?? "",
     Object.entries(sp).sort(([a], [b]) => a.localeCompare(b)),
   ]);
-  return cachedRender(key, DASHBOARD_CACHE_MS, () => renderDashboard({ searchParams: sp }));
+  // Older than DASHBOARD_CACHE_MS: shown at once and worked out again in the background (see page-cache.ts).
+  return cachedRender(key, DASHBOARD_CACHE_MS, () => renderDashboard(user, sp), { staleMs: DASHBOARD_STALE_MS });
 }
 
-async function renderDashboard({ searchParams }: { searchParams: DashboardSearchParams | Promise<DashboardSearchParams> }) {
-  const user = await requireRole();
-  const sp = await searchParams;
+// Takes the login instead of reading it: it may run after the response, where cookies can't be read.
+async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp: DashboardSearchParams) {
   // Filter values: a multi-select sends ?x=a&x=b, links carry "a,b"; both are read as a list.
   const many = (k: string) => manyValues(sp[k] as string | string[] | undefined);
   const val = (k: string) => many(k).join(",");
@@ -496,7 +500,9 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
   // viewer couldn't picture the move — this pairs origin and destination into one readable row instead.
   // City names are shortened when long so the "City A → City B" row still fits on one line; the full
   // names are kept in the link's title (hover) and in the filtered inventory it opens.
-  const eventByIdForRoutes = new Map(events.map((e) => [e.event_id, e]));
+  // Only each item's latest event is ever looked up here: keeping just those is much cheaper than a map of
+  // the whole history (~350K rows).
+  const eventByIdForRoutes = lastEventsById(items, events);
   const shortCity = (name: string) => (name.length > 10 ? `${name.slice(0, 8)}…` : name);
   const routesFor = (status: Status | Status[]) => {
     const wanted = new Set<string>(Array.isArray(status) ? status : [status]);
@@ -1138,7 +1144,7 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
   const personHub = new Map(people.map((p) => [p.person_id, p.hub]));
 
   // Who sent the items: the sender on each item's latest handover. Several senders → the most items first.
-  const eventById = new Map(events.map((e) => [e.event_id, e]));
+  const eventById = eventByIdForRoutes; // same lookups: each item's latest event
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
   const senders = (list: typeof items) => {
     const count = new Map<string, number>();
@@ -1156,7 +1162,7 @@ async function renderDashboard({ searchParams }: { searchParams: DashboardSearch
   // Hours since each item's last movement (send, receive, correction), as in the LATE_AFTER_HOURS rule.
   const lastMove = new Map<string, number>();
   for (const e of events) {
-    const t = Date.parse(e.occurred_at);
+    const t = eventTime(e);
     if (!Number.isNaN(t) && t > (lastMove.get(e.item_id) ?? -Infinity)) lastMove.set(e.item_id, t);
   }
   const hoursOut = (i: (typeof items)[number]) => {

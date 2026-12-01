@@ -5,6 +5,10 @@ import type { Status } from "@/lib/schema";
 import { formatIst } from "@/lib/time";
 import styles from "../admin.module.css";
 import BackLink from "../../BackLink";
+import Pager, { pageOf } from "../../Pager";
+
+// Rows per page: only one page is sent to the browser (all ~2,000 rows made this page ~10 MB).
+const PAGE_SIZE = 100;
 
 /**
  * Admin-only log of Correction entries: every time an item's status/hub/holder was set directly via
@@ -12,7 +16,12 @@ import BackLink from "../../BackLink";
  * report, etc. all record this as one "correct" event per item). Shows what changed, when, and who
  * did it — for auditing corrections after the fact.
  */
-export default async function CorrectionsPage() {
+export default async function CorrectionsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = await searchParams;
   await requireRole("admin");
 
   const store = getStore();
@@ -39,6 +48,10 @@ export default async function CorrectionsPage() {
   const rows = events
     .filter((e) => e.action === "correct")
     .sort((a, b) => Date.parse(b.occurred_at || "0") - Date.parse(a.occurred_at || "0"));
+  const page = pageOf(rows, sp.page, PAGE_SIZE);
+  const pager = (
+    <Pager path="/admin/corrections" params={sp} param="page" page={page.page} pages={page.pages} start={page.start} shown={page.rows.length} total={page.total} />
+  );
 
   return (
     <main className={styles.pageWide}>
@@ -53,6 +66,7 @@ export default async function CorrectionsPage() {
         it and when. {rows.length} correction{rows.length === 1 ? "" : "s"}.
       </p>
 
+      {pager}
       <div style={{ width: "100%", overflowX: "auto" }}>
         <table className={styles.table}>
           <thead>
@@ -75,7 +89,7 @@ export default async function CorrectionsPage() {
                 </td>
               </tr>
             ) : (
-              rows.map((e) => (
+              page.rows.map((e) => (
                 <tr key={e.event_id}>
                   <td style={{ whiteSpace: "nowrap" }}>{formatIst(e.occurred_at)} IST</td>
                   <td style={{ overflowWrap: "anywhere" }}>{e.item_id}</td>
@@ -93,6 +107,7 @@ export default async function CorrectionsPage() {
           </tbody>
         </table>
       </div>
+      {pager}
     </main>
   );
 }

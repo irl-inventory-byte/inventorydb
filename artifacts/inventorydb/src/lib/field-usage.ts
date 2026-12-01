@@ -1,6 +1,6 @@
 import type { Hub, Item, ItemEvent, Person } from "./schema";
 import { hubCityMap, manyValues, type DayRange, type Many } from "./daily-moves";
-import { istDay, timeOf } from "./time";
+import { istDay, timeOf, eventTime } from "./time";
 
 /**
  * Field usage: how often each asset (rig, SD card, mobile) was used on the field.
@@ -70,7 +70,7 @@ export function fieldUsage(
     else byItem.set(e.item_id, [e]);
   }
   const time = (e: ItemEvent) => {
-    const t = timeOf(e.occurred_at);
+    const t = eventTime(e);
     return Number.isNaN(t) ? 0 : t;
   };
 

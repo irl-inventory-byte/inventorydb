@@ -1,5 +1,5 @@
 import { findInconsistencies, type Inconsistency } from "./consistency";
-import { istDate, timeOf } from "./time";
+import { istDate, istDay, timeOf, eventTime } from "./time";
 import { OUT_STATUSES, STATUSES, type Hub, type Item, type ItemEvent, type Person, type Role, type Status } from "./schema";
 
 export interface DashboardOptions {
@@ -99,10 +99,14 @@ export function computeDashboard(
   const personById = new Map(people.map((p) => [p.person_id, p]));
 
   // Most recent event time per card, used for "how long has it been out".
+  // Also notes which cards have any history at all (withEvents below), in the same pass.
   const lastAt = new Map<string, number>();
+  const withEvents = new Set<string>();
   for (const e of events) {
-    const t = timeOf(e.occurred_at);
-    if (!Number.isNaN(t) && t > (lastAt.get(e.item_id) ?? -Infinity)) lastAt.set(e.item_id, t);
+    const t = eventTime(e);
+    const prev = lastAt.get(e.item_id);
+    if (prev === undefined) withEvents.add(e.item_id);
+    if (!Number.isNaN(t) && t > (prev ?? -Infinity)) lastAt.set(e.item_id, t);
   }
   const ageDays = (item: Item): number | null => {
     const t = lastAt.get(item.item_id) ?? Date.parse(item.updated_at);
@@ -181,10 +185,14 @@ export function computeDashboard(
     activity.push(day);
     index.set(day.date, day);
   }
+  // A day before the oldest bucket (bucket days are India days), so every event in the window passes.
+  const windowStart = opts.now.getTime() - (opts.days + endOffset + 1) * DAY;
   for (const e of events) {
     if (inScope && !inScope.has(e.hub)) continue;
-    const at = Date.parse(e.occurred_at);
-    const day = Number.isNaN(at) ? undefined : index.get(dateKey(new Date(at)));
+    const at = eventTime(e);
+    // Most of the history is older than the window: skip it before working out its day.
+    if (!(at >= windowStart)) continue;
+    const day = index.get(istDay(at));
     if (!day) continue;
     if (e.action === "check_out") day.sent++;
     else if (e.action === "receive") day.received++;
@@ -213,7 +221,6 @@ export function computeDashboard(
   }
   const late = [...lateMap.values()].sort((a, b) => b.oldestHours - a.oldestHours);
 
-  const withEvents = new Set(events.map((e) => e.item_id));
   return {
     total: scoped.length,
     byStatus,

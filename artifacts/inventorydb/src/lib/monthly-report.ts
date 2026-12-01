@@ -1,5 +1,5 @@
 import type { Cell, SheetData } from "./xlsx";
-import { istDay, timeOf } from "./time";
+import { istDay, timeOf, eventTime } from "./time";
 import { QC_LABELS, ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { HardwareUpdate, Hub, Item, ItemEvent, Person, QcCheck, Status } from "./schema";
 
@@ -178,7 +178,7 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     return Number.isFinite(t) ? { date: new Date(t) } : v || "";
   };
 
-  const monthEvents = events.filter((e) => inPeriod(e.occurred_at)).sort((a, b) => timeOf(a.occurred_at) - timeOf(b.occurred_at));
+  const monthEvents = events.filter((e) => inPeriod(e.occurred_at)).sort((a, b) => eventTime(a) - eventTime(b));
   const types = filter.type
     ? [filter.type]
     : TYPES.filter((t) => input.items.some((i) => typeOf(i) === t));
@@ -286,10 +286,10 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
   };
 
   // Last movement per item, for the "All items" sheet.
-  const lastAt = new Map<string, string>();
+  const lastAtRow = new Map<string, { occurred_at: string }>();
   for (const e of input.events) {
-    const prev = lastAt.get(e.item_id);
-    if (!prev || Date.parse(e.occurred_at) > Date.parse(prev)) lastAt.set(e.item_id, e.occurred_at);
+    const prev = lastAtRow.get(e.item_id);
+    if (!prev || !prev.occurred_at || eventTime(e) > eventTime(prev)) lastAtRow.set(e.item_id, e);
   }
   const latestQc = new Map<string, string>();
   for (const c of qcChecks) latestQc.set(c.item_id, c.qc_status);
@@ -321,7 +321,7 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
           STATUS_LABELS[i.status as Status] ?? i.status,
           i.current_holder ? personName(i.current_holder) : "",
           typeOf(i) === "rig" ? QC_LABELS[latestQc.get(i.item_id) ?? "qc_pending"] ?? latestQc.get(i.item_id) ?? "" : "",
-          lastAt.has(i.item_id) ? when(lastAt.get(i.item_id)!) : "",
+          lastAtRow.has(i.item_id) ? when(lastAtRow.get(i.item_id)!.occurred_at) : "",
           i.price.trim() && Number.isFinite(price) ? { rupees: price } : "",
         ] as Cell[];
       }),

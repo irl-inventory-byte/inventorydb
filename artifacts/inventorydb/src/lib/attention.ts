@@ -1,7 +1,8 @@
 import { LATE_AFTER_HOURS, computeDashboard } from "./dashboard";
 import { ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { Hub, Item, ItemEvent, Person, Status } from "./schema";
-import { formatIst } from "./time";
+import { formatIst, eventTime } from "./time";
+import { lastEventsById } from "./event-lookup";
 
 /**
  * Shared "Need attention" row builder for the standalone /attention page and its PDF download
@@ -110,7 +111,7 @@ export function buildAttentionReport(items: Item[], events: ItemEvent[], people:
   }
   const personHub = new Map(people.map((p) => [p.person_id, p.hub]));
 
-  const eventById = new Map(events.map((e) => [e.event_id, e]));
+  const eventById = lastEventsById(items, events);
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
   const senders = (list: Item[]) => {
     const count = new Map<string, number>();
@@ -127,7 +128,7 @@ export function buildAttentionReport(items: Item[], events: ItemEvent[], people:
   };
   const lastMove = new Map<string, number>();
   for (const e of events) {
-    const t = Date.parse(e.occurred_at);
+    const t = eventTime(e);
     if (!Number.isNaN(t) && t > (lastMove.get(e.item_id) ?? -Infinity)) lastMove.set(e.item_id, t);
   }
   const hoursOut = (i: Item) => {

@@ -16,6 +16,7 @@ import { mobileAliases } from "@/lib/scan";
 import { linkProblem, type LoginRole } from "@/lib/user-link";
 import ReceiveScanArea from "./ReceiveScanArea";
 import BackLink from "../../BackLink";
+import { lastEventsById } from "@/lib/event-lookup";
 
 export default async function ReceivePage({
   searchParams,
@@ -74,7 +75,7 @@ export default async function ReceivePage({
     const waiting = items.filter((i) => i.status === heldFrom);
     const personNames = new Map(people.map((p) => [p.person_id, p.name]));
     // Who sent each rig, and when: from the rig's latest handover.
-    const eventById = new Map(events.map((e) => [e.event_id, e]));
+    const eventById = lastEventsById(items, events);
     const sentBy = (id: string) => {
       const e = eventById.get(id);
       return (e?.from_person || personNames.get(e?.from_id ?? "") || e?.from_id || "—").trim() || "—";

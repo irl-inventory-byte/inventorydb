@@ -4,10 +4,11 @@ import { allowedTypes, storeForAll, type ItemType } from "@/lib/access";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { OUT_STATUSES, type ItemEvent, type Role, type Status } from "@/lib/schema";
 import { hubCityMap, manyValues, matchesMove, moveFilterOptions, pickRange } from "@/lib/daily-moves";
-import { formatIst, istDate } from "@/lib/time";
+import { formatIst, istDate, eventTime } from "@/lib/time";
 import styles from "../dashboard.module.css";
 import BackLink from "../BackLink";
 import { n } from "../charts";
+import { lastEventsById } from "@/lib/event-lookup";
 
 const TYPE_LABELS: Record<string, string> = {
   sd_card: "SD cards",
@@ -88,13 +89,13 @@ export default async function EventsPage({
   const personById = new Map(people.map((p) => [p.person_id, p]));
   const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
   const itemById = new Map(items.map((i) => [i.item_id, i]));
-  const eventById = new Map(events.map((e) => [e.event_id, e]));
+  const eventById = lastEventsById(items, events);
 
   // Choices for the City / Role dropdowns: only ones that actually appear in this date range's events.
   const options = moveFilterOptions(events, hubs, people, range);
 
   const inRange = (e: ItemEvent): boolean => {
-    const t = Date.parse(e.occurred_at);
+    const t = eventTime(e);
     if (Number.isNaN(t)) return false;
     const day = istDate(new Date(t));
     return day >= range.from && day <= range.to;
@@ -135,7 +136,7 @@ export default async function EventsPage({
       const sendEvent = checkoutByItem.get(i.item_id);
       const holder = personById.get(i.current_holder);
       const holderRole = holder?.role ?? roleOf.get(i.current_holder) ?? "";
-      const sentAtMs = sendEvent ? Date.parse(sendEvent.occurred_at) : NaN;
+      const sentAtMs = sendEvent ? eventTime(sendEvent) : NaN;
       const hoursOut = Number.isNaN(sentAtMs) ? null : Math.max(0, (now.getTime() - sentAtMs) / 3_600_000);
       return {
         item_id: i.item_id,
@@ -187,7 +188,7 @@ export default async function EventsPage({
         )
         .map((i) => {
           const sendEvent = eventById.get(i.last_event_id);
-          const sentAtMs = sendEvent ? Date.parse(sendEvent.occurred_at) : NaN;
+          const sentAtMs = sendEvent ? eventTime(sendEvent) : NaN;
           const hoursOut = Number.isNaN(sentAtMs) ? null : Math.max(0, (now.getTime() - sentAtMs) / 3_600_000);
           return {
             item_id: i.item_id,

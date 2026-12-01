@@ -72,3 +72,20 @@ export function formatIst(value: string): string {
   if (Number.isNaN(t)) return value || "—";
   return IST_DATE_TIME.format(new Date(t));
 }
+// The parsed time is also kept on the row itself (under symbols, so it never shows up in the row's
+// fields, in JSON or in Object.keys). Event rows are shared and read by many passes per page, so this
+// turns ~350K text-keyed lookups per pass into a plain property read. The kept text is compared each
+// time, so a row whose occurred_at changes is parsed again.
+const TIME = Symbol("time");
+const TIME_SRC = Symbol("timeSrc");
+type Timed = { occurred_at: string; [TIME]?: number; [TIME_SRC]?: string };
+
+/** Date.parse of a row's occurred_at, remembered on the row. NaN for text that is not a date. */
+export function eventTime(row: { occurred_at: string }): number {
+  const r = row as Timed;
+  if (r[TIME_SRC] === r.occurred_at && r[TIME] !== undefined) return r[TIME];
+  const t = timeOf(r.occurred_at);
+  r[TIME] = t;
+  r[TIME_SRC] = r.occurred_at;
+  return t;
+}

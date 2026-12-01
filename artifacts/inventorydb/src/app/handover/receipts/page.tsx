@@ -3,7 +3,7 @@ import { requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
 import type { ItemEvent, Role } from "@/lib/schema";
 import { VIEW_ROLES, storeForAll } from "@/lib/access";
-import { formatIst, istDate } from "@/lib/time";
+import { formatIst, istDate, eventTime } from "@/lib/time";
 import styles from "../../admin/admin.module.css";
 import { deleteReceipt, restoreReceipt, updateReceiptNote } from "./actions";
 
@@ -124,7 +124,7 @@ export default async function ReceiptsPage({
       roles: [roleOf.get(first.from_id), roleOf.get(first.to_id)].filter((r): r is Role => !!r),
       names: [first.from_person, first.to_person].map((n) => (n ?? "").trim()).filter(Boolean),
       day: (() => {
-        const t = Date.parse(first.occurred_at);
+        const t = eventTime(first);
         return Number.isNaN(t) ? "" : istDate(new Date(t));
       })(),
       items: rows.map((r) => r.item_id),
