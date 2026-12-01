@@ -27,6 +27,7 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 - Read `artifacts/inventorydb/AGENTS.md`: this Next version has breaking changes; consult `node_modules/next/dist/docs` before changing code.
 - `@vercel/analytics` is inactive off Vercel; left in place.
 - One Node process serves every user on the VM, so heavy pages block others. The dashboard result is reused for 60s per user + filters and cleared on any write (`src/lib/page-cache.ts`). Event rows from the store are shared objects: never mutate them.
+- Store reads are stale-while-revalidate (`src/lib/store/cached.ts`): a kept table older than 15s is returned at once and refreshed in the background; production also refreshes kept tables every minute and preloads the main tables at startup (`src/instrumentation.ts`). Supabase is ~0.3s per request away, so never make a page wait on it when a kept copy exists.
 - Google OAuth client must list `<host>/api/auth/callback/google` for both the dev URL and the published URL.
 
 ## Pointers

@@ -11,8 +11,15 @@ import { bumpDataVersion } from "./version";
  *   - a tab read in the last few seconds is reused (TTL_MS);
  *   - any write to a tab clears that tab's copy, so the next read is fresh.
  * Each caller gets its own copy of the rows, so nobody can change another caller's data.
+ *
+ * Older than TTL_MS, a kept copy is still returned AT ONCE and a fresh copy is fetched in the background
+ * ("stale while revalidate"). Supabase is far away (~0.3 s per request) and some tables need many requests,
+ * so waiting for that download made the first click after a quiet spell take 5–15 s. Only a copy older than
+ * MAX_STALE_MS (or a tab never read, or cleared by a write / invalidate) makes the caller wait.
+ * keepWarm() refreshes kept tabs on a timer, so even after a quiet hour the copies are at most a minute old.
  */
-const TTL_MS = 15_000; // a tab read in the last 15 s is reused; this server's own writes update it at once
+const TTL_MS = 15_000; // a copy younger than this is used as is; older ones are refreshed in the background
+const MAX_STALE_MS = 10 * 60_000; // older than this (e.g. the warm-up timer failed): wait for a fresh copy
 
 export class CachedBackend implements TableBackend {
   private cache = new Map<TabName, { at: number; rows: Row[] }>();
@@ -79,8 +86,37 @@ export class CachedBackend implements TableBackend {
 
   async readAll(tab: TabName): Promise<Row[]> {
     const hit = this.cache.get(tab);
-    if (hit && Date.now() - hit.at < TTL_MS) return this.copy(hit.rows, tab);
+    const age = hit ? Date.now() - hit.at : Infinity;
+    if (hit && age < TTL_MS) return this.copy(hit.rows, tab);
+    if (hit && age < MAX_STALE_MS) {
+      this.refreshInBackground(tab);
+      return this.copy(hit.rows, tab);
+    }
+    return this.copy(await this.fetchTab(tab), tab);
+  }
 
+  /** Start a fresh download of a tab without waiting for it; a failure is logged and the old copy kept. */
+  private refreshInBackground(tab: TabName) {
+    if (this.inFlight.has(tab)) return;
+    this.fetchTab(tab).catch((err) => console.error(`[cache] background refresh of ${tab} failed:`, err));
+  }
+
+  /**
+   * Refresh every kept tab that is older than TTL_MS, every `everyMs`, so a visitor after a quiet spell
+   * still gets a recent copy at once. Safe to call more than once (only one timer runs).
+   */
+  keepWarm(everyMs = 60_000) {
+    if (this.warmTimer) return;
+    this.warmTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [tab, hit] of this.cache) if (now - hit.at >= TTL_MS) this.refreshInBackground(tab);
+    }, everyMs);
+    this.warmTimer.unref?.();
+  }
+  private warmTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** Download a tab (sharing a download already running) and keep the result. */
+  private fetchTab(tab: TabName): Promise<Row[]> {
     let pending = this.inFlight.get(tab);
     if (!pending) {
       pending = this.inner.readAll(tab).then(
@@ -99,7 +135,7 @@ export class CachedBackend implements TableBackend {
       );
       this.inFlight.set(tab, pending);
     }
-    return this.copy(await pending, tab);
+    return pending;
   }
 
   // Writes go to the backend first. On success the cached copy is updated in place (write-through), so the
@@ -115,8 +151,13 @@ export class CachedBackend implements TableBackend {
     }
     bumpDataVersion(); // again after the write, so nothing computed during it is reused
     const hit = this.cache.get(tab);
-    if (hit && !this.inFlight.has(tab)) hit.rows.push(...this.copy(rows));
-    else this.clear(tab);
+    if (!hit) {
+      this.clear(tab);
+      return;
+    }
+    // A download running now may or may not include this write: drop its result and keep the updated copy.
+    this.inFlight.delete(tab);
+    hit.rows.push(...this.copy(rows));
   }
 
   async upsert(tab: TabName, rows: Row[]) {
@@ -129,10 +170,12 @@ export class CachedBackend implements TableBackend {
     }
     bumpDataVersion(); // again after the write, so nothing computed during it is reused
     const hit = this.cache.get(tab);
-    if (!hit || this.inFlight.has(tab)) {
+    if (!hit) {
       this.clear(tab);
       return;
     }
+    // A download running now may or may not include this write: drop its result and keep the updated copy.
+    this.inFlight.delete(tab);
     // Same rule as the backend: a row with a known key (first column) replaces it, others are added.
     const key = TABS[tab][0];
     const at = new Map(hit.rows.map((r, i) => [r[key], i]));

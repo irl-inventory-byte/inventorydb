@@ -14,7 +14,11 @@ function create(): Store {
       throw new Error("STORE=supabase needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY)");
     }
     // Same short cache as Sheets: one page reads each table once instead of several times.
-    return new Store(new CachedBackend(new SupabaseBackend({ url, key })));
+    const cached = new CachedBackend(new SupabaseBackend({ url, key }));
+    // Production: refresh kept tables every minute in the background, so nobody waits for Supabase after
+    // a quiet spell (see CachedBackend.keepWarm).
+    if (process.env.NODE_ENV === "production") cached.keepWarm();
+    return new Store(cached);
   }
   if (process.env.STORE === "sheets") {
     const { SHEET_ID, GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY } = process.env;

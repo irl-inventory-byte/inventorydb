@@ -21,3 +21,8 @@ description: Why the Next app needs AUTH_URL and npm (not pnpm), and the package
 Building `new Date()` / `toISOString()` per event (~350K rows, several passes per render) dominated dashboard render time; Next also wraps the Date constructor on the server, making it slower. Use the memoized `timeOf` / `istDay` / `istHourOf` helpers in lib/time.ts in any loop over events.
 **Why:** profiling (node --cpu-prof on `next start`, mapped via .next/server chunk source maps) showed it; switching cut an uncached dashboard from ~3.5s to ~1.3s.
 **How to apply:** profile before optimizing; never add per-event Date construction in hot loops.
+
+## Supabase latency, not CPU, made "first click after idle" slow
+Each Supabase request is ~0.3s and changed tables are fully re-downloaded (qc_checks ~13s, acknowledgments ~7s), so a blocking refresh after the old 15s TTL made the first request after a quiet spell take 10–15s. Reads are now stale-while-revalidate with a 1-minute warm timer and a startup preload.
+**Why:** measured per-table download times on a prod build; dashboard after idle dropped from ~10–15s to ~1.3s.
+**How to apply:** keep page reads off the network path; if staleness becomes a problem, shorten the warm interval rather than reintroducing blocking reads.
