@@ -653,16 +653,29 @@ export async function saveReceipt(
   let step = "reading the batch";
   try {
     const store = getStore();
-    const [events, items, hubs, people, users] = await Promise.all([
-      store.list("events"),
-      store.list("items"),
-      store.list("hubs"),
-      store.list("people"),
-      store.list("users"),
-    ]);
-    const roleOf = new Map(people.map((p) => [p.person_id, p.role]));
+    // This runs right after the handover's own request finishes (see `after()` in handover/actions.ts),
+    // reading the events table back from scratch in a brand-new request. Under load (e.g. the instance
+    // that just handled the write is still busy, or a nearby request is eating memory/CPU — see the
+    // "ran out of available memory" incidents), that fresh read can occasionally land before the just-saved
+    // batch is visible yet, even though the write itself already succeeded. One short retry absorbs that
+    // instead of silently dropping the receipt PDF and the email for an otherwise-fine handover.
+    let events, items, hubs, people, users;
+    let summary;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      [events, items, hubs, people, users] = await Promise.all([
+        store.list("events"),
+        store.list("items"),
+        store.list("hubs"),
+        store.list("people"),
+        store.list("users"),
+      ]);
+      summary = summarizeBatch(events, items, hubs, batchId, {}, people, users);
+      if (summary || attempt === 2) break;
+      console.warn(`[receipt-archive] Batch ${batchId} not found yet, retrying once in 2s...`);
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    const roleOf = new Map(people!.map((p) => [p.person_id, p.role]));
 
-    const summary = summarizeBatch(events, items, hubs, batchId, {}, people, users);
     if (!summary) {
       throw new Error(`Batch ${batchId} not found in the events tab.`);
     }
@@ -834,7 +847,7 @@ export async function saveReceipt(
     step = `opening the Receipts tab in sheet ${spreadsheetId}`;
     await ensureReceiptsTab(sheets, spreadsheetId);
 
-    const firstEvent = events.find((e) => e.batch_id === batchId);
+    const firstEvent = events?.find((e) => e.batch_id === batchId);
 
     step = "adding the row to the Receipts tab";
     await sheets.spreadsheets.values.append({
