@@ -69,7 +69,8 @@ const WORK: Tile[] = [
     title: "QC Checkout Tracker",
     desc: "Opens the QC checkout tracker in a new tab.",
     icon: "check",
-    roles: ["admin", "qc"],
+    // Admin, QC and IM — IM also needs visibility into QC checkouts.
+    roles: ["admin", "qc", "im"],
   },
   {
     href: "/attention",
