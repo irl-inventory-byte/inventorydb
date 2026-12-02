@@ -31,3 +31,7 @@ Each Supabase request is ~0.3s and changed tables are fully re-downloaded (qc_ch
 The user wants every page/action under 1 second. Measured server times after optimisation: dashboard ~0.1–0.2 s when cached, ~0.6–0.9 s on a fresh render; everything else under 0.6 s. Supabase is ~0.34 s per request from the Replit (US) side, so each save costs at least one such round trip.
 **Why:** the user asked for "everything under 1 second" after the idle-slowness fix.
 **How to apply:** when adding page logic, keep whole-history passes to one or two, and keep HTML small (per-row dropdowns of hundreds of options and unpaginated logs made admin pages 7–10 MB).
+
+## Supabase → Replit Postgres move
+- Never write test data to Supabase from dev: it is the live production database until production switches. Stub Supabase writes in any switch test.
+- Supabase _seq can commit out of order under concurrent writes, so the final copy must run with saves held and be backed by count checks plus event-id reconciliation.

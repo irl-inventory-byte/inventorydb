@@ -64,6 +64,13 @@ export class CachedBackend implements TableBackend {
     }
   }
 
+  /** Drop every kept table (after switching databases). */
+  clearAll() {
+    bumpDataVersion();
+    this.cache.clear();
+    this.inFlight.clear();
+  }
+
   /** Public version of clear(), for callers that need to force a fresh read (see backend.ts). */
   invalidate(tab: TabName) {
     this.clear(tab);

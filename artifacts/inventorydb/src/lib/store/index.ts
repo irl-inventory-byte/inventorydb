@@ -3,6 +3,8 @@ import { MemoryBackend } from "./memory";
 import { SheetsBackend } from "./sheets";
 import { Store } from "./store";
 import { SupabaseBackend } from "./supabase";
+import { createPool, PostgresBackend } from "./postgres";
+import { SwitchingBackend } from "./switching";
 
 export { Store } from "./store";
 
@@ -13,8 +15,18 @@ function create(): Store {
     if (!url || !key) {
       throw new Error("STORE=supabase needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY)");
     }
+    const supabase = new SupabaseBackend({ url, key });
+    // With Replit's database available, reads and writes go to whichever of the two is in use (Supabase until
+    // an admin switches over on /admin/database-move; see switching.ts and move.ts).
+    let inner: SupabaseBackend | SwitchingBackend = supabase;
+    if (process.env.DATABASE_URL) {
+      const pool = createPool(process.env.DATABASE_URL);
+      g.__switching = new SwitchingBackend(supabase, new PostgresBackend(pool), pool);
+      inner = g.__switching;
+    }
     // Same short cache as Sheets: one page reads each table once instead of several times.
-    const cached = new CachedBackend(new SupabaseBackend({ url, key }));
+    const cached = new CachedBackend(inner);
+    if (g.__switching) g.__switching.onSwitch = () => cached.clearAll();
     // Production: refresh kept tables every minute in the background, so nobody waits for Supabase after
     // a quiet spell (see CachedBackend.keepWarm).
     if (process.env.NODE_ENV === "production") cached.keepWarm();
@@ -43,8 +55,14 @@ function create(): Store {
 }
 
 // One store per server process, kept across hot reloads in development.
-const g = globalThis as unknown as { __store?: Store };
+const g = globalThis as unknown as { __store?: Store; __switching?: SwitchingBackend };
 
 export function getStore(): Store {
   return (g.__store ??= create());
+}
+
+/** The Supabase ↔ Replit database switch, when Replit's database is available (for the move screen). */
+export function getSwitching(): SwitchingBackend | undefined {
+  getStore();
+  return g.__switching;
 }

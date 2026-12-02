@@ -162,6 +162,13 @@ const ADMIN: Tile[] = [
     roles: ["admin"],
   },
   {
+    href: "/admin/database-move",
+    title: "Move database",
+    desc: "Copy the data from Supabase to Replit's database, check it, and switch over.",
+    icon: "shield",
+    roles: ["admin"],
+  },
+  {
     href: "/admin/login-locations",
     title: "Login Locations",
     desc: "Where each sign-in happened, from the browser's location prompt.",

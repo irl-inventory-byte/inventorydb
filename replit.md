@@ -11,13 +11,13 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 
 ## Stack
 
-- Data: `STORE=supabase` — existing Supabase project via REST (`src/lib/store/supabase.ts`, schema `supabase/setup.sql`). Not using Replit Postgres.
+- Data: `STORE=supabase` plus `DATABASE_URL` → `SwitchingBackend` (`src/lib/store/switching.ts`): Supabase until an admin switches on `/admin/database-move`, then Replit Postgres (`src/lib/store/postgres.ts`, schema `db/schema.sql`). The choice is the `store_switch` row in Replit Postgres. Dev was switched on 2026-12-02 (dev DB holds a copy); production switches on its own admin page after Publish.
 - Google service account reads lookup sheets (SD cards, mobiles, rigs) and receipts.
 - Auth: Auth.js Google provider; only emails in the `users` table can sign in. Middleware is `src/proxy.ts` (Next 16 name).
 
 ## Architecture decisions
 
-- Hosting-only move: data stays in Supabase. A later task may add a Postgres store backend and copy ~14 tables (events ~300K rows) — only if the user asks.
+- Database move (requested 2026-12-02, no events may be lost): the deployed app copies its own data (Publish only carries schema; agents must not write to the production DB). Switch holds saves (in-memory gate, single VM process), copies the last changes, checks every table, and only then flips; Supabase is left untouched as a backup. No triggers/functions in Replit Postgres (Publish drops them).
 - Next was bumped 16.3.6 → 16.4.6 because Replit's package firewall blocks 16.3.x (critical CVE).
 - The template API server artifact was removed because it claimed the `/api` path, which the Next app needs (`/api/auth/*`, `/api/docs/*`).
 - `AUTH_URL` is required on Replit: behind the proxy, Next sees `0.0.0.0:5000` as its origin, which broke the sign-in `callbackUrl`.

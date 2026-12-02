@@ -1,0 +1,136 @@
+import { requireRole } from "@/lib/authz";
+import { getSwitching } from "@/lib/store";
+import { currentJob } from "@/lib/store/move";
+import { formatIst } from "@/lib/time";
+import styles from "../admin.module.css";
+import BackLink from "../../BackLink";
+import { checkNow, copyNow, switchNow } from "./actions";
+
+export const dynamic = "force-dynamic";
+
+const ERRORS: Record<string, string> = {
+  nodb: "Replit's database is not connected to this app (DATABASE_URL is missing).",
+  busy: "A copy or check is already running. Wait for it to finish.",
+  done: "The app already uses Replit's database.",
+  confirm: 'Type SWITCH in the box to confirm.',
+};
+
+/**
+ * Admin-only: move the data from Supabase to Replit's database (see lib/store/move.ts for how nothing is lost).
+ */
+export default async function DatabaseMovePage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+  await requireRole("admin");
+  const { error } = await searchParams;
+  const sw = getSwitching();
+  if (sw) await sw.whenReady().catch(() => undefined);
+  const job = currentJob();
+  const running = !!job && !job.finishedAt;
+  const onReplit = sw?.state === "postgres";
+
+  return (
+    <main className={styles.pageWide}>
+      {/* While a job runs, reload every 3 s to show its progress. */}
+      {running && <meta httpEquiv="refresh" content="3" />}
+      <p className={styles.back}>
+        <BackLink />
+      </p>
+      <h1>Move database</h1>
+
+      {error && ERRORS[error] && <p className={styles.error}>{ERRORS[error]}</p>}
+
+      <p>
+        <strong>Now using:</strong> {!sw ? "Supabase (Replit's database not connected)" : onReplit ? "Replit's database" : "Supabase"}
+      </p>
+
+      {sw && !onReplit && (
+        <>
+          <p className={styles.muted}>
+            <strong>1. Copy and check</strong> (optional, safe at any time): copies every table from Supabase into
+            Replit&apos;s database while the app keeps working on Supabase, then compares row counts. Takes a few
+            minutes. Nothing in Supabase is changed.
+          </p>
+          <form action={copyNow}>
+            <button type="submit" disabled={running}>
+              Copy and check
+            </button>
+          </form>
+
+          <p className={styles.muted} style={{ marginTop: 24 }}>
+            <strong>2. Switch</strong>: copies everything again, then holds new saves for a few seconds (they wait,
+            nothing is refused), copies the last changes, checks every table, and only then moves the app to
+            Replit&apos;s database. The held saves then go through there. If any check fails, the app stays on
+            Supabase. Supabase is left as it is, as a backup.
+          </p>
+          <form action={switchNow} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <input name="confirm" placeholder="Type SWITCH" aria-label="Type SWITCH to confirm" autoComplete="off" />
+            <button type="submit" disabled={running}>
+              Switch to Replit&apos;s database
+            </button>
+          </form>
+        </>
+      )}
+
+      {sw && (
+        <>
+          <p className={styles.muted} style={{ marginTop: 24 }}>
+            <strong>Compare everything</strong>: compares every row of every table, including every event, between
+            Supabase and Replit&apos;s database. Takes a few minutes. After the switch, new saves are only in
+            Replit&apos;s database, so they show as differences.
+          </p>
+          <form action={checkNow}>
+            <button type="submit" disabled={running}>
+              Compare everything
+            </button>
+          </form>
+        </>
+      )}
+
+      {job && (
+        <section style={{ marginTop: 28 }}>
+          <h2>
+            {job.kind === "switch" ? "Switch" : job.kind === "check" ? "Compare" : "Copy and check"}:{" "}
+            {running ? "running" : job.ok ? "finished" : "failed"}
+          </h2>
+          <p className={styles.muted}>
+            Started {formatIst(job.startedAt)} IST by {job.by}
+            {job.finishedAt ? `, finished ${formatIst(job.finishedAt)} IST` : ""}
+            {job.heldMs !== undefined ? `. Saves were held for ${(job.heldMs / 1000).toFixed(1)} s` : ""}.
+          </p>
+          {running && <p>{job.step}…</p>}
+          {job.error && <p className={styles.error}>{job.error}</p>}
+          {job.ok && job.kind === "switch" && <p className={styles.ok}>Switched. The app now uses Replit&apos;s database.</p>}
+
+          {job.report && (
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th scope="col">Table</th>
+                  <th scope="col">Supabase rows</th>
+                  <th scope="col">Replit rows</th>
+                  <th scope="col">Same</th>
+                  <th scope="col">Note</th>
+                </tr>
+              </thead>
+              <tbody>
+                {job.report.map((r) => (
+                  <tr key={r.tab}>
+                    <td>{r.tab}</td>
+                    <td>{r.supabase === null ? "—" : r.supabase.toLocaleString("en-IN")}</td>
+                    <td>{r.replit.toLocaleString("en-IN")}</td>
+                    <td>{r.same ? "Yes" : "No"}</td>
+                    <td>{r.note ?? ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          <details style={{ marginTop: 12 }} open={running}>
+            <summary>Details</summary>
+            <pre style={{ whiteSpace: "pre-wrap", fontSize: "0.8rem" }}>{job.log.join("\n")}</pre>
+          </details>
+        </section>
+      )}
+    </main>
+  );
+}
