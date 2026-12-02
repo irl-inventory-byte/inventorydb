@@ -5,6 +5,7 @@ import { ITEM_TYPE_LABELS, STATUS_LABELS } from "@/lib/labels";
 import { classifyScans } from "@/lib/scan";
 import { STATUSES, type Status } from "@/lib/schema";
 import CameraScanButton, { appendLine, type ScanOutcome } from "../CameraScanButton";
+import { reportRetiredScan } from "./actions";
 
 /**
  * Admin/IM only: scan (or paste) item codes and retire them right from this page, instead of going
@@ -37,6 +38,7 @@ export default function ReportRetiredScan({ items }: { items: { id: string; stat
     <details style={{ margin: "4px 0 16px" }}>
       <summary style={{ cursor: "pointer", color: "#1d4ed8", fontWeight: 600 }}>Scan to retire ▾</summary>
       <form
+        action={reportRetiredScan}
         style={{
           display: "flex",
           flexDirection: "column",
