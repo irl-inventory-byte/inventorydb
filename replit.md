@@ -11,7 +11,7 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 
 ## Stack
 
-- Data: `STORE=supabase` plus `DATABASE_URL` → `SwitchingBackend` (`src/lib/store/switching.ts`): Supabase until an admin switches on `/admin/database-move`, then Replit Postgres (`src/lib/store/postgres.ts`, schema `db/schema.sql`). The choice is the `store_switch` row in Replit Postgres. Dev was switched on 2026-12-02 (dev DB holds a copy); production switches on its own admin page after Publish.
+- Data: `STORE=supabase` plus `DATABASE_URL` → `SwitchingBackend` (`src/lib/store/switching.ts`): Supabase until an admin switches on `/admin/database-move`, then Replit Postgres (`src/lib/store/postgres.ts`, schema `db/schema.sql`). The choice is the `store_switch` row in Replit Postgres. Dev switched 2026-12-02; production switched 2026-12-03 11:23 IST (Supabase frozen at that moment as a backup). Event/item timestamps are IST strings (+05:30), so compare times as dates, not text.
 - Google service account reads lookup sheets (SD cards, mobiles, rigs) and receipts.
 - Auth: Auth.js Google provider; only emails in the `users` table can sign in. Middleware is `src/proxy.ts` (Next 16 name).
 
