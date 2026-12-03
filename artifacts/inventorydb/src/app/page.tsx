@@ -4,7 +4,7 @@ import RoleSwitch from "./RoleSwitch";
 import GeoCapture from "./GeoCapture";
 import { IC_TRANSFER_ROLES, INVENTORY_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
 import { signOut } from "@/auth";
-import { requireRole } from "@/lib/authz";
+import { isDatabaseMoveOwner, requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
 import type { Role } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
@@ -338,8 +338,10 @@ export default async function Home({
 
         <Section
           label="Admin"
-          tiles={ADMIN.filter((t) =>
-            t.roles.includes(user.role)
+          tiles={ADMIN.filter(
+            (t) =>
+              t.roles.includes(user.role) &&
+              (t.href !== "/admin/database-move" || isDatabaseMoveOwner(user.email)),
           )}
         />
       </main>

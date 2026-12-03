@@ -1,12 +1,12 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { requireRole } from "@/lib/authz";
+import { requireDatabaseMoveOwner } from "@/lib/authz";
 import { getSwitching } from "@/lib/store";
 import { startJob, type MoveJob } from "@/lib/store/move";
 
 async function start(kind: MoveJob["kind"]) {
-  const user = await requireRole("admin");
+  const user = await requireDatabaseMoveOwner();
   const sw = getSwitching();
   if (!sw) redirect("/admin/database-move?error=nodb");
   await sw.whenReady();

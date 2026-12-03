@@ -1,4 +1,4 @@
-import { requireRole } from "@/lib/authz";
+import { requireDatabaseMoveOwner } from "@/lib/authz";
 import { getSwitching } from "@/lib/store";
 import { currentJob } from "@/lib/store/move";
 import { formatIst } from "@/lib/time";
@@ -19,7 +19,7 @@ const ERRORS: Record<string, string> = {
  * Admin-only: move the data from Supabase to Replit's database (see lib/store/move.ts for how nothing is lost).
  */
 export default async function DatabaseMovePage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  await requireRole("admin");
+  await requireDatabaseMoveOwner();
   const { error } = await searchParams;
   const sw = getSwitching();
   if (sw) await sw.whenReady().catch(() => undefined);

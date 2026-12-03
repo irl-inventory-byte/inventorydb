@@ -56,3 +56,16 @@ export async function requireRole(...roles: Role[]) {
   if (roles.length && !roles.includes(role)) redirect("/?denied=1");
   return { ...session.user, personId: live.personId ?? session.user.personId, role, primaryRole, secondaryRole };
 }
+/** The only login allowed to open the Move database page (switching databases is a one-person job). */
+export const DATABASE_MOVE_OWNER = "mjoshi@ailabs.instawork.com";
+
+export function isDatabaseMoveOwner(email: string | null | undefined) {
+  return String(email ?? "").trim().toLowerCase() === DATABASE_MOVE_OWNER;
+}
+
+/** Like requireRole("admin"), and the login must be DATABASE_MOVE_OWNER. */
+export async function requireDatabaseMoveOwner() {
+  const user = await requireRole("admin");
+  if (!isDatabaseMoveOwner(user.email)) redirect("/?denied=1");
+  return user;
+}
