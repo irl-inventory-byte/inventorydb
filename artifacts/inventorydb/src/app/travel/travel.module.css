@@ -164,3 +164,14 @@
   font: inherit;
   text-decoration: underline;
 }
+
+.paste {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #c9c9c9;
+  border-radius: 6px;
+  font-family: var(--font-geist-mono, monospace);
+  font-size: 0.8rem;
+  background: var(--background);
+  color: var(--foreground);
+}

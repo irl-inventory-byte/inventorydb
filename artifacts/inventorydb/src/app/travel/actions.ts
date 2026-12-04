@@ -7,7 +7,8 @@ import { displayName } from "@/lib/actors";
 import { getStore } from "@/lib/store";
 import type { TravelBooking } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk } from "@/lib/travel";
+import { createHash } from "node:crypto";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk, parseTravelSheet } from "@/lib/travel";
 
 const day = z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "Pick a date.");
 const place = z.string().trim().min(1).max(120);
@@ -123,4 +124,28 @@ export async function deleteTravelRow(fd: FormData) {
   if (user.role !== "admin" && row!.recorded_by !== (user.email ?? "").toLowerCase()) fail("Only an admin or the person who entered it can delete it.");
   await store.deleteRow(kind, id);
   redirect("/travel?saved=deleted");
+}
+
+/**
+ * Add bookings pasted from the Travel Desk sheet (see parseTravelSheet). Each row gets an id from its line
+ * and contents, so pasting the same sheet again only adds the rows that are new.
+ */
+export async function importTravelSheet(fd: FormData) {
+  const user = await travelUser();
+  const text = field(fd, "sheet");
+  if (!text.trim()) fail("Paste the sheet rows first.");
+  const parsed = parseTravelSheet(text);
+  if (!parsed.length) fail("No booking rows found. Copy the sheet's rows (with tabs between columns) and paste them.");
+  const { store, email, name } = await whoAmI(user);
+  const have = new Set((await store.list("travel_bookings")).map((b) => b.booking_id));
+  const now = istTimestamp();
+  const rows: TravelBooking[] = [];
+  for (const { line, ...b } of parsed) {
+    const id = `tb_sheet_${createHash("sha1").update(JSON.stringify([line, b])).digest("hex").slice(0, 16)}`;
+    if (have.has(id)) continue;
+    have.add(id);
+    rows.push({ booking_id: id, ...b, note: "", recorded_at: now, recorded_by: email, recorded_by_name: name });
+  }
+  if (rows.length) await store.appendRows("travel_bookings", rows);
+  redirect(`/travel?saved=import&added=${rows.length}&skipped=${parsed.length - rows.length}`);
 }

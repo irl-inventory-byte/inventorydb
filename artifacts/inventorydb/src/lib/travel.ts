@@ -38,3 +38,79 @@ export function rupees(v: string | number): string {
   if (!Number.isFinite(n)) return "—";
   return `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
+
+/** Tidy free text from the sheet: trimmed, single spaces. */
+export const tidy = (v: string | undefined) => String(v ?? "").replace(/\s+/g, " ").trim();
+
+/** "9/30/2026" (the sheet's month/day/year) → "2026-09-30"; "" when blank or not a date. */
+export function sheetDate(v: string): string {
+  const m = tidy(v).match(/^([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{4})$/);
+  if (!m) return "";
+  const [, mo, d, y] = m;
+  if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > 31) return "";
+  return `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`;
+}
+
+/** "10,526" → "10526"; "" when blank or not a number. */
+export function sheetAmount(v: string): string {
+  const s = tidy(v).replace(/[,₹\s]/g, "");
+  return /^[0-9]+(\.[0-9]+)?$/.test(s) ? s : "";
+}
+
+/** One booking read from a pasted sheet row, without the record-keeping columns. */
+export interface SheetBooking {
+  line: number; // 1-based line in the pasted text
+  booking_date: string;
+  booked_by: string;
+  from_place: string;
+  to_place: string;
+  travel_stay: string;
+  mode: string;
+  amount: string;
+  sent_through: string;
+  ifo: string;
+  baggage_addon: string;
+  sd_card: string;
+  rigs: string;
+  power_bank: string;
+  ethernet: string;
+  apple_adapter: string;
+  android: string;
+}
+
+/**
+ * Read bookings from the Travel Desk sheet copied and pasted as text (tab-separated, columns in the order
+ * SL NO, Date, Booking Done By, From, To, Travel / Stay, Flight / Cab, Amount, Sent Through, IFO,
+ * Baggage addon, SD CARD, RIGS, PowerBank, Ethernet, APPLE ADAPTER, ANDROID). Title and header rows and
+ * empty rows are skipped; anything to the right of ANDROID (side notes) is ignored.
+ */
+export function parseTravelSheet(text: string): SheetBooking[] {
+  const out: SheetBooking[] = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const c = raw.split("\t");
+    const cells = c.slice(1, 17).map(tidy);
+    if (!cells.some(Boolean)) return;
+    if (/^sl\.? ?no$/i.test(tidy(c[0])) || /^inventory count$/i.test(cells.join(" ").trim())) return;
+    const [date, by, from, to, ts, mode, amount, sent, ifo, bag, sd, rigs, pb, eth, apple, android] = cells;
+    out.push({
+      line: i + 1,
+      booking_date: sheetDate(date),
+      booked_by: by,
+      from_place: from,
+      to_place: to,
+      travel_stay: ts,
+      mode,
+      amount: sheetAmount(amount),
+      sent_through: sent,
+      ifo,
+      baggage_addon: bag,
+      sd_card: sd,
+      rigs,
+      power_bank: pb,
+      ethernet: eth,
+      apple_adapter: apple,
+      android,
+    });
+  });
+  return out;
+}

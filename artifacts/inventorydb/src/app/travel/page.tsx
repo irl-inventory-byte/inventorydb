@@ -3,9 +3,9 @@ import { requireRole } from "@/lib/authz";
 import { one } from "@/lib/labels";
 import { getStore } from "@/lib/store";
 import { istDay } from "@/lib/time";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk, rupees } from "@/lib/travel";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk, rupees, tidy } from "@/lib/travel";
 import BackLink from "../BackLink";
-import { addBooking, addExpense, deleteTravelRow } from "./actions";
+import { addBooking, addExpense, deleteTravelRow, importTravelSheet } from "./actions";
 import styles from "./travel.module.css";
 
 const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
@@ -20,15 +20,17 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
   const sp = await searchParams;
 
   const today = istDay(Date.now());
-  const monthStart = `${today.slice(0, 8)}01`;
   const fromRaw = one(sp.from) ?? "";
   const toRaw = one(sp.to) ?? "";
-  const from = DAY.test(fromRaw) ? fromRaw : monthStart;
-  const to = DAY.test(toRaw) ? toRaw : today;
+  // No dates picked = every booking, including sheet rows that had no date.
+  const from = DAY.test(fromRaw) ? fromRaw : "";
+  const to = DAY.test(toRaw) ? toRaw : "";
   const ifoFilter = one(sp.ifo) ?? "";
   const paidFilter = one(sp.paid) ?? "";
   const saved = one(sp.saved);
   const error = one(sp.error);
+  const added = Number(one(sp.added) ?? 0);
+  const skipped = Number(one(sp.skipped) ?? 0);
 
   const store = getStore();
   const [bookings, expenses, people, users] = await Promise.all([
@@ -49,18 +51,35 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
   const me = (user.email ?? "").toLowerCase();
   const bookers = [...new Set([...TRAVEL_DESK_EMAILS, me])].filter(Boolean);
 
+  // The IFO is a person from the list (new entries) or a name typed in the sheet (imported rows).
+  const ifoLabel = (ifo: string) => personName.get(ifo) ?? tidy(ifo);
+  const ifoKey = (ifo: string) => ifoLabel(ifo).toLowerCase();
+  const ifoChoices = [
+    ...new Map(
+      [...ifos.map((p) => p.name || p.person_id), ...bookings.map((b) => ifoLabel(b.ifo)), ...expenses.map((e) => ifoLabel(e.ifo))]
+        .filter(Boolean)
+        .map((n) => [n.toLowerCase(), n] as const),
+    ).entries(),
+  ].sort((a, b) => a[1].localeCompare(b[1]));
+  const paidChoices = [...new Set([...PAID_FROM, ...bookings.map((b) => tidy(b.sent_through)), ...expenses.map((e) => tidy(e.sent_through))])].filter(Boolean);
   const keep = <T extends { ifo: string; sent_through: string }>(r: T, date: string) =>
-    date >= from && date <= to && (!ifoFilter || r.ifo === ifoFilter) && (!paidFilter || r.sent_through === paidFilter);
-  const shownBookings = bookings
-    .filter((b) => keep(b, b.booking_date))
-    .sort((a, b) => a.booking_date.localeCompare(b.booking_date) || a.recorded_at.localeCompare(b.recorded_at));
+    (!from || (date !== "" && date >= from)) &&
+    (!to || (date !== "" && date <= to)) &&
+    (!ifoFilter || ifoKey(r.ifo) === ifoFilter) &&
+    (!paidFilter || tidy(r.sent_through) === paidFilter);
+  // Sheet order is kept (rows come back in the order they were added); dated rows by date.
+  const shownBookings = bookings.filter((b) => keep(b, b.booking_date));
   const shownExpenses = expenses
     .filter((e) => keep(e, e.expense_date))
     .sort((a, b) => a.expense_date.localeCompare(b.expense_date) || a.recorded_at.localeCompare(b.recorded_at));
 
   const num = (v: string) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const byPaid = new Map<string, number>(PAID_FROM.map((p) => [p, 0]));
-  for (const r of [...shownBookings, ...shownExpenses]) byPaid.set(r.sent_through, (byPaid.get(r.sent_through) ?? 0) + num(r.amount));
+  for (const r of [...shownBookings, ...shownExpenses]) {
+    const k = tidy(r.sent_through) || "Not given";
+    byPaid.set(k, (byPaid.get(k) ?? 0) + num(r.amount));
+  }
+  const paidCards = [...byPaid.entries()].sort((a, b) => b[1] - a[1]);
   const total = [...byPaid.values()].reduce((a, b) => a + b, 0);
   const todays = bookings.filter((b) => b.booking_date === today);
   const kitTotals = KIT.map(([k, label]) => [label, shownBookings.reduce((a, b) => a + num(b[k]), 0)] as const);
@@ -79,6 +98,11 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       {saved === "booking" && <p className={styles.ok}>Booking saved.</p>}
       {saved === "expense" && <p className={styles.ok}>Expense saved.</p>}
       {saved === "deleted" && <p className={styles.ok}>Deleted.</p>}
+      {saved === "import" && (
+        <p className={styles.ok}>
+          Added {added} booking{added === 1 ? "" : "s"} from the sheet{skipped ? ` (${skipped} already here, skipped)` : ""}.
+        </p>
+      )}
       {error && <p className={styles.error}>{error}</p>}
 
       <form className={`${styles.box} ${styles.form}`} method="get">
@@ -86,8 +110,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
           IFO
           <select name="ifo" defaultValue={ifoFilter}>
             <option value="">All IFOs</option>
-            {ifos.map((p) => (
-              <option key={p.person_id} value={p.person_id}>{p.name || p.person_id}</option>
+            {ifoChoices.map(([k, n]) => (
+              <option key={k} value={k}>{n}</option>
             ))}
           </select>
         </label>
@@ -95,7 +119,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
           Paid from
           <select name="paid" defaultValue={paidFilter}>
             <option value="">All</option>
-            {PAID_FROM.map((p) => <option key={p}>{p}</option>)}
+            {paidChoices.map((p) => <option key={p}>{p}</option>)}
           </select>
         </label>
         <label>
@@ -117,10 +141,10 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
           <strong>{rupees(total)}</strong>
           <small>{shownBookings.length} bookings · {shownExpenses.length} other expenses</small>
         </div>
-        {PAID_FROM.map((p) => (
+        {paidCards.map(([p, amt]) => (
           <div key={p} className={styles.card}>
             <span>{p}</span>
-            <strong>{rupees(byPaid.get(p) ?? 0)}</strong>
+            <strong>{rupees(amt)}</strong>
           </div>
         ))}
         <div className={styles.card}>
@@ -154,7 +178,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
           </label>
           <label>
             IFO
-            <select name="ifo" required defaultValue={ifoFilter}>
+            <select name="ifo" required defaultValue="">
               <option value="">Pick the IFO</option>
               {ifos.map((p) => (
                 <option key={p.person_id} value={p.person_id}>{p.name || p.person_id}</option>
@@ -241,6 +265,23 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
         </form>
       </details>
 
+      <details className={styles.box} open={saved === "import"}>
+        <summary>Import from the Travel Desk sheet</summary>
+        <p className={styles.muted}>
+          In the Google Sheet, select the rows (from SL NO to ANDROID, header included or not), copy, and paste them here.
+          Rows already imported are skipped, so you can paste the whole sheet again later to add only the new rows.
+        </p>
+        <form action={importTravelSheet} className={styles.form}>
+          <label className={styles.wide}>
+            Sheet rows
+            <textarea name="sheet" rows={8} required className={styles.paste} />
+          </label>
+          <div>
+            <button type="submit">Import bookings</button>
+          </div>
+        </form>
+      </details>
+
       <h2>Bookings ({shownBookings.length})</h2>
       <div className={styles.scroll}>
         <table className={styles.table}>
@@ -271,16 +312,16 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
             {shownBookings.map((b, i) => (
               <tr key={b.booking_id}>
                 <td>{i + 1}</td>
-                <td>{b.booking_date}</td>
-                <td>{nameOfEmail(b.booked_by)}</td>
+                <td>{b.booking_date || "—"}</td>
+                <td>{b.booked_by.includes("@") ? nameOfEmail(b.booked_by) : b.booked_by || "—"}</td>
                 <td>{b.from_place}</td>
                 <td>{b.to_place}</td>
                 <td>{b.travel_stay}</td>
                 <td>{b.mode}</td>
                 <td className={styles.num}>{rupees(b.amount)}</td>
                 <td>{b.sent_through}</td>
-                <td>{personName.get(b.ifo) ?? b.ifo}</td>
-                <td>{b.baggage_addon}</td>
+                <td>{ifoLabel(b.ifo)}</td>
+                <td><Baggage v={b.baggage_addon} /></td>
                 {KIT.map(([k]) => <td key={k} className={styles.num}>{b[k] || "—"}</td>)}
                 <td>{b.note}</td>
                 <td>
@@ -325,7 +366,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
                 <td>{e.expense_date}</td>
                 <td>{e.sent_through}</td>
                 <td className={styles.num}>{rupees(e.amount)}</td>
-                <td>{e.ifo ? (personName.get(e.ifo) ?? e.ifo) : "—"}</td>
+                <td>{e.ifo ? ifoLabel(e.ifo) : "—"}</td>
                 <td>{e.note}</td>
                 <td>{e.recorded_by_name || e.recorded_by}</td>
                 <td>
@@ -344,4 +385,11 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       </div>
     </main>
   );
+}
+
+/** Baggage add-on: plain text, or a sheet link written as [label](https://...) shown as a link. */
+function Baggage({ v }: { v: string }) {
+  const m = v.match(/^\[([^\]]*)\]\((https:\/\/[^)\s]+)\)$/);
+  if (m) return <a href={m[2]} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "underline" }}>{m[1] || "link"}</a>;
+  return <>{v || "—"}</>;
 }
