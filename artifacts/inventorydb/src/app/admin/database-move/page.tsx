@@ -27,6 +27,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
   const running = !!job && !job.finishedAt;
   const onReplit = sw?.state === "postgres";
   const totals = onReplit ? await sw.postgres.totals.status() : null;
+  const fo = onReplit ? await sw.postgres.fo.status() : null;
 
   return (
     <main className={styles.pageWide}>
@@ -89,7 +90,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
       {totals && (
         <section style={{ marginTop: 28 }}>
           {/* While the totals are rebuilt, reload every 5 s to show progress. */}
-          {totals.rebuilding && !running && <meta httpEquiv="refresh" content="5" />}
+          {(totals.rebuilding || fo?.rebuilding) && !running && <meta httpEquiv="refresh" content="5" />}
           <h2>Movement totals</h2>
           <p className={styles.muted}>
             Dashboards count movements from running totals per hour, which every save keeps up to date, instead of
@@ -106,13 +107,24 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
           </p>
           {totals.lastRepair && <p className={styles.muted}>Last fix: {totals.lastRepair}</p>}
           {totals.lastError && <p className={styles.error}>{totals.lastError}</p>}
+          {fo && (
+            <p>
+              <strong>Field usage (FO check-outs):</strong>{" "}
+              {fo.rebuilding
+                ? `rebuilding, ${fo.rebuilding.done} of ${fo.rebuilding.total} days done`
+                : fo.ready
+                  ? `ready${fo.builtAt ? `, last rebuilt ${formatIst(fo.builtAt)} IST` : ""}`
+                  : "not ready: field usage reads every movement (slow) until a rebuild finishes"}
+            </p>
+          )}
+          {fo?.lastError && <p className={styles.error}>{fo.lastError}</p>}
           <p className={styles.muted}>
-            <strong>Rebuild</strong>: recounts the totals from every movement, one day at a time. Each day holds new
+            <strong>Rebuild</strong>: recounts the totals and the FO check-outs from every movement, one day at a time. Each day holds new
             saves for a few seconds (they wait, nothing is refused). Pages keep working meanwhile.
           </p>
           <form action={rebuildTotals}>
             <button type="submit" disabled={!!totals.rebuilding}>
-              Rebuild totals
+              Rebuild totals and FO check-outs
             </button>
           </form>
         </section>

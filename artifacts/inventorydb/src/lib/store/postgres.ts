@@ -15,6 +15,7 @@ import type {
 } from "./backend";
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
 import { EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
+import { FoCheckouts, lockEvents, lockItems, refreshFo, type FoChange } from "./fo-checkouts";
 
 /**
  * Replit's own PostgreSQL database (DATABASE_URL): the same tables and columns as Supabase (db/schema.sql).
@@ -81,6 +82,40 @@ const FILTER_COLS: Partial<Record<keyof EventFilter, TotalCol[]>> = {
   until: [],
 };
 
+/** Filter fields the fo_checkouts table can answer (it has these columns; item types go through items). */
+const FO_FILTER_KEYS = new Set<keyof EventFilter>(["itemIds", "toIds", "hubs", "anyHubs", "since", "until", "itemTypes"]);
+
+/** The filter without actions / statuses, when everything else in it can be read from fo_checkouts. */
+function foFilter(f: EventFilter): EventFilter | null {
+  const { actions: _a, statuses: _s, ...rest } = f;
+  for (const [k, v] of Object.entries(rest) as [keyof EventFilter, unknown][]) {
+    if (v !== undefined && !FO_FILTER_KEYS.has(k)) return null;
+  }
+  return rest;
+}
+
+/** since / until as IST days (YYYY-MM-DD), when both are midnight IST or unset; null otherwise. */
+function wholeDays(f: EventFilter): { from?: string; to?: string } | null {
+  const day = (t: string | undefined) => {
+    if (t === undefined) return undefined;
+    const m = /^(\d{4}-\d{2}-\d{2})T00:00:00\+05:30$/.exec(t);
+    return m ? m[1] : null;
+  };
+  const from = day(f.since);
+  const to = day(f.until);
+  if (from === null || to === null) return null;
+  return { from, to };
+}
+
+/** Exactly the FO check-outs: action check_out and status_after with_fo. */
+const isFoCheckout = (f: EventFilter) =>
+  f.actions !== undefined &&
+  f.statuses !== undefined &&
+  new Set(f.actions).size === 1 &&
+  f.actions[0] === "check_out" &&
+  new Set(f.statuses).size === 1 &&
+  f.statuses[0] === "with_fo";
+
 const whereSql = (where: string[]) => (where.length ? ` where ${where.join(" and ")}` : "");
 
 /** SQL conditions (and their parameters) for an EventFilter, on the events table aliased `a`. */
@@ -131,9 +166,12 @@ export function createPool(connectionString: string): Pool {
 export class PostgresBackend implements TableBackend {
   /** Running totals of events, for fast counts (see event-totals.ts). */
   readonly totals: EventTotals;
+  /** FO check-outs and how long each lasted, for field usage (see fo-checkouts.ts). */
+  readonly fo: FoCheckouts;
 
   constructor(private pool: Pool) {
     this.totals = new EventTotals(pool);
+    this.fo = new FoCheckouts(pool);
   }
 
   /**
@@ -174,15 +212,26 @@ export class PostgresBackend implements TableBackend {
     if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], 1);
   }
 
-  /** Insert or update rows of `tab`, keeping event totals in step. */
+  /** The item and time of these events, as stored now. */
+  private async eventPlaces(client: PoolClient, eventIds: string[]): Promise<FoChange[]> {
+    const res = await client.query<FoChange>("select item_id, occurred_at from events where event_id = any($1)", [eventIds]);
+    return res.rows;
+  }
+
+  /** Insert or update rows of `tab`, keeping event totals (and FO check-outs) in step. */
   private async write(tab: TabName, rows: Row[], onConflict: "error" | "update") {
     if (tab === "events") {
       const ids = [...new Set(rows.map((r) => String(r.event_id ?? "")))];
       await this.tx(async (client) => {
+        // An updated event's old item and time (its FO check-out rows may change too), read once no other
+        // save of the same event is in progress.
+        if (onConflict === "update") await lockEvents(client, ids);
+        const old = onConflict === "update" ? await this.eventPlaces(client, ids) : [];
         // An updated event first leaves the totals it was in (no-op for new events), then joins its new ones.
         if (onConflict === "update") await applyTotals(client, "e.event_id = any($1)", [ids], -1);
         await this.insert(client, tab, rows, onConflict);
         await applyTotals(client, "e.event_id = any($1)", [ids], 1);
+        await refreshFo(client, [...old, ...(await this.eventPlaces(client, ids))]);
       });
       return;
     }
@@ -389,6 +438,9 @@ export class PostgresBackend implements TableBackend {
   /** The newest (or oldest) matching event of each item: one index lookup per item. */
   async latestPerItem(f: EventFilter, opts: LatestOptions): Promise<Row[]> {
     if (isEmptyQuery(f) || (opts.itemIds && !opts.itemIds.length)) return [];
+    // Each item's latest FO check-out (field usage): from fo_checkouts, not by walking back each item's history.
+    const fo = opts.by === "time" && !opts.first && isFoCheckout(f) ? foFilter(f) : null;
+    const useFo = fo !== null && (await this.fo.usable());
     const params: unknown[] = [];
     const { itemTypes, ...rest } = f;
     const outer: string[] = [];
@@ -399,6 +451,17 @@ export class PostgresBackend implements TableBackend {
     if (itemTypes) {
       params.push([...new Set(itemTypes)]);
       outer.push(`${typeSql("x")} = any($${params.length})`);
+    }
+    if (useFo && fo) {
+      const { itemTypes: _t, ...foRest } = fo;
+      const where = eventWhere(foRest, params, "c");
+      where.unshift("c.item_id = x.item_id");
+      const sql =
+        `select l.* from items x cross join lateral (select ${EVENT_COLS} from fo_checkouts c ` +
+        `join events e on e.event_id = c.event_id${whereSql(where)} order by c.occurred_at desc, c.seq desc limit 1) l` +
+        whereSql(outer);
+      const res = await this.pool.query(sql, params);
+      return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
     }
     const where = eventWhere(rest, params, "e");
     where.unshift("e.item_id = x.item_id");
@@ -414,6 +477,64 @@ export class PostgresBackend implements TableBackend {
   /** FO check-outs per item, and how long each lasted (until the item next moved, or until `now`). */
   async foUse(f: EventFilter, now: string): Promise<FoUseStats[]> {
     if (isEmptyQuery(f)) return [];
+    const fo = foFilter(f);
+    if (fo && (await this.fo.usable())) {
+      const days = wholeDays(fo);
+      if (days) return this.foUseDays(fo, days, now);
+      // From fo_checkouts: each check-out's next movement was stored when it was saved.
+      const params: unknown[] = [];
+      const where = eventWhere(fo, params, "c");
+      params.push(now);
+      const nowP = `$${params.length}`;
+      const sql = `
+        select c.item_id,
+          count(*)::int as uses,
+          coalesce(sum(greatest(0, extract(epoch from (coalesce(c.next_at, ${nowP})::timestamptz - c.occurred_at::timestamptz)))), 0)::float8 as secs,
+          count(distinct case when c.to_id <> '' then c.to_id else c.to_person end)::int as fos
+        from fo_checkouts c${whereSql(where)}
+        group by c.item_id`;
+      return this.foRows(sql, params);
+    }
+    return this.foUseRaw(f, now);
+  }
+
+  /**
+   * foUse over whole IST days: the finished check-outs from the day totals (fo_use_days), plus the time so far
+   * of the check-outs still open, from fo_checkouts.
+   */
+  private async foUseDays(f: EventFilter, days: { from?: string; to?: string }, now: string): Promise<FoUseStats[]> {
+    const { since: _s, until: _u, ...rest } = f;
+    const params: unknown[] = [];
+    const where = eventWhere(rest, params, "c");
+    if (days.from) {
+      params.push(days.from);
+      where.push(`c.day >= $${params.length}`);
+    }
+    if (days.to) {
+      params.push(days.to);
+      where.push(`c.day < $${params.length}`);
+    }
+    where.push("c.uses <> 0");
+    const openWhere = eventWhere(f, params, "c");
+    openWhere.push("c.next_at is null");
+    params.push(now);
+    // One statement, so both parts see the same snapshot: a check-out closed by a save in between is either
+    // still open in both (time until now) or closed in both (its stored duration), never lost or counted twice.
+    const sql = `
+      with d as (
+        select c.item_id, sum(c.uses)::int as uses, sum(c.secs)::float8 as secs,
+          count(distinct case when c.to_id <> '' then c.to_id else c.to_person end)::int as fos
+        from fo_use_days c${whereSql(where)} group by c.item_id),
+      o as (
+        select c.item_id, sum(greatest(0, extract(epoch from ($${params.length}::timestamptz - c.occurred_at::timestamptz))))::float8 as secs
+        from fo_checkouts c${whereSql(openWhere)} group by c.item_id)
+      select d.item_id, d.uses, (d.secs + coalesce(o.secs, 0))::float8 as secs, d.fos
+      from d left join o on o.item_id = d.item_id where d.uses > 0`;
+    return this.foRows(sql, params);
+  }
+
+  /** The same numbers straight from the events (while fo_checkouts is rebuilt, or for other filters). */
+  private async foUseRaw(f: EventFilter, now: string): Promise<FoUseStats[]> {
     const params: unknown[] = [];
     const where = eventWhere({ ...f, actions: ["check_out"], statuses: ["with_fo"] }, params, "c");
     params.push(now);
@@ -431,6 +552,10 @@ export class PostgresBackend implements TableBackend {
       ) nx on true
       ${whereSql(where)}
       group by c.item_id`;
+    return this.foRows(sql, params);
+  }
+
+  private async foRows(sql: string, params: unknown[]): Promise<FoUseStats[]> {
     const res = await this.pool.query(sql, params);
     return res.rows.map((r: Record<string, unknown>) => ({
       item_id: String(r.item_id),
@@ -587,8 +712,11 @@ export class PostgresBackend implements TableBackend {
     const del = (db: Pool | PoolClient) => db.query(`delete from ${ident(tab)} where ${ident(TABS[tab][0])} = $1`, [trimmed]);
     if (tab === "events") {
       await this.tx(async (client) => {
+        await lockEvents(client, [trimmed]);
+        const old = await this.eventPlaces(client, [trimmed]);
         await applyTotals(client, "e.event_id = $1", [trimmed], -1);
         await del(client);
+        await refreshFo(client, old);
       });
     } else if (tab === "items") {
       await this.tx((client) => this.itemWrite(client, [trimmed], () => "", async () => void (await del(client))));
@@ -605,6 +733,9 @@ export class PostgresBackend implements TableBackend {
       if (!found.rowCount) throw new Error("Item not found. Nothing was deleted.");
       await applyTotals(client, "e.item_id = $1", [itemId], -1);
       const ev = await client.query("delete from events where item_id = $1", [itemId]);
+      await lockItems(client, [itemId]);
+      await client.query("delete from fo_checkouts where item_id = $1", [itemId]);
+      await client.query("delete from fo_use_days where item_id = $1", [itemId]);
       const it = await client.query("delete from items where item_id = $1", [itemId]);
       return { deletedItems: it.rowCount ?? 0, deletedEvents: ev.rowCount ?? 0 };
     });

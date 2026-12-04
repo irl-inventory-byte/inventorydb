@@ -139,7 +139,10 @@ export function latestRows(
   return [...best.values()].map((b) => b.r);
 }
 
-/** The same numbers as PostgresBackend.foUse, in memory. `f` picks the FO check-outs counted. */
+/**
+ * The same numbers as PostgresBackend.foUse, in memory. `f` picks the FO check-outs counted. Each check-out
+ * lasts until the item's next non-correction movement (the `next_at` the database keeps in fo_checkouts).
+ */
 export function foUseRows(
   rows: Row[],
   f: EventFilter,

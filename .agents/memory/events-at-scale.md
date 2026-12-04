@@ -8,3 +8,10 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Totals only compress ~7x (about one row per handover batch); summaries keyed by batch or person won't shrink much further.
 - To prove a change kept the numbers, diff page text between the pre-change code (git archive into /tmp; git worktree is blocked) and the new code with the same signed-in cookie; restart both servers first, the dashboard page cache serves results up to 10 min old.
 - Accepted differences: filter-option ties, tie order inside equal counts, the 100,000-row cap on the monthly Movements sheet.
+
+## Field usage (FO check-out durations)
+- Per-check-out rows alone are not enough at 5 lakh/day (~2M per 30 days, ~5 s cold); reads need per-day sums, with the open check-outs (at most one per item) timed until now.
+**Why:** measured on the 15M-event load test; day sums made the read ~0.1 s.
+- Saves of one item must lock that item before recomputing its rows, or concurrent saves leave wrong "next movement" times.
+- Day sums and open check-outs must be read in one SQL statement (one snapshot), or a save in between loses or double-counts a check-out's time.
+- Load-test copies collapse into the same day rows, so real data compresses less than the test shows.

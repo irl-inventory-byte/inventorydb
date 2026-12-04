@@ -1,0 +1,298 @@
+import type { Pool, PoolClient } from "pg";
+
+/**
+ * Every FO check-out (an event with action check_out and status_after with_fo), with the time the item next
+ * moved, so the dashboard's field usage panel reads one small table instead of looking up "the next
+ * movement" of each check-out among millions of events.
+ *
+ * `fo_checkouts` (db/schema.sql) has one row per FO check-out event: its filter columns (item_id, occurred_at,
+ * to_id, to_person, hub, from_hub) copied from the event, its _seq as `seq`, and `next_at` / `next_seq`: the
+ * item's first later event that is not a correction (ordered by occurred_at, then _seq), or null while the
+ * item is still out. It is the same "next movement" PostgresBackend.foUse used to look up for every read.
+ *
+ * The app keeps it up to date itself, in the same transaction as every write to events (no database
+ * triggers: Publish drops them). A save of events of an item at time t can only change that item's check-outs
+ * at or after t, and the one before t whose next movement is at or after t (or that is still open), so only
+ * those rows are recomputed (refresh). Saves of the same item take a per-item lock first, so two saves of one
+ * item at once cannot each miss the other's event.
+ *
+ * A month holds millions of check-outs at 5 lakh events a day, so `fo_use_days` adds them up per IST day of
+ * the check-out, item, FO (to_id, to_person) and hub (hub, from_hub): how many, and the seconds the finished
+ * ones lasted. Field usage over whole days reads that, plus the check-outs still open (next_at null, at most
+ * one per item), whose time runs until now. Every change to fo_checkouts is added to / taken from it in the
+ * same statement.
+ *
+ * `fo_checkouts_state` says whether the table can be trusted, like event_totals_state: anything that writes
+ * events behind the app's back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes for
+ * that gen, field usage is worked out from the events (correct, just slow). A rebuild goes one day of
+ * check-outs at a time, each briefly holding saves (events and items locked SHARE, the same order as saves).
+ */
+
+type Db = Pool | PoolClient;
+
+/** Advisory locks: (FO_LOCK_CLASS, hashtext(item_id)) per item while its rows are recomputed. */
+const FO_LOCK_CLASS = 81_520;
+/** One rebuild at a time across server processes (bigint key space, separate from the per-item locks). */
+const REBUILD_LOCK = 815_204_772;
+
+/** The fo_use_days key columns (besides day). */
+export const FO_DAY_COLS = ["item_id", "to_id", "to_person", "hub", "from_hub"];
+
+/** Times in the stored format: only these are worked into durations when saved (others count 0 s). */
+const TIME_OK = (c: string) => `${c} ~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}([+-]\\d{2}:\\d{2}|Z)$'`;
+
+/** Seconds a finished check-out (row alias `r`) lasted; 0 while still out. The same sum foUse made per read. */
+const SECS_SQL = (r: string) =>
+  `case when ${r}.next_at is not null and ${TIME_OK(`${r}.next_at`)} and ${TIME_OK(`${r}.occurred_at`)} ` +
+  `then greatest(0, extract(epoch from (${r}.next_at::timestamptz - ${r}.occurred_at::timestamptz))) else 0 end`;
+
+/** A CTE adding (sign 1) or taking away (-1) the fo_checkouts rows of CTE `rows` to or from fo_use_days. */
+const DAYS_CTE = (name: string, rows: string, sign: 1 | -1) => {
+  const key = ["day", ...FO_DAY_COLS].join(", ");
+  return `${name} as (
+    insert into fo_use_days as t (${key}, uses, secs)
+    select substr(r.occurred_at, 1, 10), ${FO_DAY_COLS.map((c) => `r.${c}`).join(", ")}, ${sign} * count(*)::int,
+      ${sign} * coalesce(sum(${SECS_SQL("r")}), 0)::float8
+    from ${rows} r group by 1, ${FO_DAY_COLS.map((_, i) => i + 2).join(", ")} order by 1, ${FO_DAY_COLS.map((_, i) => i + 2).join(", ")}
+    on conflict (${key}) do update set uses = t.uses + excluded.uses, secs = t.secs + excluded.secs
+    returning 1)`;
+};
+
+export const FO_COLS = ["event_id", "item_id", "occurred_at", "seq", "to_id", "to_person", "hub", "from_hub", "next_at", "next_seq"];
+
+/**
+ * Rows for the FO check-outs among events `c` matching `cond`: each with its next movement (the same lookup
+ * PostgresBackend.foUse made before this table existed).
+ */
+const COMPUTE_SQL = (from: string, cond: string) => `
+  with ins as (
+  insert into fo_checkouts (${FO_COLS.join(", ")})
+  select c.event_id, c.item_id, c.occurred_at, c._seq, c.to_id, c.to_person, c.hub, c.from_hub, nx.occurred_at, nx._seq
+  from ${from}
+  left join lateral (
+    select n.occurred_at, n._seq from events n
+    where n.item_id = c.item_id and n.action <> 'correct' and (n.occurred_at, n._seq) > (c.occurred_at, c._seq)
+    order by n.occurred_at, n._seq limit 1
+  ) nx on true
+  where c.action = 'check_out' and c.status_after = 'with_fo' and (${cond})
+  on conflict (event_id) do update set
+    ${FO_COLS.slice(1).map((c) => `${c} = excluded.${c}`).join(", ")}
+  returning *),
+  ${DAYS_CTE("days", "ins", 1)}
+  select count(*) from days`;
+
+/** An event a save touched (before or after the change): its item and time. */
+export interface FoChange {
+  item_id: string;
+  occurred_at: string;
+}
+
+/**
+ * Recompute the FO check-out rows the changed events can affect. Call inside the transaction that writes the
+ * events, after the write, with both the old and the new item / time of every changed event.
+ */
+export async function refreshFo(db: PoolClient, changes: FoChange[]): Promise<void> {
+  if (!changes.length) return;
+  // The earliest changed time per item, in the database's own text order (the order the lookups use).
+  const res = await db.query<{ item_id: string; lo: string }>(
+    "select item_id, min(at) as lo from unnest($1::text[], $2::text[]) as x(item_id, at) group by item_id order by item_id",
+    [changes.map((c) => String(c.item_id ?? "")), changes.map((c) => String(c.occurred_at ?? ""))],
+  );
+  const items = res.rows.map((r) => r.item_id);
+  const los = res.rows.map((r) => r.lo);
+  await lockItems(db, items);
+  const gone = await db.query<{ event_id: string }>(
+    `with gone as (
+       delete from fo_checkouts f using unnest($1::text[], $2::text[]) as ch(item_id, lo)
+       where f.item_id = ch.item_id and (f.occurred_at >= ch.lo or f.next_at is null or f.next_at >= ch.lo)
+       returning f.*),
+     ${DAYS_CTE("days", "gone", -1)}
+     select event_id from gone where (select count(*) from days) >= 0`,
+    [items, los],
+  );
+  await db.query(
+    COMPUTE_SQL(
+      "events c join unnest($1::text[], $2::text[]) as ch(item_id, lo) on c.item_id = ch.item_id",
+      "c.occurred_at >= ch.lo or c.event_id = any($3)",
+    ),
+    [items, los, gone.rows.map((r) => r.event_id)],
+  );
+  await db.query("delete from fo_use_days where item_id = any($1) and uses = 0", [items]);
+}
+
+/**
+ * Per-event locks, taken before a save reads the old item / time of events it changes (and before any per-item
+ * lock), so two saves of the same event (even one not yet stored) cannot both start from the same old state.
+ */
+export async function lockEvents(db: PoolClient, eventIds: string[]): Promise<void> {
+  if (!eventIds.length) return;
+  await db.query(
+    `select pg_advisory_xact_lock(${FO_LOCK_CLASS + 1}, h) from (select distinct hashtext(x) as h from unnest($1::text[]) x) s order by h`,
+    [[...new Set(eventIds)]],
+  );
+}
+
+/** Per-item locks (held until the transaction ends), always taken in the same order. */
+export async function lockItems(db: PoolClient, itemIds: string[]): Promise<void> {
+  if (!itemIds.length) return;
+  await db.query(
+    `select pg_advisory_xact_lock(${FO_LOCK_CLASS}, h) from (select distinct hashtext(x) as h from unnest($1::text[]) x) s order by h`,
+    [[...new Set(itemIds)]],
+  );
+}
+
+export interface FoStatus {
+  ready: boolean;
+  builtAt: string;
+  rebuilding: { startedAt: string; done: number; total: number } | null;
+  lastError: string;
+}
+
+/** Whether fo_checkouts can be used, and rebuilding it. */
+export class FoCheckouts {
+  private rebuildRun: Promise<void> | null = null;
+  private progress: FoStatus["rebuilding"] = null;
+  private lastError = "";
+  private skipIfReady = true;
+
+  constructor(private pool: Pool) {}
+
+  async ready(): Promise<boolean> {
+    const res = await this.pool.query<{ ok: boolean }>("select gen = built_gen as ok from fo_checkouts_state where id = 1");
+    return res.rows[0]?.ok === true;
+  }
+
+  /** Called before each read: when not ready, a rebuild starts in the background and false is returned. */
+  async usable(): Promise<boolean> {
+    let ok = false;
+    try {
+      ok = await this.ready();
+    } catch (err) {
+      // e.g. the table is not there yet (schema not applied): work from the events.
+      this.lastError = String(err instanceof Error ? err.message : err);
+      return false;
+    }
+    if (!ok) void this.rebuild().catch(() => undefined);
+    return ok;
+  }
+
+  async status(): Promise<FoStatus> {
+    let ready = false;
+    let builtAt = "";
+    try {
+      const res = await this.pool.query<{ ok: boolean; built_at: string }>(
+        "select gen = built_gen as ok, built_at from fo_checkouts_state where id = 1",
+      );
+      ready = res.rows[0]?.ok === true;
+      builtAt = res.rows[0]?.built_at ?? "";
+    } catch (err) {
+      this.lastError = String(err instanceof Error ? err.message : err);
+    }
+    return { ready, builtAt, rebuilding: this.progress, lastError: this.lastError };
+  }
+
+  /** The table no longer matches the events (they were written without updating it): reads stop using it. */
+  static async markStale(db: Db): Promise<void> {
+    await db.query(
+      `insert into fo_checkouts_state (id, gen, built_gen) values (1, 2, 0)
+       on conflict (id) do update set gen = fo_checkouts_state.gen + 1`,
+    );
+  }
+
+  /** Rebuild every row from the events, one day of check-outs at a time. One at a time per process. */
+  rebuild(opts: { force?: boolean } = {}): Promise<void> {
+    if (opts.force) this.skipIfReady = false;
+    if (!this.rebuildRun) {
+      this.rebuildRun = this.rebuildNow().finally(() => {
+        this.rebuildRun = null;
+        this.progress = null;
+      });
+    }
+    return this.rebuildRun;
+  }
+
+  private async rebuildNow(): Promise<void> {
+    const lock = await this.pool.connect();
+    try {
+      await lock.query("select pg_advisory_lock($1)", [REBUILD_LOCK]);
+      try {
+        const st = await this.pool.query<{ ok: boolean }>("select gen = built_gen as ok from fo_checkouts_state where id = 1");
+        if (st.rows[0]?.ok && this.skipIfReady) return;
+        await this.pool.query("insert into fo_checkouts_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
+        const gen = Number((await this.pool.query<{ gen: number }>("select gen from fo_checkouts_state where id = 1")).rows[0].gen);
+        const range = await this.pool.query<{ lo: string | null; hi: string | null }>(
+          "select min(occurred_at) as lo, max(occurred_at) as hi from events",
+        );
+        // Day boundaries as text, so a time in an odd format still lands in exactly one piece.
+        const bounds: string[] = [];
+        const { lo, hi } = range.rows[0];
+        const day = (s: string) => s.slice(0, 10);
+        if (lo && hi && /^\d{4}-\d{2}-\d{2}$/.test(day(lo)) && /^\d{4}-\d{2}-\d{2}$/.test(day(hi))) {
+          for (let d = day(lo); d <= day(hi); d = nextDay(d)) bounds.push(d);
+          bounds.push(nextDay(day(hi)));
+        }
+        const pieces: [string | null, string | null][] = [];
+        if (!bounds.length) pieces.push([null, null]);
+        else {
+          pieces.push([null, bounds[0]]);
+          for (let i = 0; i + 1 < bounds.length; i++) pieces.push([bounds[i], bounds[i + 1]]);
+          pieces.push([bounds[bounds.length - 1], null]);
+        }
+        const started = Date.now();
+        this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
+        console.log(`[fo checkouts] rebuilding ${pieces.length} pieces`);
+        for (const [from, to] of pieces) {
+          await this.rebuildPiece(from, to);
+          this.progress.done++;
+        }
+        const res = await this.pool.query(
+          "update fo_checkouts_state set built_gen = $1, built_at = $2 where id = 1 and gen = $1",
+          [gen, new Date().toISOString()],
+        );
+        this.lastError = res.rowCount ? "" : "Events were changed outside the app during the rebuild; it will run again.";
+        console.log(`[fo checkouts] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${res.rowCount ? "" : " (stale again)"}`);
+      } finally {
+        await lock.query("select pg_advisory_unlock($1)", [REBUILD_LOCK]).catch(() => undefined);
+      }
+    } catch (err) {
+      this.lastError = String(err instanceof Error ? err.message : err);
+      console.error("[fo checkouts] rebuild failed:", err);
+      throw err;
+    } finally {
+      lock.release();
+      this.skipIfReady = true;
+    }
+  }
+
+  /** Recompute the rows of check-outs whose occurred_at is in [from, to) (text bounds; null = open). */
+  private async rebuildPiece(from: string | null, to: string | null): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("lock table events, items in share mode");
+      const params: string[] = [];
+      const cond = (a: string) => {
+        const c: string[] = [];
+        if (from !== null) c.push(`${a}.occurred_at >= $1`);
+        if (to !== null) c.push(`${a}.occurred_at < $${from !== null ? 2 : 1}`);
+        return c.length ? c.join(" and ") : "true";
+      };
+      if (from !== null) params.push(from);
+      if (to !== null) params.push(to);
+      await client.query(`delete from fo_checkouts f where ${cond("f")}`, params);
+      // Day totals of the same check-outs (the piece bounds are whole days, so the day key splits the same way).
+      await client.query(`delete from fo_use_days f where ${cond("f").replace(/f\.occurred_at/g, "f.day")}`, params);
+      await client.query(COMPUTE_SQL("events c", cond("c")), params);
+      await client.query("commit");
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+function nextDay(d: string): string {
+  return new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+}

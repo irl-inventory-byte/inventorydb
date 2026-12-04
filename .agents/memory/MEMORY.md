@@ -1,3 +1,3 @@
 - [Next.js on Replit proxy](nextjs-on-replit.md) — AUTH_URL behind proxy; Next 16.3.x blocked; dev run string; render cache; shared event rows
-- [Events at 5 lakh/day](events-at-scale.md) — never load events whole; hourly totals chosen by user; parity diff method
+- [Events at 5 lakh/day](events-at-scale.md) — never load events whole; hourly totals chosen by user; FO check-out day totals + locks; parity diff method
 - [Email dependency compatibility](email-dependency-compatibility.md) — Auth.js's optional mail peer ranges lag patched Nodemailer; keep one patched mailer without changing Google login.
