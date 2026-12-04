@@ -6,7 +6,7 @@
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { DAY_TABLES, EventTotals, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
+import { DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
 import type { Pool } from "pg";
 
@@ -159,8 +159,94 @@ try {
   // going on meanwhile, and counts use them only once filled.
   await pool.query("update event_totals_state set copies_built = false where id = 1");
   for (const t of ["event_totals_all", "event_totals_hubs_all", ...DAY_TABLES.map((d) => d.table)]) await pool.query(`delete from ${t}`);
-  assert.equal((await a.totals.usable()).copies, false, "copies not used before they are filled");
-  await Promise.all([a.totals.fillCopies(), b.totals.fillCopies(), save(42), save(43)]);
+  // The fill must never make saves wait for long: it holds saves (lock table events, items) only in short
+  // transactions of at most FIX_CHUNK rows. A pool stand-in records each such held transaction (rows applied,
+  // how long it held), and saves keep running alongside, each step timed.
+  const held: { rows: number; ms: number }[] = [];
+  const watchedFill = new Proxy(pool, {
+    get(target, prop) {
+      if (prop !== "connect") {
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      }
+      return async () => {
+        const client = await target.connect();
+        let txn: { rows: number; start: number; holding: boolean } | null = null;
+        const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        return new Proxy(client, {
+          get(c, p) {
+            if (p !== "query") {
+              const v = Reflect.get(c, p);
+              return typeof v === "function" ? v.bind(c) : v;
+            }
+            return async (...args: unknown[]) => {
+              const text = typeof args[0] === "string" ? args[0].trim().toLowerCase() : "";
+              if (text.startsWith("begin")) txn = { rows: 0, start: performance.now(), holding: false };
+              if (txn && /^lock table events, items/.test(text)) txn.holding = true;
+              if (txn?.holding && Array.isArray(args[1])) {
+                for (const p of args[1]) {
+                  if (typeof p === "string" && p.startsWith("[")) txn.rows += (JSON.parse(p) as unknown[]).length;
+                }
+              }
+              try {
+                return await query(...args);
+              } finally {
+                if (txn && (text === "commit" || text === "rollback")) {
+                  if (txn.holding) held.push({ rows: txn.rows, ms: performance.now() - txn.start });
+                  txn = null;
+                }
+              }
+            };
+          },
+        });
+      };
+    },
+  });
+  const filler = new EventTotals(watchedFill);
+  // Asking whether the copies are usable starts the fill in the background (here, on the watched process).
+  assert.equal((await filler.usable()).copies, false, "copies not used before they are filled");
+  const stepMs: number[] = [];
+  const timed = async (fn: () => Promise<unknown>) => {
+    const t = performance.now();
+    await fn();
+    stepMs.push(performance.now() - t);
+  };
+  const filling = filler.fillCopies();
+  // The second process starts once the first holds the recount lock: it waits, then finds the copies filled.
+  for (let i = 0; i < 1000; i++) {
+    const got = await pool.query("select 1 from pg_locks where locktype = 'advisory' and objid = 815204771 and granted");
+    if (got.rowCount) break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  let fillDone = false;
+  const both = Promise.all([filling, b.totals.fillCopies()]).finally(() => {
+    fillDone = true;
+  });
+  const saving = (async () => {
+    for (let k = 0; !fillDone || k < 2; k++) {
+      const id = 300 + k;
+      await timed(() => a.append("events", [ev(`TT-S${id}`, `TT-N${id}`, { occurred_at: at(id % 60) })]));
+      await timed(() => a.append("items", [item(`TT-N${id}`, id % 2 ? "rig" : "mobile")]));
+      await timed(() =>
+        a.upsert("events", [ev(`TT-S${id}`, `TT-N${id}`, { occurred_at: at(id % 60), hub: "TT-HUB2", to_id: "TT-P2" })]),
+      );
+    }
+  })();
+  await Promise.all([both, saving]);
+  assert.ok(held.length > 0, "the fill applied its rows in transactions that hold saves");
+  const most = Math.max(...held.map((h) => h.rows));
+  // A fixed cap, so raising FIX_CHUNK (bigger held transactions) fails here too.
+  assert.ok(FIX_CHUNK <= 2_000, `FIX_CHUNK is ${FIX_CHUNK}: held transactions of more than 2,000 rows make saves wait`);
+  assert.ok(most <= FIX_CHUNK, `a held transaction applied ${most} rows (at most ${FIX_CHUNK})`);
+  const applied = held.reduce((s, h) => s + h.rows, 0);
+  if (applied > FIX_CHUNK) assert.ok(held.length > 1, `${applied} rows applied in a single held transaction`);
+  const longestHold = Math.max(...held.map((h) => h.ms));
+  const slowest = Math.max(...stepMs);
+  assert.ok(slowest <= 300, `a save step waited ${Math.round(slowest)} ms while the copies were filled (at most 300 ms)`);
+  console.log(
+    `ok   copies filled in ${held.length} held transactions (${applied} rows, at most ${most} each, longest hold ${Math.round(longestHold)} ms); ` +
+      `${stepMs.length} save steps alongside, slowest ${Math.round(slowest)} ms`,
+  );
   assert.equal((await a.totals.usable()).copies, true, "copies used once filled");
   await same("copies filled while saving");
   // Counts read from the copies equal counts straight from the events.

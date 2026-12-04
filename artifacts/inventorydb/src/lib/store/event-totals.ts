@@ -188,7 +188,7 @@ const CHECK_EVERY_MS = 10 * 60_000;
 /** Rows of a copy read per piece when comparing it whole with its hourly table (copyTableDrift). */
 const COPY_PAGE = 20_000;
 /** Differing rows applied per transaction that holds saves (fixRows): a few milliseconds each. */
-const FIX_CHUNK = 2_000;
+export const FIX_CHUNK = 2_000;
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
 const FIRST_CHECK_AFTER_MS = 2 * 60_000;
 
