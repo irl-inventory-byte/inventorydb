@@ -8,7 +8,7 @@ import { isDatabaseMoveOwner, requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
 import type { Role } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
-import { TRAVEL_DESK_EMAILS, TRAVEL_ROLES } from "@/lib/travel";
+import { TRAVEL_ACCESS_EMAILS, TRAVEL_ROLES } from "@/lib/travel";
 import styles from "./dashboard/dashboard.module.css";
 import { Icon, type IconName } from "./dashboard/icons";
 
@@ -132,7 +132,7 @@ const WORK: Tile[] = [
     desc: "Daily IFO travel and stay bookings, kit carried, and spend by MMT Wallet, Airbnb and credit card.",
     icon: "truck",
     roles: TRAVEL_ROLES,
-    emails: TRAVEL_DESK_EMAILS,
+    emails: TRAVEL_ACCESS_EMAILS,
   },
   {
     href: "/admin/people",
