@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import { requireRole } from "@/lib/authz";
-import { LATE_AFTER_HOURS, computeDashboard } from "@/lib/dashboard";
+import { LATE_AFTER_HOURS, computeDashboard, loadEventFacts } from "@/lib/dashboard";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import type { QcCheck, Status } from "@/lib/schema";
 import { storeFor, typeParam } from "@/lib/access";
@@ -120,9 +120,8 @@ export default async function AnalyticsPage({
   const mobileView = type === "mobile";
   const powerBankView = type === "power_bank";
 
-  const [items, events, people, hubs, qcChecks, settings] = await Promise.all([
+  const [items, people, hubs, qcChecks, settings] = await Promise.all([
     store.list("items"),
-    store.list("events"),
     store.list("people"),
     store.list("hubs"),
     rigView ? store.list("qc_checks") : Promise.resolve([] as QcCheck[]),
@@ -142,10 +141,12 @@ export default async function AnalyticsPage({
       ? Number(period)
       : 30;
 
-  const d = computeDashboard(items, events, people, hubs, {
+  const now = new Date();
+  const facts = await loadEventFacts(store, now, range, isYesterday ? 1 : 0);
+  const d = computeDashboard(items, facts, people, hubs, {
     hub,
     days: range,
-    now: new Date(),
+    now,
     endOffsetDays: isYesterday ? 1 : 0,
   });
 

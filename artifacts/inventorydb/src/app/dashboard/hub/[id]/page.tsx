@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireRole } from "@/lib/authz";
-import { computeDashboard } from "@/lib/dashboard";
+import { computeDashboard, loadEventFacts } from "@/lib/dashboard";
 import { buildHubTree, findNode, pathTo, subtreeIds } from "@/lib/hub-tree";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import type { Action, Status } from "@/lib/schema";
 import { storeFor, typeParam } from "@/lib/access";
-import { formatIst, eventTime } from "@/lib/time";
+import { formatIst } from "@/lib/time";
 import { n } from "../../charts";
 import { Collapsible } from "../../collapsible";
 import styles from "../../dashboard.module.css";
@@ -36,9 +36,8 @@ export default async function HubDetailPage({ params, searchParams }: PageProps<
   const { id } = await params;
   const sp = await searchParams;
   const store = storeFor(user.role, typeParam(one(sp.type), user.role));
-  const [items, events, people, hubs] = await Promise.all([
+  const [items, people, hubs] = await Promise.all([
     store.list("items"),
-    store.list("events"),
     store.list("people"),
     store.list("hubs"),
   ]);
@@ -46,7 +45,7 @@ export default async function HubDetailPage({ params, searchParams }: PageProps<
   // "internal" is not a real hub_id — see dashboard/hub/internal-view.tsx and the synthetic "Internal"
   // node dashboard/page.tsx adds to the Hub hierarchy chart, which links here.
   if (id === "internal") {
-    return <InternalView items={items} events={events} hubs={hubs} />;
+    return <InternalView items={items} hubs={hubs} store={store} />;
   }
 
   const roots = buildHubTree(hubs, items);
@@ -58,7 +57,13 @@ export default async function HubDetailPage({ params, searchParams }: PageProps<
   const withSub = hasSub && one(sp.sub) !== "0";
   const scope = withSub ? subtreeIds(node) : [node.hub.hub_id];
   const inScope = new Set(scope);
-  const d = computeDashboard(items, events, people, hubs, { hub: "", scope, days: 30, now: new Date() });
+  const now = new Date();
+  const [facts, moves] = await Promise.all([
+    loadEventFacts(store, now, 30),
+    // Movements that started or ended at a hub in this scope, newest first.
+    store.events({ anyHubs: scope, byTime: true, newestFirst: true, limit: MOVES_SHOWN }),
+  ]);
+  const d = computeDashboard(items, facts, people, hubs, { hub: "", scope, days: 30, now });
 
   const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
@@ -81,11 +86,6 @@ export default async function HubDetailPage({ params, searchParams }: PageProps<
     .filter((i) => inScope.has(i.current_hub))
     .sort((a, b) => Number(a.status === "in_stock") - Number(b.status === "in_stock") || a.item_id.localeCompare(b.item_id));
 
-  // Movements that started or ended at a hub in this scope, newest first.
-  const moves = events
-    .filter((e) => inScope.has(e.hub) || inScope.has(e.from_hub))
-    .sort((a, b) => eventTime(b) - eventTime(a))
-    .slice(0, MOVES_SHOWN);
 
   const team = people
     .filter((p) => inScope.has(p.hub) && p.active !== "false")

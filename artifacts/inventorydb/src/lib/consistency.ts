@@ -6,10 +6,11 @@ export interface Inconsistency {
   reason: string;
 }
 
-/** Flags items whose stored status / last event differs from their latest event (events are in append order). */
-export function findInconsistencies(items: Item[], events: ItemEvent[]): Inconsistency[] {
-  const latest = new Map<string, ItemEvent>();
-  for (const e of events) latest.set(e.item_id, e);
+/**
+ * Flags items whose stored status / last event differs from their latest event. `latest` is each item's
+ * newest event in insertion order, keyed by item_id (store.latestPerItem({}, { by: "seq" })).
+ */
+export function findInconsistencies(items: Item[], latest: ReadonlyMap<string, ItemEvent>): Inconsistency[] {
   const problems: Inconsistency[] = [];
   for (const item of items) {
     const last = latest.get(item.item_id);

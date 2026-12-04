@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { CSSProperties } from "react";
 import { displayName } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
-import { LATE_AFTER_HOURS, computeDashboard } from "@/lib/dashboard";
+import { LATE_AFTER_HOURS, computeDashboard, lastMoveTimes, loadEventFacts } from "@/lib/dashboard";
 import { buildHubTree, type HubNode } from "@/lib/hub-tree";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { STATUSES } from "@/lib/schema";
@@ -15,7 +15,7 @@ import { DailyMoves, HourlyMoves } from "./daily-moves";
 import { FieldUsageCard } from "./field-usage";
 import { fieldUsage, usageFilterOptions } from "@/lib/field-usage";
 import { dailyMoves, hourlyMoves, manyValues, moveFilterOptions, pickRange } from "@/lib/daily-moves";
-import { formatIst, istDate, eventTime } from "@/lib/time";
+import { formatIst, istDate } from "@/lib/time";
 import styles from "./dashboard.module.css";
 import { HubOrgChart, countHidden } from "./hub-tree-view";
 import AttentionFilter from "./attentionfilter";
@@ -27,13 +27,13 @@ import { RIG_STATES, RIG_STATE_LABELS, rigState, type RigState } from "@/lib/rig
 import { NO_ACTIVITY_DAYS, RigMetrics } from "./rig-metrics";
 import { ackAvgResponseMinutes, ackByCity, ackByDay, ackByHour, ackByRole, formatResponseMinutes } from "@/lib/ack-stats";
 import AckChart from "./AckChart";
-import { inactiveRigs } from "@/lib/rig-metrics";
+import { inactiveRigs, loadRigFacts } from "@/lib/rig-metrics";
 import { getStore } from "@/lib/store";
 import { cachedRender } from "@/lib/page-cache";
-import { lastEventsById } from "@/lib/event-lookup";
+import { lastEventsFor } from "@/lib/event-lookup";
 import Pager, { pageOf } from "../Pager";
 import { MonthlyReportCard } from "./monthly-report";
-import { buildMonthlyReport, pickFilter } from "@/lib/monthly-report";
+import { buildMonthlyReport, loadMonthlyFacts, pickFilter } from "@/lib/monthly-report";
 import type { Item } from "@/lib/schema";
 import { rigTeamHubs, productivityTeamHubs } from "@/lib/rig-hub";
 
@@ -317,7 +317,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // before either is awaited, so they still run at the same time — this isn't a return to two round trips.
   const mainFetch = Promise.all([
     store.list("items"),
-    store.list("events"),
     store.list("people"),
     store.list("hubs"),
     showQc ? store.list("qc_checks") : Promise.resolve([] as QcCheck[]),
@@ -330,14 +329,23 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   ]);
   const reportFetch = Promise.all([
     reportStore.list("items"),
-    reportStore.list("events"),
     reportStore.list("qc_checks").catch(() => [] as QcCheck[]),
     reportStore.list("hardware_updates").catch(() => [] as HardwareUpdate[]),
   ]);
-  const [items, events, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
+  const [items, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
     await mainFetch;
-  const [allItems, allEvents, allQc, allHw] = await reportFetch;
+  const [allItems, allQc, allHw] = await reportFetch;
   const now = new Date();
+  const reportFilter = pickFilter((k) => one(sp[`r${k}`]) || undefined, now);
+  // What the page needs from the event history, read without loading it: counts and per-item lookups.
+  const [facts, rigFacts, reportFacts, eventByIdForRoutes] = await Promise.all([
+    loadEventFacts(store, now, 14),
+    showQc ? loadRigFacts(store, items.filter((i) => i.item_type === "rig"), people) : undefined,
+    loadMonthlyFacts(reportStore, reportFilter, hubs),
+    // Each item's latest event (item.last_event_id), read by id.
+    lastEventsFor(store, items),
+  ]);
+  const lastMove = lastMoveTimes(facts);
 
   // Admin-set override for the Broken tile's storage breakdown (see dashboard/actions.ts) — used
   // instead of the computed one when set, since broken cards often never had storage recorded.
@@ -367,10 +375,10 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // Worked out twice on purpose: the first pass is free and tells us whether any rig is overdue at all, so
   // the reports table is only downloaded when it can change something. The second pass lets an audit report
   // count as activity, which takes a rig that has just been found off the list.
-  const overdue = rigView && showQc ? inactiveRigs(items, events, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS) : [];
+  const overdue = rigView && showQc ? inactiveRigs(items, lastMove, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS) : [];
   const rigReports = overdue.length ? await getStore().list("rig_reports").catch(() => []) : [];
   const unknownRigs = overdue.length
-    ? inactiveRigs(items, events, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS, rigReports)
+    ? inactiveRigs(items, lastMove, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS, rigReports)
     : [];
   const unknownHubCity = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name || h.hub_id).trim()]));
   const unknownItem = new Map(items.map((i) => [i.item_id, i]));
@@ -401,9 +409,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // allItems/allEvents/allQc/allHw were already fetched above, alongside the main dashboard data.
   // Report filters: ?rfrom=2026-10-01&rto=2026-10-24&rperson=…&rcity=…&rtype=… (default: this month so far).
   const monthly = buildMonthlyReport({
-    filter: pickFilter((k) => one(sp[`r${k}`]) || undefined, now),
+    filter: reportFilter,
     items: allItems,
-    events: allEvents,
+    facts: reportFacts,
     hubs,
     people,
     qcChecks: allQc,
@@ -412,7 +420,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   const reportKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole"]) if (one(sp[k])) reportKeep[k] = one(sp[k]);
 
-  const d = computeDashboard(items, events, people, hubs, { hub: "", days: 14, now });
+  const d = computeDashboard(items, facts, people, hubs, { hub: "", days: 14, now });
   // The hubs table has a stray "Internal team" row from an old import whose hub_id doesn't round-trip
   // through the URL cleanly (clicking it 404s at /dashboard/hub/[id]). Drop that broken row from the
   // tree, and add a clean "Internal" node in its place, built from items by status (with_internal)
@@ -502,7 +510,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // names are kept in the link's title (hover) and in the filtered inventory it opens.
   // Only each item's latest event is ever looked up here: keeping just those is much cheaper than a map of
   // the whole history (~350K rows).
-  const eventByIdForRoutes = lastEventsById(items, events);
   const shortCity = (name: string) => (name.length > 10 ? `${name.slice(0, 8)}…` : name);
   const routesFor = (status: Status | Status[]) => {
     const wanted = new Set<string>(Array.isArray(status) ? status : [status]);
@@ -1160,11 +1167,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     return sorted.length > 3 ? `${shown} +${sorted.length - 3} more` : shown;
   };
   // Hours since each item's last movement (send, receive, correction), as in the LATE_AFTER_HOURS rule.
-  const lastMove = new Map<string, number>();
-  for (const e of events) {
-    const t = eventTime(e);
-    if (!Number.isNaN(t) && t > (lastMove.get(e.item_id) ?? -Infinity)) lastMove.set(e.item_id, t);
-  }
   const hoursOut = (i: (typeof items)[number]) => {
     const t = lastMove.get(i.item_id) ?? Date.parse(i.updated_at);
     return Number.isNaN(t) ? 0 : Math.max(0, (now.getTime() - t) / 3_600_000);
@@ -1354,13 +1356,10 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // the types this login can see. Default range: the last 14 days.
   const typeOptions = allowedTypes(user.role).map((t) => ({ id: t as string, label: TYPE_LABELS[t] ?? t }));
   const pickTypes = (k: string) => many(k).filter((t) => typeOptions.some((o) => o.id === t));
-  const eventsByTypes = new Map<string, Promise<typeof events>>();
-  const eventsFor = (chosen: string[]) => {
+  // The store limited to the chosen item types (empty = every type this login can see).
+  const storeForChosen = (chosen: string[]) => {
     const list = chosen.length ? chosen : typeOptions.map((t) => t.id);
-    const key = [...list].sort().join(",");
-    if (list.length === 1 && list[0] === type) return Promise.resolve(events);
-    if (!eventsByTypes.has(key)) eventsByTypes.set(key, getStore().forTypes(list).list("events"));
-    return eventsByTypes.get(key)!;
+    return list.length === 1 && list[0] === type ? store : getStore().forTypes(list);
   };
   const typesTitle = (chosen: string[]) =>
     chosen.length === 0 || chosen.length === typeOptions.length
@@ -1379,27 +1378,33 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   const hourRole = many("hrole");
   const hourRange = pickRange(one(sp.hfrom), one(sp.hto), now, 14);
 
-  // Independent reads, fetched together instead of one after the other.
-  const [moveEvents, hourEvents] = await Promise.all([eventsFor(moveTypes), eventsFor(hourTypes)]);
-
-  const movedDays = dailyMoves(moveEvents, hubs, moveRange, { person: movePerson, city: moveCity, role: moveRole }, people);
-  const moveOptions = moveFilterOptions(moveEvents, hubs, people, moveRange);
-  const moveKeep: Record<string, string> = {};
-  for (const k of ["type", "acity", "arole", "empty", ...EXTRA_KEYS]) if (val(k)) moveKeep[k] = val(k);
-
   // Field usage (most / least / never used on field): ?ufrom=&uto=&ucity=&uperson=&umodel=&uout=1. Default: last 30 days.
   const usageRange = pickRange(one(sp.ufrom), one(sp.uto), now, 30, 366);
   const usageCity = many("ucity");
   const usagePerson = many("uperson");
   const usageModel = many("umodel");
   const usageOut = one(sp.uout) === "1";
-  const usage = fieldUsage(items, events, hubs, people, usageRange, { city: usageCity, person: usagePerson, model: usageModel, includeOut: usageOut }, now);
-  const usageOptions = usageFilterOptions(items, events, hubs, people);
+
+  // Independent reads (all counted in the database), fetched together instead of one after the other.
+  const moveStore = storeForChosen(moveTypes);
+  const hourStore = storeForChosen(hourTypes);
+  const pbSelected = powerBankView ? one(sp.pb) : "";
+  const [movedDays, moveOptions, movedHours, hourOptions, usage, usageOptions, pbEvents] = await Promise.all([
+    dailyMoves(moveStore, hubs, moveRange, { person: movePerson, city: moveCity, role: moveRole }, people),
+    moveFilterOptions(moveStore, hubs, people, moveRange),
+    hourlyMoves(hourStore, hubs, hourRange, { person: hourPerson, city: hourCity, role: hourRole }, people),
+    moveFilterOptions(hourStore, hubs, people, hourRange),
+    fieldUsage(store, items, hubs, people, usageRange, { city: usageCity, person: usagePerson, model: usageModel, includeOut: usageOut }, now),
+    usageFilterOptions(store, items, hubs, people),
+    // Power bank view: the chosen power bank's history, oldest first.
+    pbSelected ? store.events({ itemIds: [pbSelected], byTime: true }) : Promise.resolve([]),
+  ]);
+  const moveKeep: Record<string, string> = {};
+  for (const k of ["type", "acity", "arole", "empty", ...EXTRA_KEYS]) if (val(k)) moveKeep[k] = val(k);
+
   const usageKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole", ...MOVE_KEYS, ...HOURLY_KEYS]) if (val(k)) usageKeep[k] = val(k);
 
-  const movedHours = hourlyMoves(hourEvents, hubs, hourRange, { person: hourPerson, city: hourCity, role: hourRole }, people);
-  const hourOptions = moveFilterOptions(hourEvents, hubs, people, hourRange);
   const hourKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole", ...MOVE_KEYS, "ufrom", "uto", "ucity", "uperson", "umodel", "uout"])
     if (val(k)) hourKeep[k] = val(k);
@@ -2024,7 +2029,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
         {showQc && (
           <RigMetrics
             items={items}
-            events={events}
+            rigFacts={rigFacts!}
             people={people}
             users={users}
             hubs={hubs}
@@ -2109,10 +2114,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
             const selectedId = one(sp.pb);
             const selected = selectedId ? pbItems.find((i) => i.item_id === selectedId) : undefined;
             const pbHistory = selected
-              ? events
-                  .filter((e) => e.item_id === selected.item_id)
-                  .slice()
-                  .sort((a, b) => Date.parse(a.occurred_at || "0") - Date.parse(b.occurred_at || "0"))
+              ? pbEvents
               : [];
             return (
               <section className={styles.card} aria-label="Power bank history" id="pb-history">

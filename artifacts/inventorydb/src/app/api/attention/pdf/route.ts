@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/authz";
 import { storeForAll } from "@/lib/access";
-import { buildAttentionReport } from "@/lib/attention";
+import { loadAttentionFacts, buildAttentionReport } from "@/lib/attention";
 import { buildAttentionPdf } from "@/lib/attention-pdf";
 
 export const dynamic = "force-dynamic";
@@ -11,15 +11,10 @@ export async function GET() {
   const user = await requireRole("admin", "im", "internal");
 
   const store = storeForAll(user.role);
-  const [items, events, people, hubs] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
-    store.list("people"),
-    store.list("hubs"),
-  ]);
+  const [items, people, hubs] = await Promise.all([store.list("items"), store.list("people"), store.list("hubs")]);
 
   const now = new Date();
-  const { shownDelayed, byType } = buildAttentionReport(items, events, people, hubs, now);
+  const { shownDelayed, byType } = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
   const pdf = await buildAttentionPdf(shownDelayed, now, byType);
 
   return new NextResponse(Buffer.from(pdf), {

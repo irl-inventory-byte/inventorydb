@@ -1,5 +1,8 @@
 import type { Cell, SheetData } from "./xlsx";
-import { istDay, timeOf, eventTime } from "./time";
+import { istDay, timeOf } from "./time";
+import { rangeFilter } from "./daily-moves";
+import type { Store } from "./store";
+import type { EventCount, EventFilter } from "./store/backend";
 import { QC_LABELS, ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { HardwareUpdate, Hub, Item, ItemEvent, Person, QcCheck, Status } from "./schema";
 
@@ -108,10 +111,53 @@ function attrs(raw: string): Record<string, string> {
   return {};
 }
 
+/** Most movement rows written to the Excel file's Movements sheet; a busy month has far more. */
+export const MOVEMENTS_SHEET_MAX = 100_000;
+
+/** The report's event numbers, counted in the database (see loadMonthlyFacts). */
+export interface MonthlyFacts {
+  /** movements in the period after the filters, per item type ("" = no such item), action, sender and receiver */
+  counts: EventCount[];
+  /** Only for the Excel file: the movement rows (oldest first, at most MOVEMENTS_SHEET_MAX) and each item's last movement time. */
+  detail?: { movements: ItemEvent[]; truncated: boolean; lastActivity: ReadonlyMap<string, string> };
+}
+
+/** The person / city / period part of the filter, as a database event filter. */
+function reportEventFilter(filter: ReportFilter, hubs: Hub[]): EventFilter {
+  const f: EventFilter = { ...rangeFilter({ from: filter.from, to: filter.to }) };
+  if (filter.person) f.people = [filter.person];
+  if (filter.city) {
+    const want = filter.city.toLowerCase();
+    const ids = hubs.filter((h) => (h.city || h.name || h.hub_id || "").trim().toLowerCase() === want).map((h) => h.hub_id);
+    f.anyHubs = [...ids, filter.city];
+  }
+  return f;
+}
+
+/** Reads MonthlyFacts. `detail`: also the rows for the Excel file. */
+export async function loadMonthlyFacts(store: Store, filter: ReportFilter, hubs: Hub[], detail = false): Promise<MonthlyFacts> {
+  const f = reportEventFilter(filter, hubs);
+  const counts = store.countEvents(f, ["item_type", "action", "from_id", "to_id"]);
+  if (!detail) return { counts: await counts };
+  const [c, rows, last] = await Promise.all([
+    counts,
+    store.events({ ...f, ...(filter.type && { itemTypes: [filter.type] }), byTime: true, limit: MOVEMENTS_SHEET_MAX + 1 }),
+    store.latestPerItem({}, { by: "time" }),
+  ]);
+  return {
+    counts: c,
+    detail: {
+      movements: rows.slice(0, MOVEMENTS_SHEET_MAX),
+      truncated: rows.length > MOVEMENTS_SHEET_MAX,
+      lastActivity: new Map([...last].map(([id, e]) => [id, e.occurred_at])),
+    },
+  };
+}
+
 export interface MonthlyInput {
   filter: ReportFilter;
   items: Item[];
-  events: ItemEvent[];
+  facts: MonthlyFacts;
   hubs: Hub[];
   people: Person[];
   qcChecks?: QcCheck[];
@@ -129,12 +175,12 @@ export interface MonthlyReport {
   filterText: string; // e.g. "Zuber Khan · Bhopal · SD cards" ("" = no filter)
   types: string[]; // the item types present in the data
   summary: MonthlySummaryRow[];
-  monthEvents: ItemEvent[];
-  sheets: SheetData[];
+  movementCount: number; // movements in the period after the filters
+  sheets: SheetData[]; // only when facts.detail was read
 }
 
 export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
-  const { filter, hubs, people } = input;
+  const { filter, hubs, people, facts } = input;
   const qcChecks = input.qcChecks ?? [];
   const hardwareUpdates = input.hardwareUpdates ?? [];
   const itemById = new Map(input.items.map((i) => [i.item_id, i]));
@@ -159,26 +205,21 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
   const cityOk = (hubId: string) => !filter.city || hubCity(hubId).toLowerCase() === filter.city.toLowerCase();
 
   // Items: the chosen type, held by the chosen person, at a hub in the chosen city.
-  const allById = itemById;
   const items = input.items.filter(
     (i) =>
       (!filter.type || typeOf(i) === filter.type) &&
       (!filter.person || i.current_holder === filter.person) &&
       cityOk(i.current_hub),
   );
-  // Movements: of the chosen type, sent or received by the chosen person, at or from the chosen city.
-  const events = input.events.filter((e) => {
-    if (filter.type && typeOf(allById.get(e.item_id)) !== filter.type) return false;
-    if (filter.person && e.from_id !== filter.person && e.to_id !== filter.person) return false;
-    if (filter.city && !cityOk(e.hub) && !cityOk(e.from_hub ?? "")) return false;
-    return true;
-  });
+  // Movement counts of the chosen type. An event whose item no longer exists counts as an SD card (as before).
+  const countType = (c: EventCount) => (c.item_type === "rig" || c.item_type === "mobile" || c.item_type === "power_bank" ? c.item_type : "sd_card");
+  const counts = facts.counts.filter((c) => !filter.type || countType(c) === filter.type);
+  const movementCount = counts.reduce((sum, c) => sum + c.n, 0);
   const when = (v: string): Cell => {
     const t = Date.parse(v);
     return Number.isFinite(t) ? { date: new Date(t) } : v || "";
   };
 
-  const monthEvents = events.filter((e) => inPeriod(e.occurred_at)).sort((a, b) => eventTime(a) - eventTime(b));
   const types = filter.type
     ? [filter.type]
     : TYPES.filter((t) => input.items.some((i) => typeOf(i) === t));
@@ -194,7 +235,12 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     values.all = all;
     return values;
   };
-  const evOf = (t: string, action: string) => monthEvents.filter((e) => e.action === action && typeOf(itemById.get(e.item_id)) === t).length;
+  const byTypeAction = new Map<string, number>();
+  for (const c of counts) {
+    const k = `${countType(c)}|${c.action}`;
+    byTypeAction.set(k, (byTypeAction.get(k) ?? 0) + c.n);
+  }
+  const evOf = (t: string, action: string) => byTypeAction.get(`${t}|${action}`) ?? 0;
   const statusNow = (t: string, statuses: Status[]) => items.filter((i) => typeOf(i) === t && statuses.includes(i.status as Status)).length;
   const summary: MonthlySummaryRow[] = [
     { label: "Added in period", values: count((t) => evOf(t, "import")) },
@@ -219,10 +265,16 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     rows: summary.map((r) => [r.label, ...types.map((t) => r.values[t]), r.values.all] as Cell[]),
   };
 
+  // The rest is only for the Excel file.
+  const detail = facts.detail;
+  if (!detail) return { filter, label: periodLabel(filter), filterText, types, summary, movementCount, sheets: [] };
+
   const movements: SheetData = {
-    name: "Movements",
+    name: detail.truncated
+      ? "Movements (first 100,000)"
+      : "Movements",
     header: ["Date & time (IST)", "Type", "Item ID", "Action", "From", "From hub", "To", "To hub", "City", "Status after", "Batch", "Recorded by", "Note"],
-    rows: monthEvents.map((e) => {
+    rows: detail.movements.map((e) => {
       const it = itemById.get(e.item_id);
       return [
         when(e.occurred_at),
@@ -244,21 +296,22 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
 
   // Who sent and received the most in the period.
   const byPerson = new Map<string, { sent: number; received: number; role: string }>();
-  const bump = (id: string, key: "sent" | "received") => {
+  const bump = (id: string, key: "sent" | "received", n: number) => {
     if (!id) return;
     const row = byPerson.get(id) ?? { sent: 0, received: 0, role: personById.get(id)?.role ?? "" };
-    row[key]++;
+    row[key] += n;
     byPerson.set(id, row);
   };
-  for (const e of monthEvents) {
-    if (e.action === "check_out") bump(e.from_id ?? "", "sent");
-    if (e.action === "receive" || e.action === "check_in") bump(e.to_id ?? "", "received");
+  for (const c of counts) {
+    if (!c.n) continue;
+    if (c.action === "check_out") bump(c.from_id, "sent", c.n);
+    if (c.action === "receive" || c.action === "check_in") bump(c.to_id, "received", c.n);
   }
   const peopleSheet: SheetData = {
     name: "By person",
     header: ["Person", "Role", "Hub", "City", "Items sent", "Items received"],
     rows: [...byPerson.entries()]
-      .sort((a, b) => b[1].sent + b[1].received - (a[1].sent + a[1].received))
+      .sort((a, b) => b[1].sent + b[1].received - (a[1].sent + a[1].received) || personName(a[0]).localeCompare(personName(b[0])))
       .map(([id, r]) => {
         const p = personById.get(id);
         return [personName(id), ROLE_LABELS[r.role as keyof typeof ROLE_LABELS] ?? (r.role || "Admin"), hubName(p?.hub ?? ""), hubCity(p?.hub ?? ""), r.sent, r.received];
@@ -286,11 +339,7 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
   };
 
   // Last movement per item, for the "All items" sheet.
-  const lastAtRow = new Map<string, { occurred_at: string }>();
-  for (const e of input.events) {
-    const prev = lastAtRow.get(e.item_id);
-    if (!prev || !prev.occurred_at || eventTime(e) > eventTime(prev)) lastAtRow.set(e.item_id, e);
-  }
+  const lastAt = detail.lastActivity;
   const latestQc = new Map<string, string>();
   for (const c of qcChecks) latestQc.set(c.item_id, c.qc_status);
   const allItems: SheetData = {
@@ -321,7 +370,7 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
           STATUS_LABELS[i.status as Status] ?? i.status,
           i.current_holder ? personName(i.current_holder) : "",
           typeOf(i) === "rig" ? QC_LABELS[latestQc.get(i.item_id) ?? "qc_pending"] ?? latestQc.get(i.item_id) ?? "" : "",
-          lastAtRow.has(i.item_id) ? when(lastAtRow.get(i.item_id)!.occurred_at) : "",
+          lastAt.has(i.item_id) ? when(lastAt.get(i.item_id)!) : "",
           i.price.trim() && Number.isFinite(price) ? { rupees: price } : "",
         ] as Cell[];
       }),
@@ -347,5 +396,5 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     });
   }
 
-  return { filter, label: periodLabel(filter), filterText, types, summary, monthEvents, sheets };
+  return { filter, label: periodLabel(filter), filterText, types, summary, movementCount, sheets };
 }

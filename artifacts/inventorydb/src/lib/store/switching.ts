@@ -1,7 +1,21 @@
 import type { Pool } from "pg";
 import type { Row, TabName } from "../schema";
-import type { DeleteItemResult, EventQuery, TableBackend } from "./backend";
-import { matchEvents } from "./event-query";
+import type {
+  CountDim,
+  DeleteItemResult,
+  EventCount,
+  EventFilter,
+  EventPage,
+  FieldBoardRow,
+  FoUseStats,
+  LatestOptions,
+  ReceiptPage,
+  ReceiptQuery,
+  TableBackend,
+} from "./backend";
+import { countRows, foUseRows, itemTypeOf, latestRows, matchEvents, receiptRows } from "./event-query";
+import { fieldLeaderboard } from "../rig-metrics";
+import type { ItemEvent, QcCheck, Item } from "../schema";
 import type { PostgresBackend } from "./postgres";
 import type { SupabaseBackend } from "./supabase";
 
@@ -146,10 +160,68 @@ export class SwitchingBackend implements TableBackend {
     return this.active.getEventsByIds!(ids);
   }
 
-  async queryEvents(q: EventQuery): Promise<Row[]> {
+  // Event reads: the database's own (SQL) version when it has one; otherwise (Supabase, before the move)
+  // the same answer worked out in memory from the whole table, as before the move.
+
+  /** For a backend without SQL: every event row plus a lookup of each item's type. */
+  private async inMemory(b: TableBackend) {
+    const [rows, items] = await Promise.all([b.readAll("events"), b.readAll("items")]);
+    const types = new Map(items.map((i) => [i.item_id, itemTypeOf(i)]));
+    return { rows, typeOfItem: (id: string) => types.get(id) };
+  }
+
+  async queryEvents(q: EventPage): Promise<Row[]> {
     await this.ready;
     const b = this.active;
-    return b.queryEvents ? b.queryEvents(q) : matchEvents(await b.readAll("events"), q);
+    if (b.queryEvents) return b.queryEvents(q);
+    const { rows, typeOfItem } = await this.inMemory(b);
+    return matchEvents(rows, q, typeOfItem);
+  }
+
+  async countEvents(f: EventFilter, by: readonly CountDim[]): Promise<EventCount[]> {
+    await this.ready;
+    const b = this.active;
+    if (b.countEvents) return b.countEvents(f, by);
+    const { rows, typeOfItem } = await this.inMemory(b);
+    return countRows(rows, f, by, typeOfItem);
+  }
+
+  async latestPerItem(f: EventFilter, opts: LatestOptions): Promise<Row[]> {
+    await this.ready;
+    const b = this.active;
+    if (b.latestPerItem) return b.latestPerItem(f, opts);
+    const { rows, typeOfItem } = await this.inMemory(b);
+    return latestRows(rows, f, opts, typeOfItem);
+  }
+
+  async foUse(f: EventFilter, now: string): Promise<FoUseStats[]> {
+    await this.ready;
+    const b = this.active;
+    if (b.foUse) return b.foUse(f, now);
+    const { rows, typeOfItem } = await this.inMemory(b);
+    return foUseRows(rows, f, now, typeOfItem);
+  }
+
+  async fieldBoard(rigIds: string[]): Promise<FieldBoardRow[]> {
+    await this.ready;
+    const b = this.active;
+    if (b.fieldBoard) return b.fieldBoard(rigIds);
+    const ids = new Set(rigIds);
+    const [events, items, checks] = await Promise.all([
+      b.readAll("events"),
+      b.readAll("items"),
+      b.readAll("qc_checks").catch(() => []),
+    ]);
+    const rigs = (items as unknown as Item[]).filter((i) => ids.has(i.item_id));
+    return fieldLeaderboard(rigs, events as unknown as ItemEvent[], checks as unknown as QcCheck[]);
+  }
+
+  async receipts(q: ReceiptQuery): Promise<ReceiptPage> {
+    await this.ready;
+    const b = this.active;
+    if (b.receipts) return b.receipts(q);
+    const { rows, typeOfItem } = await this.inMemory(b);
+    return receiptRows(rows, q, typeOfItem);
   }
 
   deleteRow(tab: TabName, id: string) {

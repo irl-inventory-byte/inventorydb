@@ -1,5 +1,17 @@
 import { TABS, type Row, type TabName } from "../schema";
-import type { DeleteItemResult, EventQuery, TableBackend } from "./backend";
+import type {
+  CountDim,
+  DeleteItemResult,
+  EventCount,
+  EventFilter,
+  EventPage,
+  FieldBoardRow,
+  FoUseStats,
+  LatestOptions,
+  ReceiptPage,
+  ReceiptQuery,
+  TableBackend,
+} from "./backend";
 import { bumpDataVersion } from "./version";
 
 /**
@@ -37,9 +49,12 @@ export class CachedBackend implements TableBackend {
     }
     // Pass straight through: it's already a small, targeted fetch, so there's nothing here worth
     // caching, and the whole point is to skip the full "events" tab entirely.
-    if (inner.queryEvents) {
-      this.queryEvents = (q: EventQuery) => inner.queryEvents!(q);
-    }
+    if (inner.queryEvents) this.queryEvents = (q) => inner.queryEvents!(q);
+    if (inner.countEvents) this.countEvents = (f, by) => inner.countEvents!(f, by);
+    if (inner.latestPerItem) this.latestPerItem = (f, opts) => inner.latestPerItem!(f, opts);
+    if (inner.foUse) this.foUse = (f, now) => inner.foUse!(f, now);
+    if (inner.fieldBoard) this.fieldBoard = (ids) => inner.fieldBoard!(ids);
+    if (inner.receipts) this.receipts = (q) => inner.receipts!(q);
     if (inner.getEventsByIds) {
       this.getEventsByIds = (ids: string[]) => inner.getEventsByIds!(ids);
     }
@@ -57,7 +72,12 @@ export class CachedBackend implements TableBackend {
 
   deleteItemAndHistory?: (itemId: string) => Promise<DeleteItemResult>;
   getEventsByIds?: (ids: string[]) => Promise<Row[]>;
-  queryEvents?: (q: EventQuery) => Promise<Row[]>;
+  queryEvents?: (q: EventPage) => Promise<Row[]>;
+  countEvents?: (f: EventFilter, by: readonly CountDim[]) => Promise<EventCount[]>;
+  latestPerItem?: (f: EventFilter, opts: LatestOptions) => Promise<Row[]>;
+  foUse?: (f: EventFilter, now: string) => Promise<FoUseStats[]>;
+  fieldBoard?: (rigIds: string[]) => Promise<FieldBoardRow[]>;
+  receipts?: (q: ReceiptQuery) => Promise<ReceiptPage>;
   deleteRow?: (tab: TabName, id: string) => Promise<void>;
 
   private clear(...tabs: TabName[]) {
@@ -96,6 +116,9 @@ export class CachedBackend implements TableBackend {
   }
 
   async readAll(tab: TabName): Promise<Row[]> {
+    // The events table is never kept: at 5 lakh rows a day a copy would fill the memory. Pages use the
+    // targeted event reads above instead (a backend without them reads it whole, uncached).
+    if (tab === "events") return this.inner.readAll(tab);
     const hit = this.cache.get(tab);
     const age = hit ? Date.now() - hit.at : Infinity;
     if (hit && age < TTL_MS) return this.copy(hit.rows, tab);

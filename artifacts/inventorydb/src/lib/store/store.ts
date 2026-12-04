@@ -10,11 +10,20 @@ import type {
   TabRows,
 } from "../schema";
 import type {
+  CountDim,
   DeleteItemResult,
-  EventQuery,
+  EventCount,
+  EventFilter,
+  EventPage,
+  FieldBoardRow,
+  FoUseStats,
+  LatestOptions,
+  ReceiptPage,
+  ReceiptQuery,
   TableBackend,
 } from "./backend";
-import { matchEvents } from "./event-query";
+import { countRows, foUseRows, itemTypeOf, latestRows, matchEvents, receiptRows } from "./event-query";
+import { fieldLeaderboard } from "../rig-metrics";
 import { matchScan, mobileAliases, scanIndex } from "../scan";
 import { eventTime } from "../time";
 
@@ -24,8 +33,7 @@ import { eventTime } from "../time";
 // a store narrowed to just {"sd_card"} wrongly included every power bank IN. That's why a power bank
 // could be added successfully (the write itself doesn't go through this function) but never appeared
 // in the Power Bank tab's list afterward.
-const typeOf = (item: Row) =>
-  item.item_type === "rig" ? "rig" : item.item_type === "mobile" ? "mobile" : item.item_type === "power_bank" ? "power_bank" : "sd_card";
+const typeOf = itemTypeOf;
 
 // Normalizes an item_id for lookup so a stored ID that LOOKS identical to the one in a URL or click
 // target, but isn't byte-for-byte identical (a non-breaking space instead of a regular one, an en-dash
@@ -75,6 +83,9 @@ export class Store {
   async list<T extends TabName>(
     tab: T
   ): Promise<TabRows[T][]> {
+    // At 5 lakh events a day the history can't be held in memory: use events(), countEvents(),
+    // latestPerItem() and friends, which work in the database.
+    if (tab === "events") throw new Error('store.list("events") is not allowed: use a targeted event read.');
     // Acknowledgments, settings and SD card durations are not per-item (batch-keyed, a flat key-value
     // store, or just a submission log), so they are optional (the tab may not exist yet) but are never
     // filtered by item type below.
@@ -112,7 +123,7 @@ export class Store {
       return rows.filter((row) => types.has(typeOf(row))) as unknown as TabRows[T][];
     }
 
-    if (tab === "events" || optional) {
+    if (optional) {
       // Keep rows that belong to a visible item.
       const visible = new Set(
         (await this.backend.readAll("items"))
@@ -255,17 +266,13 @@ export class Store {
     const wanted = Array.from(new Set(ids.filter(Boolean)));
     if (!wanted.length) return [];
 
-    if (!this.backend.getEventsByIds) {
-      const all = await this.list("events");
-      const set = new Set(wanted);
-      return all.filter((e) => set.has(e.event_id)) as unknown as ItemEvent[];
-    }
+    if (!this.backend.getEventsByIds) return this.events({ eventIds: wanted });
 
     const rows = (await this.backend.getEventsByIds(wanted)) as unknown as ItemEvent[];
     const types = this.types;
     if (!types) return rows;
 
-    // Same filter list("events") applies: keep only events of a currently-visible item.
+    // Keep only events of a currently-visible item.
     const visible = new Set(
       (await this.backend.readAll("items")).filter((item) => types.has(typeOf(item))).map((item) => item.item_id),
     );
@@ -283,20 +290,83 @@ export class Store {
     await this.backend.deleteRow(tab, id);
   }
 
-  /**
-   * Only the events matching the query (by item, batch, id, action and/or time), read from the database
-   * instead of the whole history. Respects the same item-type visibility as list("events").
-   */
-  async events(q: EventQuery): Promise<ItemEvent[]> {
-    const rows = this.backend.queryEvents
-      ? await this.backend.queryEvents(q)
-      : matchEvents(await this.backend.readAll("events"), q);
+  /** The filter with this store's item-type visibility added. */
+  private scoped<F extends EventFilter>(f: F): F {
     const types = this.types;
-    if (!types || !rows.length) return rows as unknown as ItemEvent[];
-    const visible = new Set(
-      (await this.backend.readAll("items")).filter((item) => types.has(typeOf(item))).map((item) => item.item_id),
-    );
-    return rows.filter((e) => visible.has(e.item_id)) as unknown as ItemEvent[];
+    if (!types) return f;
+    return { ...f, itemTypes: f.itemTypes ? f.itemTypes.filter((t) => types.has(t)) : [...types] };
+  }
+
+  /** For backends without SQL: every event row plus a lookup of each item's type. */
+  private async inMemory() {
+    const [rows, items] = await Promise.all([this.backend.readAll("events"), this.backend.readAll("items")]);
+    const types = new Map(items.map((i) => [i.item_id, typeOf(i)]));
+    return { rows, typeOfItem: (id: string) => types.get(id) };
+  }
+
+  /**
+   * Only the events matching the query (by item, batch, id, action, time, person, hub…), read from the
+   * database instead of the whole history, oldest first unless `newestFirst`. Respects item-type visibility.
+   * Never ask for an unbounded time range without `limit`: the table grows by 5 lakh rows a day.
+   */
+  async events(q: EventPage): Promise<ItemEvent[]> {
+    const f = this.scoped(q);
+    if (this.backend.queryEvents) return (await this.backend.queryEvents(f)) as unknown as ItemEvent[];
+    const { rows, typeOfItem } = await this.inMemory();
+    return matchEvents(rows, f, typeOfItem) as unknown as ItemEvent[];
+  }
+
+  /** How many events match, per group (e.g. by IST day and action). Counted in the database. */
+  async countEvents(f: EventFilter, by: readonly CountDim[]): Promise<EventCount[]> {
+    const g = this.scoped(f);
+    if (this.backend.countEvents) return this.backend.countEvents(g, by);
+    const { rows, typeOfItem } = await this.inMemory();
+    return countRows(rows, g, by, typeOfItem);
+  }
+
+  /** How many events match in total. */
+  async countAll(f: EventFilter): Promise<number> {
+    return (await this.countEvents(f, []))[0]?.n ?? 0;
+  }
+
+  /**
+   * Each item's newest (or, with `first`, oldest) matching event, by insertion order ("seq") or by time,
+   * keyed by item_id. One indexed lookup per item, never the whole history.
+   */
+  async latestPerItem(f: EventFilter, opts: LatestOptions): Promise<Map<string, ItemEvent>> {
+    const g = this.scoped(f);
+    let rows: Row[];
+    if (this.backend.latestPerItem) rows = await this.backend.latestPerItem(g, opts);
+    else {
+      const { rows: all, typeOfItem } = await this.inMemory();
+      rows = latestRows(all, g, opts, typeOfItem);
+    }
+    return new Map(rows.map((r) => [r.item_id, r as unknown as ItemEvent]));
+  }
+
+  /** FO check-outs per item matching `f`, with how long each lasted (see FoUseStats). `now`: IST timestamp. */
+  async foUse(f: EventFilter, now: string): Promise<FoUseStats[]> {
+    const g = this.scoped(f);
+    if (this.backend.foUse) return this.backend.foUse(g, now);
+    const { rows, typeOfItem } = await this.inMemory();
+    return foUseRows(rows, g, now, typeOfItem);
+  }
+
+  /** One page of receipts (one per batch), with the filter choices; respects item-type visibility. */
+  async receipts(q: ReceiptQuery): Promise<ReceiptPage> {
+    const types = this.types;
+    const g: ReceiptQuery = types ? { ...q, itemTypes: q.itemTypes ? q.itemTypes.filter((t) => types.has(t)) : [...types] } : q;
+    if (this.backend.receipts) return this.backend.receipts(g);
+    const { rows, typeOfItem } = await this.inMemory();
+    return receiptRows(rows, g, typeOfItem);
+  }
+
+  /** The rig FO / IFO leaderboard over these rigs' whole history (rig-metrics fieldLeaderboard). */
+  async fieldBoard(rigs: Item[]): Promise<FieldBoardRow[]> {
+    const ids = rigs.filter((i) => i.item_type === "rig").map((i) => i.item_id);
+    if (this.backend.fieldBoard) return this.backend.fieldBoard(ids);
+    const [{ rows }, checks] = await Promise.all([this.inMemory(), this.readOptional("qc_checks")]);
+    return fieldLeaderboard(rigs, rows as unknown as ItemEvent[], checks as unknown as TabRows["qc_checks"][]);
   }
 
   async getHistory(itemId: string) {
@@ -321,12 +391,8 @@ export class Store {
   }
 
   async checkConsistency(): Promise<Inconsistency[]> {
-    const [items, events] = await Promise.all([
-      this.list("items"),
-      this.list("events"),
-    ]);
-
-    return findInconsistencies(items, events);
+    const items = await this.list("items");
+    return findInconsistencies(items, await this.latestPerItem({}, { by: "seq" }));
   }
 
     /**

@@ -1,6 +1,8 @@
-import type { Hub, Item, ItemEvent, Person } from "./schema";
-import { hubCityMap, manyValues, type DayRange, type Many } from "./daily-moves";
-import { istDay, timeOf, eventTime } from "./time";
+import type { Hub, Item, Person } from "./schema";
+import { hubCityMap, manyValues, rangeFilter, type DayRange, type Many } from "./daily-moves";
+import type { Store } from "./store";
+import { itemTypeOf } from "./store/event-query";
+import { istTimestamp } from "./time";
 
 /**
  * Field usage: how often each asset (rig, SD card, mobile) was used on the field.
@@ -49,34 +51,42 @@ export const modelLabel = (i: Pick<Item, "brand" | "model">) => {
   return [brand, model].filter(Boolean).join(" ");
 };
 
-const isFoCheckout = (e: ItemEvent) => e.action === "check_out" && e.status_after === "with_fo";
+const FO_CHECKOUT = { actions: ["check_out"], statuses: ["with_fo"] };
 
-export function fieldUsage(
+/** Only events of items that exist (the item types present in `items`). */
+const typesOf = (items: Item[]) => [...new Set(items.map((i) => itemTypeOf(i)))];
+
+export async function fieldUsage(
+  store: Store,
   items: Item[],
-  events: ItemEvent[],
   hubs: Hub[],
   people: Person[],
   range: DayRange,
   f: UsageFilter = {},
   now: Date = new Date(),
-): FieldUsage {
+): Promise<FieldUsage> {
   const city = hubCityMap(hubs);
   const name = new Map(people.map((p) => [p.person_id, p.name]));
   const cityOf = (hub: string) => city.get(hub) ?? hub;
-  const byItem = new Map<string, ItemEvent[]>();
-  for (const e of events) {
-    const list = byItem.get(e.item_id);
-    if (list) list.push(e);
-    else byItem.set(e.item_id, [e]);
-  }
-  const time = (e: ItemEvent) => {
-    const t = eventTime(e);
-    return Number.isNaN(t) ? 0 : t;
-  };
 
   const cities = new Set(manyValues(f.city));
-  const persons = new Set(manyValues(f.person));
+  const persons = manyValues(f.person);
   const models = new Set(manyValues(f.model));
+  const cityHubs = cities.size
+    ? [...hubs.filter((h) => cities.has(city.get(h.hub_id)!)).map((h) => h.hub_id), ...[...cities].filter((c) => !city.has(c))]
+    : undefined;
+  const itemTypes = typesOf(items);
+  const [latest, stats] = await Promise.all([
+    // Latest FO check-out ever, per item.
+    store.latestPerItem({ ...FO_CHECKOUT, itemTypes }, { by: "time" }),
+    // FO check-outs in the range (after the FO and city filters) and how long each lasted.
+    store.foUse(
+      { ...rangeFilter(range), itemTypes, ...(persons.length && { toIds: persons }), ...(cityHubs && { anyHubs: cityHubs }) },
+      istTimestamp(now),
+    ),
+  ]);
+  const statsOf = new Map(stats.map((s) => [s.item_id, s]));
+
   const used: UsageRow[] = [];
   const never: UsageRow[] = [];
   let totalUses = 0;
@@ -84,33 +94,22 @@ export function fieldUsage(
   for (const item of items) {
     if (!f.includeOut && OUT_OF_SERVICE.has(item.status)) continue;
     if (models.size && !models.has(modelLabel(item))) continue;
-    const history = (byItem.get(item.item_id) ?? []).slice().sort((a, b) => time(a) - time(b));
-
-    let uses = 0;
-    let ms = 0;
-    let lastUsed = "";
-    let lastFo = "";
-    const fos = new Set<string>();
-    history.forEach((e, idx) => {
-      if (!isFoCheckout(e)) return;
-      lastUsed = e.occurred_at;
-      lastFo = name.get(e.to_id) || e.to_person || e.to_id;
-      const day = istDay(time(e));
-      if (day < range.from || day > range.to) return;
-      if (persons.size && !persons.has(e.to_id)) return;
-      if (cities.size && !cities.has(cityOf(e.hub)) && !cities.has(cityOf(e.from_hub))) return;
-      uses++;
-      fos.add(e.to_id || e.to_person);
-      const next = history.slice(idx + 1).find((n) => time(n) >= time(e) && n.action !== "correct");
-      ms += Math.max(0, (next ? time(next) : now.getTime()) - time(e));
-    });
-
+    const st = statsOf.get(item.item_id);
+    const last = latest.get(item.item_id);
+    const uses = st?.uses ?? 0;
     if (uses === 0) {
       // Never used: the FO filter cannot apply; the city filter uses the item's home or current hub.
       if (cities.size && !cities.has(cityOf(item.home_hub)) && !cities.has(cityOf(item.current_hub))) continue;
     }
     inScope++;
-    const row = { item, uses, fieldDays: Math.round((ms / DAY) * 10) / 10, lastUsed, lastFo, fos: fos.size };
+    const row = {
+      item,
+      uses,
+      fieldDays: Math.round(((st?.ms ?? 0) / DAY) * 10) / 10,
+      lastUsed: last?.occurred_at ?? "",
+      lastFo: last ? name.get(last.to_id) || last.to_person || last.to_id : "",
+      fos: st?.fos ?? 0,
+    };
     if (uses > 0) {
       totalUses += uses;
       used.push(row);
@@ -124,17 +123,20 @@ export function fieldUsage(
 }
 
 /** Choices for the usage filters: cities, FOs and models that appear in these items and FO check-outs. */
-export function usageFilterOptions(items: Item[], events: ItemEvent[], hubs: Hub[], people: Person[]) {
+export async function usageFilterOptions(store: Store, items: Item[], hubs: Hub[], people: Person[]) {
+  const itemTypes = typesOf(items);
+  const [atHub, toWhom] = await Promise.all([
+    store.countEvents({ ...FO_CHECKOUT, itemTypes }, ["hub"]),
+    store.countEvents({ ...FO_CHECKOUT, itemTypes }, ["to_id", "to_person"]),
+  ]);
   const city = hubCityMap(hubs);
   const name = new Map(people.map((p) => [p.person_id, p.name]));
-  const ids = new Set(items.map((i) => i.item_id));
   const cities = new Set<string>();
   const fos = new Map<string, string>();
   for (const i of items) for (const h of [i.home_hub, i.current_hub]) if (h) cities.add(city.get(h) ?? h);
-  for (const e of events) {
-    if (!ids.has(e.item_id) || !isFoCheckout(e)) continue;
-    if (e.hub) cities.add(city.get(e.hub) ?? e.hub);
-    if (e.to_id && !fos.has(e.to_id)) fos.set(e.to_id, name.get(e.to_id) || e.to_person || e.to_id);
+  for (const c of atHub) if (c.hub) cities.add(city.get(c.hub) ?? c.hub);
+  for (const c of [...toWhom].sort((a, b) => a.to_person.localeCompare(b.to_person))) {
+    if (c.to_id && !fos.has(c.to_id)) fos.set(c.to_id, name.get(c.to_id) || c.to_person || c.to_id);
   }
   const models = new Set(items.map(modelLabel).filter(Boolean));
   return {

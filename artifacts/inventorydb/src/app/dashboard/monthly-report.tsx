@@ -148,7 +148,7 @@ export function MonthlyReportCard({
         </table>
       </div>
       <p className={styles.muted} style={{ marginTop: 8 }}>
-        {report.monthEvents.length.toLocaleString("en-IN")} movements in {report.label}
+        {report.movementCount.toLocaleString("en-IN")} movements in {report.label}
         {report.filterText ? ` (${report.filterText})` : ""}.{" "}
         <Link href={download} className={styles.link}>
           Download the Excel file

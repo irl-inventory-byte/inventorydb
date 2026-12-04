@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireRole } from "@/lib/authz";
 import { storeForAll } from "@/lib/access";
-import { buildAttentionReport, filterDelayed, type AttentionFilters } from "@/lib/attention";
+import { loadAttentionFacts, buildAttentionReport, filterDelayed, type AttentionFilters } from "@/lib/attention";
 import { buildAttentionPdf } from "@/lib/attention-pdf";
 
 export const dynamic = "force-dynamic";
@@ -20,15 +20,10 @@ export async function GET(request: NextRequest) {
   };
 
   const store = storeForAll(user.role);
-  const [items, events, people, hubs] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
-    store.list("people"),
-    store.list("hubs"),
-  ]);
+  const [items, people, hubs] = await Promise.all([store.list("items"), store.list("people"), store.list("hubs")]);
 
   const now = new Date();
-  const { shownDelayed: allDelayed } = buildAttentionReport(items, events, people, hubs, now);
+  const { shownDelayed: allDelayed } = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
   const shownDelayed = filterDelayed(allDelayed, filters);
 
   // byType reflects the same filtered rows, so the PDF's summary line matches what's actually in it.

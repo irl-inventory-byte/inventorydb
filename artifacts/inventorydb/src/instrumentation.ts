@@ -30,7 +30,8 @@ export async function register() {
   const store = getStore();
   // Every table: a page that needs a table no one has read yet since the start would otherwise wait for it.
   const { TABS } = await import("./lib/schema");
-  const tabs = Object.keys(TABS) as (keyof typeof TABS)[];
+  // Not events: that table is never read whole (see CachedBackend.readAll).
+  const tabs = (Object.keys(TABS) as (keyof typeof TABS)[]).filter((t) => t !== "events");
   const started = Date.now();
   void Promise.allSettled(tabs.map((t) => store.list(t))).then((results) => {
     const failed = results.filter((r) => r.status === "rejected").length;

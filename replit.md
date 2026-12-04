@@ -6,7 +6,7 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 
 - App lives in `artifacts/inventorydb` (Next.js 16 App Router, React 19, Auth.js v5). Managed with **npm** (own `package-lock.json`), not pnpm — it is excluded from the pnpm workspace in `pnpm-workspace.yaml`.
 - Dev: workflow `artifacts/inventorydb: web` runs `next dev -p 5000 -H 0.0.0.0` with `AUTH_URL` derived from `$REPLIT_DEV_DOMAIN`.
-- Production (Reserved VM): build `npm ci && npm run build`, run `scripts/start-prod.sh` → `npm start` on port 5000. The script sets `AUTH_URL` from the first entry of `$REPLIT_DOMAINS` (unless set) and raises Node's heap to ~75% of machine RAM — the app keeps the full events history in memory and crashed with the default heap limit.
+- Production (Reserved VM): build `npm ci && npm run build`, run `scripts/start-prod.sh` → `npm start` on port 5000. The script sets `AUTH_URL` from the first entry of `$REPLIT_DOMAINS` (unless set) and raises Node's heap to ~75% of machine RAM.
 - Install deps: `cd artifacts/inventorydb && npm ci`.
 
 ## Stack
@@ -28,9 +28,10 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 - `@vercel/analytics` is inactive off Vercel; left in place.
 - One Node process serves every user on the VM, so heavy pages block others. The dashboard result is reused for 60s per user + filters and cleared on any write (`src/lib/page-cache.ts`). Event rows from the store are shared objects: never mutate them.
 - The dashboard page cache is also stale-while-revalidate (`cachedRender` `staleMs`, 10 min): an older result is shown at once and re-rendered via `after()`, so the render function must take the login as an argument, never read cookies/headers.
-- Parse event times with `eventTime(row)` (`src/lib/time.ts`, cached on the row under a symbol) and look up items' latest events with `lastEventsById`; avoid building maps over the whole events history per request.
-- Store reads are stale-while-revalidate (`src/lib/store/cached.ts`): a kept table older than 15s is returned at once and refreshed in the background; production also refreshes kept tables every minute and preloads the main tables at startup (`src/instrumentation.ts`). Supabase is ~0.3s per request away, so never make a page wait on it when a kept copy exists.
-- Production on a 2 GB VM hung twice (heap near limit, GC thrash, no crash). Guard: `instrumentation.ts` exits when heap >92% for 3 min and `start-prod.sh` loops to restart. Real fix is a ≥4 GB machine (user's choice in Publishing).
+- Events grow ~5 lakh rows/day (target confirmed 2026-12-04), so the events table is never read whole: `store.list("events")` throws and the store keeps no in-memory copy of it. Pages use targeted store reads (`events`, `queryEvents`, `countEvents`, `latestPerItem`, `foUse`, `fieldBoard`, `receipts`) that run as SQL in Postgres and have in-memory twins in `src/lib/store/event-query.ts` (used by tests and the Supabase/memory backends). New event-based numbers must be a new SQL aggregate of this kind, backed by an index in `db/schema.sql`. The monthly Excel's Movements sheet is capped at 100,000 rows.
+- Template literals eat backslashes: never write regex escapes such as `\d` inside SQL in a JS template string; use `[0-9]`.
+- Store reads are stale-while-revalidate (`src/lib/store/cached.ts`): a kept table older than 15s is returned at once and refreshed in the background; production also refreshes kept tables every minute and preloads the main tables (not events) at startup (`src/instrumentation.ts`). Supabase is ~0.3s per request away, so never make a page wait on it when a kept copy exists.
+- Production on a 2 GB VM hung twice (heap near limit, GC thrash, no crash) while events were still held in memory. Guard kept: `instrumentation.ts` exits when heap >92% for 3 min and `start-prod.sh` loops to restart.
 - Google OAuth client must list `<host>/api/auth/callback/google` for both the dev URL and the published URL.
 
 ## Pointers

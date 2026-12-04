@@ -1,4 +1,5 @@
 import type { HardwareUpdate, Item, ItemEvent, Person, QcCheck, RigReport } from "./schema";
+import type { Store } from "./store";
 
 /**
  * RIG DASHBOARD METRICS. Everything here is worked out from data the app already records:
@@ -6,7 +7,6 @@ import type { HardwareUpdate, Item, ItemEvent, Person, QcCheck, RigReport } from
  */
 
 const DAY_MS = 86_400_000;
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
 const time = (s: string | undefined) => {
   const t = Date.parse(s ?? "");
@@ -147,16 +147,17 @@ export interface HardwareStay {
   updates: number; // hardware updates recorded during this stay
 }
 
-/** Rigs that the hardware team has received and still holds, for more than `minDays` days. Longest first. */
+/**
+ * Rigs that the hardware team has received and still holds, for more than `minDays` days. Longest first.
+ * `receivedAt`: each rig's latest (by insertion order) event that left it "with hardware" (RigFacts).
+ */
 export function longAtHardware(
   items: Item[],
-  events: ItemEvent[],
+  receivedAt: ReadonlyMap<string, string>,
   updates: HardwareUpdate[],
   now: Date,
   minDays = 2,
 ): HardwareStay[] {
-  const receivedAt = new Map<string, string>();
-  for (const e of events) if (e.status_after === "with_hardware") receivedAt.set(e.item_id, e.occurred_at); // latest wins
   const out: HardwareStay[] = [];
   for (const i of items) {
     if (!isRig(i) || i.status !== "with_hardware") continue;
@@ -292,30 +293,16 @@ const OUT_OF_USE = new Set(["with_hardware", "pending_hardware", "retired", "rnd
  */
 export function noHardwareFor(
   items: Item[],
-  events: ItemEvent[],
+  facts: Pick<RigFacts, "lastHardwareEvent" | "firstEvent">,
   updates: HardwareUpdate[],
-  people: Person[],
   now: Date,
   minDays = 7,
 ): NoHardware[] {
-  const hardwarePeople = new Set(people.filter((p) => p.role === "hardware").map((p) => p.person_id));
-  const last = new Map<string, number>();
-  const first = new Map<string, number>();
-  const bump = (m: Map<string, number>, id: string, t: number, keep: "max" | "min") => {
-    const cur = m.get(id);
-    if (cur === undefined || (keep === "max" ? t > cur : t < cur)) m.set(id, t);
-  };
-  for (const e of events) {
-    const t = time(e.occurred_at);
-    if (!Number.isFinite(t)) continue;
-    bump(first, e.item_id, t, "min");
-    const hw =
-      e.status_after === "pending_hardware" || e.status_after === "with_hardware" || hardwarePeople.has(e.from_id) || hardwarePeople.has(e.to_id);
-    if (hw) bump(last, e.item_id, t, "max");
-  }
+  const last = new Map(facts.lastHardwareEvent);
+  const first = facts.firstEvent;
   for (const u of updates) {
     const t = time(u.recorded_at);
-    if (Number.isFinite(t)) bump(last, u.item_id, t, "max");
+    if (Number.isFinite(t) && t > (last.get(u.item_id) ?? -Infinity)) last.set(u.item_id, t);
   }
 
   const out: NoHardware[] = [];
@@ -366,7 +353,7 @@ const NOT_UNKNOWN = new Set(["with_hardware", "pending_hardware", "retired", "rn
  */
 export function inactiveRigs(
   items: Item[],
-  events: ItemEvent[],
+  lastEventAt: ReadonlyMap<string, number>, // each item's latest event time (dashboard lastMoveTimes)
   checks: QcCheck[],
   updates: HardwareUpdate[],
   now: Date,
@@ -383,7 +370,7 @@ export function inactiveRigs(
     if (isReport) reported.add(id);
     else reported.delete(id);
   };
-  for (const e of events) bump(e.item_id, e.occurred_at);
+  for (const [id, t] of lastEventAt) if (Number.isFinite(t)) last.set(id, t);
   for (const c of checks) bump(c.item_id, c.recorded_at);
   for (const u of updates) bump(u.item_id, u.recorded_at);
   for (const r of reports) bump(r.item_id, r.recorded_at, true);
@@ -407,39 +394,6 @@ export function inactiveRigs(
   return out.sort((a, b) => b.days - a.days || a.item_id.localeCompare(b.item_id));
 }
 
-/* ------------------------------------------------------------------ */
-/* 7. Hourly split of rig check-outs and check-ins (0–23, IST)         */
-/* ------------------------------------------------------------------ */
-
-export interface HourCount {
-  hour: number; // 0–23, India time
-  out: number; // rigs sent (check-out)
-  in: number; // rigs received (check-in)
-}
-
-/** IST hour (0–23) of a stored timestamp, or -1 when it can't be read. */
-export function istHour(value: string): number {
-  const t = time(value);
-  return Number.isFinite(t) ? new Date(t + IST_OFFSET_MS).getUTCHours() : -1;
-}
-
-/** Rigs sent and received in each hour of the day, over the last `days` days. Always 24 rows. */
-export function hourlySplit(items: Item[], events: ItemEvent[], now: Date, days = 30): HourCount[] {
-  const rigIds = new Set(items.filter(isRig).map((i) => i.item_id));
-  const from = now.getTime() - days * DAY_MS;
-  const hours: HourCount[] = Array.from({ length: 24 }, (_, hour) => ({ hour, out: 0, in: 0 }));
-  for (const e of events) {
-    if (!rigIds.has(e.item_id) || (e.action !== "check_out" && e.action !== "receive")) continue;
-    const t = time(e.occurred_at);
-    if (!Number.isFinite(t) || t < from || t > now.getTime()) continue;
-    const h = istHour(e.occurred_at);
-    if (h < 0) continue;
-    if (e.action === "check_out") hours[h].out++;
-    else hours[h].in++;
-  }
-  return hours;
-}
-
 /** "9 AM–10 AM" style label for an hour of the day. */
 export function hourLabel(h: number): string {
   const one = (x: number) => {
@@ -447,4 +401,45 @@ export function hourLabel(h: number): string {
     return `${v % 12 === 0 ? 12 : v % 12} ${v < 12 ? "AM" : "PM"}`;
   };
   return `${one(h)}–${one(h + 1)}`;
+}
+
+/** What the rig metrics need from the event history, read with indexed per-item lookups (see loadRigFacts). */
+export interface RigFacts {
+  /** latest event (by insertion order) that left the rig "with hardware": its occurred_at */
+  hardwareReceivedAt: Map<string, string>;
+  /** latest time of a hardware-team event: sent to / with hardware, or sent by / to a hardware person */
+  lastHardwareEvent: Map<string, number>;
+  /** time of the rig's first event */
+  firstEvent: Map<string, number>;
+  /** the FO / IFO field leaderboard rows (fieldLeaderboard), over every rig's whole history */
+  board: FieldLeader[];
+}
+
+const HARDWARE_STATUSES = ["pending_hardware", "with_hardware"];
+
+export async function loadRigFacts(store: Store, rigs: Item[], people: Person[]): Promise<RigFacts> {
+  const rigOnly = { itemTypes: ["rig"] };
+  const hardwarePeople = people.filter((p) => p.role === "hardware").map((p) => p.person_id);
+  const [received, hwByStatus, hwByPerson, first, board] = await Promise.all([
+    store.latestPerItem({ ...rigOnly, statuses: ["with_hardware"] }, { by: "seq" }),
+    store.latestPerItem({ ...rigOnly, statuses: HARDWARE_STATUSES }, { by: "time" }),
+    store.latestPerItem({ ...rigOnly, people: hardwarePeople }, { by: "time" }),
+    store.latestPerItem(rigOnly, { by: "time", first: true }),
+    store.fieldBoard(rigs),
+  ]);
+  const times = (...maps: Map<string, ItemEvent>[]) => {
+    const out = new Map<string, number>();
+    for (const m of maps)
+      for (const [id, e] of m) {
+        const t = time(e.occurred_at);
+        if (Number.isFinite(t) && t > (out.get(id) ?? -Infinity)) out.set(id, t);
+      }
+    return out;
+  };
+  return {
+    hardwareReceivedAt: new Map([...received].map(([id, e]) => [id, e.occurred_at])),
+    lastHardwareEvent: times(hwByStatus, hwByPerson),
+    firstEvent: times(first),
+    board,
+  };
 }

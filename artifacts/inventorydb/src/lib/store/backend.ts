@@ -17,6 +17,125 @@ export interface EventQuery {
   until?: string;
 }
 
+/**
+ * A wider filter for counting and per-item lookups. Every set field narrows the result (AND); within a
+ * list any value matches (OR). An empty list matches nothing.
+ */
+export interface EventFilter extends EventQuery {
+  /** status_after in */
+  statuses?: string[];
+  /** action not in */
+  notActions?: string[];
+  /** The item's type (blank / unknown types count as "sd_card"), via the items table. */
+  itemTypes?: string[];
+  /** from_id or to_id in */
+  people?: string[];
+  /** a second from_id-or-to_id list, which must also match (e.g. a person filter plus a role filter) */
+  alsoPeople?: string[];
+  fromIds?: string[];
+  toIds?: string[];
+  /** hub in */
+  hubs?: string[];
+  /** hub or from_hub in */
+  anyHubs?: string[];
+  /** recorded_by in, ignoring letter case (pass lower-case values) */
+  recordedBy?: string[];
+}
+
+/** A page of matching events: newest or oldest first, by insertion order. */
+export interface EventPage extends EventFilter {
+  limit?: number;
+  offset?: number;
+  newestFirst?: boolean;
+  /** Order by occurred_at (ties in insertion order) instead of insertion order. */
+  byTime?: boolean;
+  /** Order by recorded_at (ties in insertion order). */
+  byRecorded?: boolean;
+}
+
+/** What countEvents can group by. day = IST date (YYYY-MM-DD), hour = IST hour "0"…"23". */
+export const COUNT_DIMS = [
+  "day",
+  "hour",
+  "action",
+  "status_after",
+  "from_id",
+  "to_id",
+  "from_person",
+  "to_person",
+  "hub",
+  "from_hub",
+  "item_id",
+  "item_type",
+] as const;
+export type CountDim = (typeof COUNT_DIMS)[number];
+export type EventCount = Record<CountDim, string> & { n: number };
+
+/** latestPerItem: the newest (or oldest) matching event of each item, by insertion order or by time. */
+export interface LatestOptions {
+  by: "seq" | "time";
+  first?: boolean;
+  /** Only these items; default every item with a matching event. */
+  itemIds?: string[];
+}
+
+/** FO check-outs (status after: with FO) of one item in a range, after the filter. */
+export interface FoUseStats {
+  item_id: string;
+  uses: number;
+  /** total ms until the item next moved (a non-correct event), or until `now` when it has not moved since */
+  ms: number;
+  /** different FOs (to_id, or to_person when blank) */
+  fos: number;
+}
+
+/** Per FO / IFO: the rig field leaderboard numbers (see rig-metrics fieldLeaderboard for the rules). */
+export interface FieldBoardRow {
+  person_id: string;
+  checkouts: number;
+  returned: number;
+  qcPass: number;
+  qcFail: number;
+  awaitingQc: number;
+}
+
+/**
+ * Receipts: one per batch, described by the batch's first visible event (its "head"). Every set field
+ * narrows the result; lists match any value; an empty list matches nothing.
+ */
+export interface ReceiptQuery {
+  /** Only events of these item types count (the login's visibility). */
+  itemTypes?: string[];
+  /** head action in */
+  actions?: string[];
+  /** head occurred_at >= since / < until */
+  since?: string;
+  until?: string;
+  /** head hub or from_hub in */
+  anyHubs?: string[];
+  /** head from_id or to_id in */
+  people?: string[];
+  /** head from_person or to_person (trimmed) equals one of these */
+  names?: string[];
+  batchIds?: string[];
+  notBatchIds?: string[];
+  /** lower-case text found in the batch id, either name, recorded_by, the note or any item id of the batch */
+  text?: string;
+  /** Which receipts the filter choices (groups) come from: only batchIds / notBatchIds apply. */
+  pool: { batchIds?: string[]; notBatchIds?: string[] };
+  limit: number;
+  offset: number;
+}
+
+export interface ReceiptPage {
+  /** receipts matching the query */
+  total: number;
+  /** the heads of the requested page, newest first (occurred_at, then insertion order), with each batch's item count */
+  rows: { head: Row; items: number }[];
+  /** distinct (action, from_hub, hub, from_id, to_id, from_person, to_person) over the pool's heads */
+  groups: Row[];
+}
+
 export interface DeleteItemResult {
   deletedItems: number;
   deletedEvents: number;
@@ -44,8 +163,23 @@ export interface TableBackend {
    */
   getEventsByIds?(ids: string[]): Promise<Row[]>;
 
-  /** Only the events matching the query (see EventQuery). Optional: without it, readAll("events") is filtered. */
-  queryEvents?(q: EventQuery): Promise<Row[]>;
+  /** Only the events matching the query (see EventPage). Optional: without it, readAll("events") is filtered. */
+  queryEvents?(q: EventPage): Promise<Row[]>;
+
+  /** Matching events counted per group (see CountDim). Optional, like queryEvents. */
+  countEvents?(f: EventFilter, by: readonly CountDim[]): Promise<EventCount[]>;
+
+  /** The newest (or oldest) matching event of each item. Optional, like queryEvents. */
+  latestPerItem?(f: EventFilter, opts: LatestOptions): Promise<Row[]>;
+
+  /** FO check-outs per item (see FoUseStats); `now` is an IST timestamp. Optional, like queryEvents. */
+  foUse?(f: EventFilter, now: string): Promise<FoUseStats[]>;
+
+  /** The rig field leaderboard over these rigs' whole history. Optional, like queryEvents. */
+  fieldBoard?(rigIds: string[]): Promise<FieldBoardRow[]>;
+
+  /** One page of receipts (see ReceiptQuery). Optional, like queryEvents. */
+  receipts?(q: ReceiptQuery): Promise<ReceiptPage>;
 
   /**
    * Delete one row from a tab by its key column (the tab's first column — e.g. note_id for delay_notes).

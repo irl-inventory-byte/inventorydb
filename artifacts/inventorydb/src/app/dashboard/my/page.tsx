@@ -4,6 +4,7 @@ import { QC_LABELS, ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { OUT_STATUSES, type HardwareUpdate, type Item, type QcCheck, type Status } from "@/lib/schema";
 import { MY_DASHBOARD_ROLES, RECEIVE_ROLES, storeFor } from "@/lib/access";
 import { formatIst } from "@/lib/time";
+import { lastEventsFor } from "@/lib/event-lookup";
 import styles from "../dashboard.module.css";
 import BackLink from "../../BackLink";
 
@@ -76,16 +77,6 @@ function displayTime(value: string): string {
   return formatIst(value);
 }
 
-function eventTime(recordedAt: string, occurredAt: string): number {
-  const recorded = Date.parse(recordedAt);
-
-  if (Number.isFinite(recorded)) {
-    return recorded;
-  }
-
-  const occurred = Date.parse(occurredAt);
-  return Number.isFinite(occurred) ? occurred : 0;
-}
 
 export default async function MyDashboardPage({
   searchParams,
@@ -125,8 +116,7 @@ export default async function MyDashboardPage({
   const sp = await searchParams;
   const store = storeFor(user.role);
 
-  const [events, items, people, hubs, users, qcChecks, hardwareUpdates] = await Promise.all([
-    store.list("events"),
+  const [items, people, hubs, users, qcChecks, hardwareUpdates] = await Promise.all([
     store.list("items"),
     store.list("people"),
     store.list("hubs"),
@@ -166,16 +156,17 @@ export default async function MyDashboardPage({
    * recorded_by is expected to contain the recorder's login email.
    * from_id and to_id are not used to identify the recorder.
    */
-  const myEvents = events
-    .filter(
-      (event) =>
-        normalizeEmail(event.recorded_by ?? "") === email
-    )
-    .sort(
-      (a, b) =>
-        eventTime(b.recorded_at, b.occurred_at) -
-        eventTime(a.recorded_at, a.occurred_at)
-    );
+  const mine = { recordedBy: [email] };
+  const [myCounts, eventById, sentToImEvents, sentToHardwareEvents] = await Promise.all([
+    store.countEvents(mine, ["action"]),
+    // Each item's latest event (item.last_event_id), read by id.
+    lastEventsFor(store, items),
+    isQc || isHardware ? store.events({ ...mine, actions: ["check_out"], statuses: ["pending"], byRecorded: true, newestFirst: true }) : [],
+    isQc ? store.events({ ...mine, actions: ["check_out"], statuses: ["with_hardware"], byRecorded: true, newestFirst: true }) : [],
+  ]);
+  const countOf = (...actions: string[]) =>
+    myCounts.filter((c) => actions.includes(c.action)).reduce((sum, c) => sum + c.n, 0);
+  const myEventCount = myCounts.reduce((sum, c) => sum + c.n, 0);
 
   /*
    * PERSONAL HOLDINGS
@@ -238,23 +229,15 @@ export default async function MyDashboardPage({
    * Each count is an item-event count.
    * Sending several cards in one batch may create several events.
    */
-  const sentCount = myEvents.filter(
-    (event) => event.action === "check_out"
-  ).length;
+  const sentCount = countOf("check_out");
 
-  const receivedCount = myEvents.filter(
-    (event) => event.action === "receive"
-  ).length;
+  const receivedCount = countOf("receive");
 
   /*
    * Cards still with me: their latest event is a receive I recorded
    * (I haven't sent them on since), plus any cards assigned to my
    * person record in an out status.
    */
-  const eventById = new Map(
-    events.map((event) => [event.event_id, event])
-  );
-
   const withMeIds = new Set(myItems.map((item) => item.item_id));
 
   const withMeItems = [
@@ -269,18 +252,14 @@ export default async function MyDashboardPage({
     }),
   ];
 
-  const correctionCount = myEvents.filter(
-    (event) =>
-      event.action === "correct" ||
-      event.action === "reassign_home_hub"
-  ).length;
+  const correctionCount = countOf("correct", "reassign_home_hub");
 
   // Pagination includes only this user's recorded events.
   const requestedPage = Number(one(sp.page));
 
   const totalPages = Math.max(
     1,
-    Math.ceil(myEvents.length / PAGE_SIZE)
+    Math.ceil(myEventCount / PAGE_SIZE)
   );
 
   const page = Math.min(
@@ -290,14 +269,15 @@ export default async function MyDashboardPage({
       : 1
   );
 
-  const shownEvents = myEvents.slice(
-    (page - 1) * PAGE_SIZE,
-    page * PAGE_SIZE
-  );
+  // Only this page of my events, newest recorded first.
+  const shownEvents = await store.events({
+    ...mine,
+    byRecorded: true,
+    newestFirst: true,
+    limit: PAGE_SIZE,
+    offset: (page - 1) * PAGE_SIZE,
+  });
 
-  // Where this login sent rigs: to an IM (QC pass / repaired) or to the hardware team (QC fail).
-  const sentToImEvents = myEvents.filter((e) => e.action === "check_out" && e.status_after === "pending");
-  const sentToHardwareEvents = myEvents.filter((e) => e.action === "check_out" && e.status_after === "with_hardware");
   const sentToIm = sentToImEvents.length;
   const sentToHardware = sentToHardwareEvents.length;
 
@@ -365,7 +345,7 @@ export default async function MyDashboardPage({
   const itemRows = (list: Item[]) => list.map((item) => rowFromItem(item));
 
   // Rigs this login sent on: the event says when and to whom.
-  const sentRows = (list: typeof myEvents) =>
+  const sentRows = (list: typeof shownEvents) =>
     list.map((event) => {
       const item = itemById.get(event.item_id);
       return {
@@ -495,7 +475,7 @@ export default async function MyDashboardPage({
   const handlerMetrics: Metric[] = [
     {
       label: "My recorded events",
-      value: numberText(myEvents.length),
+      value: numberText(myEventCount),
     },
     {
       label: "Sent events",
@@ -915,7 +895,7 @@ export default async function MyDashboardPage({
         >
           <h2>My recorded activity</h2>
 
-          {myEvents.length === 0 ? (
+          {myEventCount === 0 ? (
             <p className={styles.muted}>
               No events have recorded_by matching your login email.
               A handover involving you may have been recorded by
@@ -930,7 +910,7 @@ export default async function MyDashboardPage({
                 {numberText(
                   (page - 1) * PAGE_SIZE + shownEvents.length
                 )}{" "}
-                of {numberText(myEvents.length)} events.
+                of {numberText(myEventCount)} events.
                 Times are IST.
               </p>
 

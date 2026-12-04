@@ -5,7 +5,7 @@ import { ROLE_LABELS } from "@/lib/labels";
 import { istDate } from "@/lib/time";
 import { RIG_STATE_LABELS, rigState } from "@/lib/rig-state";
 import {
-  fieldLeaderboard,
+  type RigFacts,
   longAtHardware,
   mostFailed,
   mostPassed,
@@ -18,7 +18,7 @@ import {
   topBy,
   type RigQcCount,
 } from "@/lib/rig-metrics";
-import type { AppUser, HardwareUpdate, Hub, Item, ItemEvent, Person, QcCheck } from "@/lib/schema";
+import type { AppUser, HardwareUpdate, Hub, Item, Person, QcCheck } from "@/lib/schema";
 import { n } from "./charts";
 import styles from "./dashboard.module.css";
 
@@ -119,7 +119,7 @@ function RigQcTable({ rows: allRows, mode, params }: { rows: RigQcCount[]; mode:
 
 export function RigMetrics({
   items,
-  events,
+  rigFacts,
   people,
   users = [],
   hubs,
@@ -134,7 +134,7 @@ export function RigMetrics({
   params = {},
 }: {
   items: Item[];
-  events: ItemEvent[];
+  rigFacts: RigFacts;
   people: Person[];
   users?: AppUser[]; // logins, to limit the QC team leaderboard to people whose role is actually QC
   hubs: Hub[];
@@ -151,7 +151,6 @@ export function RigMetrics({
   const rigs = items.filter((i) => i.item_type === "rig");
   const rigIds = new Set(rigs.map((i) => i.item_id));
   const rigChecks = qcChecks.filter((c) => rigIds.has(c.item_id));
-  const rigEvents = events.filter((e) => rigIds.has(e.item_id));
 
   const personById = new Map(people.map((p) => [p.person_id, p]));
   const nameOf = (id: string) => personById.get(id)?.name || id || "—";
@@ -184,11 +183,11 @@ export function RigMetrics({
   const mostFail = topBy(qcTeam, "fail");
 
   // 4
-  const atHardware = longAtHardware(rigs, rigEvents, hardwareUpdates, now, HARDWARE_STAY_DAYS);
+  const atHardware = longAtHardware(rigs, rigFacts.hardwareReceivedAt, hardwareUpdates, now, HARDWARE_STAY_DAYS);
 
   // 5 (FO and IFO only; anyone else on the list is left out)
   const field = rankField(
-    fieldLeaderboard(rigs, rigEvents, rigChecks).filter((p) => {
+    rigFacts.board.filter((p) => {
       const role = personById.get(p.person_id)?.role;
       return role === "fo" || role === "ifo";
     }),
@@ -196,7 +195,7 @@ export function RigMetrics({
   );
 
   // 6
-  const noHardware = noHardwareFor(rigs, rigEvents, hardwareUpdates, people, now, NO_HARDWARE_DAYS);
+  const noHardware = noHardwareFor(rigs, rigFacts, hardwareUpdates, now, NO_HARDWARE_DAYS);
 
   const fieldPg = paged(field, params, "flpage", "fo-leaderboard");
   const noHwPg = paged(noHardware, params, "nhpage", "no-hardware");

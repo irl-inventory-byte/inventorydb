@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { computeDashboard, LATE_AFTER_HOURS } from "../src/lib/dashboard";
+import { factsFrom } from "./test-store.js";
 import { planReceive, planSend, type HandoverContext, type HandoverPlan } from "../src/lib/handover";
 import type { Hub, Item, ItemEvent, Person } from "../src/lib/schema";
 import { istTimestamp } from "../src/lib/time";
@@ -39,7 +40,7 @@ const send = (t: Date, id: string, to: string, at: string, from = "bangalore") =
   commit(planSend(items.filter((i) => i.item_id === id), { fromHub: from, recipient: to, toHub: at, note: "" }, ctxAt(t, "im-blr")));
 const receive = (t: Date, id: string, at: string) =>
   commit(planReceive(items.filter((i) => i.item_id === id), { hub: at, note: "" }, ctxAt(t, "im-hyd")));
-const late = (at: Date) => computeDashboard(items, events, people, hubs, { hub: "", days: 7, now: at }).late;
+const late = (at: Date) => computeDashboard(items, factsFrom(items, events, at, 7), people, hubs, { hub: "", days: 7, now: at }).late;
 const kinds = (at: Date) => late(at).map((g) => `${g.kind}:${g.key}:${g.count}`).sort();
 const after = (ms: number) => new Date(T0.getTime() + ms);
 
@@ -64,7 +65,7 @@ assert.deepEqual(kinds(after(L * HOUR + MIN)), ["fo:fo-ravi:1", "ifo:ifo-amit:1"
 assert.deepEqual(kinds(after((L + 100) * HOUR)), ["fo:fo-ravi:1", "ifo:ifo-amit:1", "pending:hyderabad:1"]); // and stays flagged
 
 // The headline numbers agree: 3 late cards, the oldest right at the limit plus a minute.
-const atLimitPlus = computeDashboard(items, events, people, hubs, { hub: "", days: 7, now: after(L * HOUR + MIN) });
+const atLimitPlus = computeDashboard(items, factsFrom(items, events, after(L * HOUR + MIN), 7), people, hubs, { hub: "", days: 7, now: after(L * HOUR + MIN) });
 assert.equal(atLimitPlus.lateCards, 3);
 assert.equal(Math.round(atLimitPlus.oldestLateHours! * 60), L * 60 + 1);
 

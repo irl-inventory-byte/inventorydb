@@ -9,7 +9,7 @@ description: Why the Next app needs AUTH_URL and npm (not pnpm), and the package
 - Replit's package firewall blocks Next 16.3.x and 16.4.0 (critical CVE); 16.4.3+ allowed.
 
 ## Production memory (inventorydb)
-- The app holds the whole events history (~350K rows) in memory; the dashboard spends ~10s CPU per load regardless of host (user confirmed it was equally slow on Vercel).
+- Events used to be held whole in memory (~350K rows); since the 5 lakh events/day scale-up they are read only through SQL aggregates/pages. See events-at-scale.md.
 - Node's default heap limit crashed the Reserved VM (OOM at ~925 MB heap). **Why:** default heap is a fraction of RAM. **How to apply:** keep the start script that sets --max-old-space-size from machine RAM; recommend ≥4 GB VMs.
 
 ## Dashboard render cache (single-process VM)

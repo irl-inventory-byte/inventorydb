@@ -8,7 +8,7 @@ import { requireRole } from "@/lib/authz";
 import { one } from "@/lib/labels";
 import { RECEIVE_ROLES, handoverStoreFor } from "@/lib/access";
 import { formatIst } from "@/lib/time";
-import type { ItemEvent, Role, Status } from "@/lib/schema";
+import type { Role, Status } from "@/lib/schema";
 import styles from "../../admin/admin.module.css";
 import { receiveCards } from "../actions";
 import HubSelect from "./HubSelect";
@@ -16,7 +16,7 @@ import { mobileAliases } from "@/lib/scan";
 import { linkProblem, type LoginRole } from "@/lib/user-link";
 import ReceiveScanArea from "./ReceiveScanArea";
 import BackLink from "../../BackLink";
-import { lastEventsById } from "@/lib/event-lookup";
+import { lastEventsFor } from "@/lib/event-lookup";
 
 export default async function ReceivePage({
   searchParams,
@@ -25,18 +25,11 @@ export default async function ReceivePage({
   const sp = await searchParams;
   const store = handoverStoreFor(user.role);
 
-  // Events (the biggest table) are only needed for the QC/hardware "whole team" view below (to show who
-  // sent each waiting rig and when) — everyone else never reads them, so skip that download for them.
-  const needsEvents = user.role === "qc" || user.role === "hardware";
-  const [items, hubs, people, users, events] = await Promise.all([
+  const [items, hubs, people, users] = await Promise.all([
     store.list("items"),
     store.list("hubs"),
     store.list("people"),
     store.list("users"),
-    // Only each item's latest event (who sent it and when), not the whole history.
-    needsEvents
-      ? store.list("items").then((all) => store.getEventsByIds(all.map((i) => i.last_event_id)))
-      : Promise.resolve([] as ItemEvent[]),
   ]);
 
   const activeHubs = hubs
@@ -78,7 +71,8 @@ export default async function ReceivePage({
     const waiting = items.filter((i) => i.status === heldFrom);
     const personNames = new Map(people.map((p) => [p.person_id, p.name]));
     // Who sent each rig, and when: from the rig's latest handover.
-    const eventById = lastEventsById(items, events);
+    // Only the waiting rigs' latest events (who sent it and when), not the whole history.
+    const eventById = await lastEventsFor(store, waiting);
     const sentBy = (id: string) => {
       const e = eventById.get(id);
       return (e?.from_person || personNames.get(e?.from_id ?? "") || e?.from_id || "—").trim() || "—";

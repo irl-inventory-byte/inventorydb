@@ -21,7 +21,7 @@ if (wrongConfirm) {
 }
 
 const store = getStore();
-const [events, items] = await Promise.all([store.list("events"), store.list("items")]);
+const [events, items] = await Promise.all([store.events({}), store.list("items")]);
 const moving = items.filter(differsFromBaseline);
 
 const byAction = new Map<string, number>();
@@ -75,7 +75,7 @@ await api.spreadsheets.values.clear({ spreadsheetId, range: "events!A2:Z" });
 await store.upsert("items", moving.map(activityBaseline));
 
 // 4. Check the result.
-const [eventsAfter, itemsAfter] = await Promise.all([store.list("events"), store.list("items")]);
+const [eventsAfter, itemsAfter] = await Promise.all([store.events({}), store.list("items")]);
 const stillOut = itemsAfter.filter(differsFromBaseline).length;
 console.log(`Done. Events left: ${eventsAfter.length}. Cards not at their starting position: ${stillOut}. Cards in total: ${itemsAfter.length}.`);
 if (eventsAfter.length !== 0 || stillOut !== 0 || itemsAfter.length !== items.length) {

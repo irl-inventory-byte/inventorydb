@@ -6,7 +6,7 @@ import type { DelayNote } from "@/lib/schema";
 import { storeForAll } from "@/lib/access";
 import { getStore } from "@/lib/store";
 import { formatIst } from "@/lib/time";
-import { buildAttentionReport, filterDelayed, filterOptions, howLong, type AttentionFilters } from "@/lib/attention";
+import { loadAttentionFacts, buildAttentionReport, filterDelayed, filterOptions, howLong, type AttentionFilters } from "@/lib/attention";
 import { one } from "@/lib/labels";
 import Pager, { pageOf } from "../Pager";
 import { addDelayNote, deleteDelayNote } from "../dashboard/actions";
@@ -43,12 +43,7 @@ export default async function AttentionPage({
   // uses for its Monthly report, so a rig-only login (QC, hardware) still only sees rigs, while an IM
   // or admin sees every type together.
   const store = storeForAll(user.role);
-  const [items, events, people, hubs] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
-    store.list("people"),
-    store.list("hubs"),
-  ]);
+  const [items, people, hubs] = await Promise.all([store.list("items"), store.list("people"), store.list("hubs")]);
   // Notes left against individual delayed cards — same delay_notes table and addDelayNote/
   // deleteDelayNote actions the Dashboard's own "Needs attention" table uses (src/app/dashboard/
   // actions.ts); a note saved here shows up there too, and vice versa, since both just read/write
@@ -62,7 +57,7 @@ export default async function AttentionPage({
   for (const note of delayNoteLog) if (!latestNoteByItem.has(note.item_id)) latestNoteByItem.set(note.item_id, note);
 
   const now = new Date();
-  const { shownDelayed: allDelayed, byType: byTypeAll, delayed: allFlat } = buildAttentionReport(items, events, people, hubs, now);
+  const { shownDelayed: allDelayed, byType: byTypeAll, delayed: allFlat } = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
 
   // Each shownDelayed row is several real items grouped together (same type/person/role/city/sentBy/
   // sentOn/issue, collapsed to one row with a Count) — g.key is exactly that grouping key, so this
