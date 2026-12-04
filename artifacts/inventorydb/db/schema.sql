@@ -227,12 +227,23 @@ create table if not exists "fo_use_days" (
   primary key ("day", "item_id", "to_id", "to_person", "hub", "from_hub")
 );
 create index if not exists fo_use_days_item_idx on "fo_use_days" (item_id);
+-- Also kept on each row: the item's type now (typeSql of its items row, '' with no items row; updated when an
+-- item's type changes), and the check-outs among the row's that are still open (open_n of them, open_s = the sum
+-- of their occurred_at as epoch seconds; at most one per item), so field usage reads only this table.
+alter table "fo_use_days" add column if not exists "item_type" text not null default '';
+alter table "fo_use_days" add column if not exists "open_n" integer not null default 0;
+alter table "fo_use_days" add column if not exists "open_s" double precision not null default 0;
+-- Field usage reads a type's rows over a day range from this index alone (no visits to the table itself).
+create index if not exists fo_use_days_type_day_idx on "fo_use_days" (item_type, day)
+  include (item_id, to_id, to_person, hub, from_hub, uses, secs, open_n, open_s);
 create table if not exists "fo_checkouts_state" (
   "id" integer primary key,
   "gen" integer not null default 1,
   "built_gen" integer not null default 0,
   "built_at" text not null default ''
 );
+-- fo_use_days has its item_type / open_n / open_s filled (by a rebuild); until then field usage reads the events.
+alter table "fo_checkouts_state" add column if not exists "days_v2" boolean not null default false;
 
 -- Per-item summaries of the events, kept by the app in the same transaction as every write to events, items or
 -- qc_checks (src/lib/store/item-summaries.ts, rig-board.ts), so pages need not look through each item's history:

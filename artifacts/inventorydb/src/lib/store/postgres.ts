@@ -15,7 +15,7 @@ import type {
 } from "./backend";
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
 import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
-import { FoCheckouts, lockEvents, lockItems, refreshFo, type FoChange } from "./fo-checkouts";
+import { FoCheckouts, foTypesSync, lockEvents, lockItems, refreshFo, type FoChange } from "./fo-checkouts";
 
 import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
 import { readBoard } from "./rig-board";
@@ -246,8 +246,11 @@ export class PostgresBackend implements TableBackend {
     const changed = ids.filter((id) => (old.get(id) ?? "") !== newType(id));
     if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], -1);
     await write();
+    if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], 1);
+    // Field usage keeps each item's type on its day rows: checked for every written item, under its lock (after
+    // the totals and before the item summaries, the same lock order as event saves).
+    await foTypesSync(client, ids);
     if (changed.length) {
-      await applyTotals(client, "e.item_id = any($1)", [changed], 1);
       // The rig leaderboard only counts rigs.
       await summaries.typesChanged(client, changed);
       // Receipts are split by item type too: the batches these items are in are worked out again.
@@ -651,13 +654,19 @@ export class PostgresBackend implements TableBackend {
   }
 
   /**
-   * foUse over whole IST days: the finished check-outs from the day totals (fo_use_days), plus the time so far
-   * of the check-outs still open, from fo_checkouts.
+   * foUse over whole IST days, from the day totals (fo_use_days) alone: the finished check-outs' stored seconds,
+   * plus the time so far of the check-outs still open (kept on the same rows).
    */
   private async foUseDays(f: EventFilter, days: { from?: string; to?: string }, now: string): Promise<FoUseStats[]> {
-    const { since: _s, until: _u, ...rest } = f;
+    const { since: _s, until: _u, itemTypes, ...rest } = f;
     const params: unknown[] = [];
-    const where = eventWhere(rest, params, "c");
+    const where: string[] = [];
+    // The item's type is kept on each row (the same typeSql of its items row; '' when there is none, which no
+    // filter asks for), so the rows of one type over the days come from the (item_type, day) index alone.
+    if (itemTypes) {
+      params.push([...new Set(itemTypes)]);
+      where.push(`c.item_type = any($${params.length})`);
+    }
     if (days.from) {
       params.push(days.from);
       where.push(`c.day >= $${params.length}`);
@@ -666,22 +675,21 @@ export class PostgresBackend implements TableBackend {
       params.push(days.to);
       where.push(`c.day < $${params.length}`);
     }
+    where.push(...eventWhere(rest, params, "c"));
     where.push("c.uses <> 0");
-    const openWhere = eventWhere(f, params, "c");
-    openWhere.push("c.next_at is null");
     params.push(now);
-    // One statement, so both parts see the same snapshot: a check-out closed by a save in between is either
-    // still open in both (time until now) or closed in both (its stored duration), never lost or counted twice.
+    // Finished check-outs: their stored seconds; open ones (at most one per item): from their start until now,
+    // never below 0. Both from the same rows, so a save in between cannot lose or double-count a check-out.
+    // Summed per item and FO first, then per item (FOs = those groups): two hash aggregates over the index scan
+    // in (type, day) order, where count(distinct) would make the planner walk the item index (random reads).
     const sql = `
-      with d as (
-        select c.item_id, sum(c.uses)::int as uses, sum(c.secs)::float8 as secs,
-          count(distinct case when c.to_id <> '' then c.to_id else c.to_person end)::int as fos
-        from fo_use_days c${whereSql(where)} group by c.item_id),
-      o as (
-        select c.item_id, sum(greatest(0, extract(epoch from ($${params.length}::timestamptz - c.occurred_at::timestamptz))))::float8 as secs
-        from fo_checkouts c${whereSql(openWhere)} group by c.item_id)
-      select d.item_id, d.uses, (d.secs + coalesce(o.secs, 0))::float8 as secs, d.fos
-      from d left join o on o.item_id = d.item_id where d.uses > 0`;
+      select g.item_id, sum(g.uses)::int as uses, (sum(g.secs) + coalesce(sum(g.open), 0))::float8 as secs, count(*)::int as fos
+      from (
+        select c.item_id, case when c.to_id <> '' then c.to_id else c.to_person end as fo, sum(c.uses) as uses, sum(c.secs) as secs,
+          sum(greatest(0, c.open_n * extract(epoch from $${params.length}::timestamptz) - c.open_s)) filter (where c.open_n <> 0) as open
+        from fo_use_days c${whereSql(where)}
+        group by 1, 2) g
+      group by g.item_id having sum(g.uses) > 0`;
     return this.foRows(sql, params);
   }
 

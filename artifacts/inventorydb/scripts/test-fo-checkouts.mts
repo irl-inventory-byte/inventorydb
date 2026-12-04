@@ -5,7 +5,8 @@
 // Test rows use ids starting with TF- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { FO_COLS, FoCheckouts } from "../src/lib/store/fo-checkouts";
+import { FO_COLS, FoCheckouts, foTypesSync } from "../src/lib/store/fo-checkouts";
+import { typeSql } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
 
 if (!process.env.DATABASE_URL) {
@@ -43,13 +44,18 @@ async function same(label: string) {
        (select * from want except all select * from have) union all (select * from have except all select * from want)) d`,
   );
   assert.equal(res.rows[0].bad, 0, `${label}: fo_checkouts differs from the events in ${res.rows[0].bad} rows`);
-  // fo_use_days of the test items equal fo_checkouts added up per day, item, FO and hub.
+  // fo_use_days of the test items equal fo_checkouts added up per day, item, FO and hub, with the item's
+  // current type and the open check-outs.
   const days = await pool.query(
     `with want as (
-       select substr(occurred_at, 1, 10) as day, item_id, to_id, to_person, hub, from_hub, count(*)::int as uses,
-         coalesce(sum(case when next_at is null then 0 else greatest(0, extract(epoch from (next_at::timestamptz - occurred_at::timestamptz))) end), 0)::float8 as secs
-       from fo_checkouts where item_id like 'TF-%' group by 1, 2, 3, 4, 5, 6),
-     have as (select day, item_id, to_id, to_person, hub, from_hub, uses, secs from fo_use_days where item_id like 'TF-%' and uses <> 0)
+       select substr(f.occurred_at, 1, 10) as day, f.item_id, f.to_id, f.to_person, f.hub, f.from_hub,
+         case when i.item_id is null then '' else ${typeSql("i")} end as item_type, count(*)::int as uses,
+         coalesce(sum(case when next_at is null then 0 else greatest(0, extract(epoch from (next_at::timestamptz - f.occurred_at::timestamptz))) end), 0)::float8 as secs,
+         (count(*) filter (where next_at is null))::int as open_n,
+         coalesce(sum(extract(epoch from f.occurred_at::timestamptz)) filter (where next_at is null), 0)::float8 as open_s
+       from fo_checkouts f left join items i on i.item_id = f.item_id where f.item_id like 'TF-%' group by 1, 2, 3, 4, 5, 6, 7),
+     have as (select day, item_id, to_id, to_person, hub, from_hub, item_type, uses, secs, open_n, open_s
+       from fo_use_days where item_id like 'TF-%' and uses <> 0)
      select count(*)::int as bad from (
        (select * from want except all select * from have) union all (select * from have except all select * from want)) d`,
   );
@@ -133,6 +139,7 @@ try {
 
   // Reads from the table give the same answers as from the events.
   await a.append("items", [item("TF-I3"), item("TF-I4", "mobile")]);
+  await same("items added after their check-outs were stored");
   const now = at(9, 12);
   const filters = [
     { since: at(1, 0), until: at(9, 0) },
@@ -157,6 +164,53 @@ try {
     assert.deepEqual(latestTable, latestEvents, `latestPerItem ${JSON.stringify(f)}`);
   }
   console.log("ok   reads match the events");
+
+  // An item's type changes / its items row is deleted: field usage by type follows.
+  await a.upsert("items", [item("TF-I4", "rig")]);
+  await same("item type changed");
+  const rigs = { since: `${DAY}1T00:00:00+05:30`, until: `${DAY}9T00:00:00+05:30`, itemTypes: ["rig"] };
+  const rigRows = (await a.foUse(rigs, now)).filter((r) => r.item_id.startsWith("TF-")).map((r) => r.item_id);
+  assert.ok(rigRows.includes("TF-I4"), "a retyped item is read under its new type");
+  await a.deleteRow("items", "TF-I4");
+  await same("items row deleted");
+  // Type changes at the same time as saves of the same item: the rows end up with the type it ends with.
+  await Promise.all(
+    Array.from({ length: 12 }, (_, k) =>
+      k % 2
+        ? (k % 4 === 1 ? a : b).upsert("items", [item("TF-I5", ["rig", "mobile", "sd_card"][k % 3])])
+        : (k % 4 === 0 ? b : a).append("events", [ev("TF-I5", "check_out", at(8, 12 + k))]),
+    ),
+  );
+  await same("type changes during saves of the same item");
+
+  // A writer that read the old type before another writer changed it (so saw "no change") still leaves the
+  // rows with the type it writes. Writer A changes TF-I5 to mobile in an open transaction; writer B writes
+  // it as rig (its type before A), blocks on A's row, and runs on once A commits.
+  await a.upsert("items", [item("TF-I5", "rig")]);
+  await same("TF-I5 is a rig");
+  const writerA = await pool.connect();
+  try {
+    await writerA.query("begin");
+    await writerA.query("update items set item_type = 'mobile' where item_id = 'TF-I5'");
+    await foTypesSync(writerA, ["TF-I5"]);
+    const writerB = b.upsert("items", [item("TF-I5", "rig")]);
+    // Wait until B is blocked on A (it has read the old type by then).
+    for (let k = 0; ; k++) {
+      const w = await pool.query("select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()");
+      if (w.rows[0].n > 0) break;
+      assert.ok(k < 200, "writer B never waited for writer A");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await writerA.query("commit");
+    await writerB;
+  } finally {
+    writerA.release();
+  }
+  const t5 = await pool.query("select distinct item_type from fo_use_days where item_id = 'TF-I5' and uses <> 0");
+  assert.deepEqual(t5.rows.map((r) => r.item_type), ["rig"], "rows follow the last writer's type");
+  await same("unchanged-type writer after a type change");
+  const after = (await a.foUse(rigs, now)).filter((r) => r.item_id.startsWith("TF-")).map((r) => r.item_id);
+  assert.ok(!after.includes("TF-I4"), "check-outs of an item without an items row are not read by type");
 
   // Reads while a save closes / reopens a check-out: each read sees it either open (time until now) or closed
   // (its stored duration), never with its time lost or counted twice.

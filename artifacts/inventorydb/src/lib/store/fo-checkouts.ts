@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { typeSql } from "./event-totals";
 
 /**
  * Every FO check-out (an event with action check_out and status_after with_fo), with the time the item next
@@ -20,7 +21,8 @@ import type { Pool, PoolClient } from "pg";
  * the check-out, item, FO (to_id, to_person) and hub (hub, from_hub): how many, and the seconds the finished
  * ones lasted. Field usage over whole days reads that, plus the check-outs still open (next_at null, at most
  * one per item), whose time runs until now. Every change to fo_checkouts is added to / taken from it in the
- * same statement.
+ * same statement. Each row also keeps the item's type and its open check-outs (open_n, open_s), so the read
+ * needs neither items nor fo_checkouts and comes from one covering index (item_type, day).
  *
  * `fo_checkouts_state` says whether the table can be trusted, like event_totals_state: anything that writes
  * events behind the app's back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes for
@@ -46,17 +48,58 @@ const SECS_SQL = (r: string) =>
   `case when ${r}.next_at is not null and ${TIME_OK(`${r}.next_at`)} and ${TIME_OK(`${r}.occurred_at`)} ` +
   `then greatest(0, extract(epoch from (${r}.next_at::timestamptz - ${r}.occurred_at::timestamptz))) else 0 end`;
 
-/** A CTE adding (sign 1) or taking away (-1) the fo_checkouts rows of CTE `rows` to or from fo_use_days. */
+/** An item's type as kept in fo_use_days.item_type: typeSql of its items row (alias `i`, left-joined), '' without one. */
+const ITEM_TYPE_SQL = (i: string) => `(case when ${i}.item_id is null then '' else ${typeSql(i)} end)`;
+
+/** A still-open check-out (row alias `r`) whose time can be read: counted in open_n / open_s. */
+const OPEN_SQL = (r: string) => `${r}.next_at is null and ${TIME_OK(`${r}.occurred_at`)}`;
+
+/**
+ * A CTE adding (sign 1) or taking away (-1) the fo_checkouts rows of CTE `rows` to or from fo_use_days, with
+ * the item's current type, and the open ones (time so far = open_n * now - open_s; whole seconds, so adding
+ * and taking away the same check-out leaves exactly 0).
+ */
 const DAYS_CTE = (name: string, rows: string, sign: 1 | -1) => {
   const key = ["day", ...FO_DAY_COLS].join(", ");
+  const groups = [1, ...FO_DAY_COLS.map((_, i) => i + 2), FO_DAY_COLS.length + 2].join(", ");
   return `${name} as (
-    insert into fo_use_days as t (${key}, uses, secs)
-    select substr(r.occurred_at, 1, 10), ${FO_DAY_COLS.map((c) => `r.${c}`).join(", ")}, ${sign} * count(*)::int,
-      ${sign} * coalesce(sum(${SECS_SQL("r")}), 0)::float8
-    from ${rows} r group by 1, ${FO_DAY_COLS.map((_, i) => i + 2).join(", ")} order by 1, ${FO_DAY_COLS.map((_, i) => i + 2).join(", ")}
-    on conflict (${key}) do update set uses = t.uses + excluded.uses, secs = t.secs + excluded.secs
+    insert into fo_use_days as t (${key}, item_type, uses, secs, open_n, open_s)
+    select substr(r.occurred_at, 1, 10), ${FO_DAY_COLS.map((c) => `r.${c}`).join(", ")}, ${ITEM_TYPE_SQL("i")},
+      ${sign} * count(*)::int,
+      ${sign} * coalesce(sum(${SECS_SQL("r")}), 0)::float8,
+      ${sign} * (count(*) filter (where ${OPEN_SQL("r")}))::int,
+      ${sign} * coalesce(sum(extract(epoch from r.occurred_at::timestamptz)) filter (where ${OPEN_SQL("r")}), 0)::float8
+    from ${rows} r left join items i on i.item_id = r.item_id
+    group by ${groups} order by ${groups}
+    on conflict (${key}) do update set uses = t.uses + excluded.uses, secs = t.secs + excluded.secs,
+      open_n = t.open_n + excluded.open_n, open_s = t.open_s + excluded.open_s, item_type = excluded.item_type
     returning 1)`;
 };
+
+/**
+ * After any write to items (in this transaction, after the write, so this transaction holds the items rows):
+ * the fo_use_days rows of these items take the type the items have now. Checked under the per-item locks for
+ * every written item, not only the ones the writer thought changed: a writer that read the old type before
+ * another one changed it (and so saw "no change") still puts the rows back to the type it writes. All rows of
+ * an item have one type (always set together under its lock), so one row per item is looked at; only items
+ * whose rows differ are updated. A save of the same items waits for the lock, then reads the new items row.
+ */
+export async function foTypesSync(db: PoolClient, itemIds: string[]): Promise<void> {
+  const ids = [...new Set(itemIds)];
+  if (!ids.length) return;
+  await lockItems(db, ids);
+  await db.query(
+    `with want as (
+       select x.id, coalesce((select ${typeSql("i")} from items i where i.item_id = x.id), '') as t
+       from unnest($1::text[]) as x(id)),
+     stale as (
+       select w.id, w.t from want w
+       cross join lateral (select f.item_type from fo_use_days f where f.item_id = w.id limit 1) f
+       where f.item_type <> w.t)
+     update fo_use_days f set item_type = s.t from stale s where f.item_id = s.id and f.item_type <> s.t`,
+    [ids],
+  );
+}
 
 export const FO_COLS = ["event_id", "item_id", "occurred_at", "seq", "to_id", "to_person", "hub", "from_hub", "next_at", "next_seq"];
 
@@ -158,7 +201,7 @@ export class FoCheckouts {
   constructor(private pool: Pool) {}
 
   async ready(): Promise<boolean> {
-    const res = await this.pool.query<{ ok: boolean }>("select gen = built_gen as ok from fo_checkouts_state where id = 1");
+    const res = await this.pool.query<{ ok: boolean }>("select gen = built_gen and days_v2 as ok from fo_checkouts_state where id = 1");
     return res.rows[0]?.ok === true;
   }
 
@@ -181,7 +224,7 @@ export class FoCheckouts {
     let builtAt = "";
     try {
       const res = await this.pool.query<{ ok: boolean; built_at: string }>(
-        "select gen = built_gen as ok, built_at from fo_checkouts_state where id = 1",
+        "select gen = built_gen and days_v2 as ok, built_at from fo_checkouts_state where id = 1",
       );
       ready = res.rows[0]?.ok === true;
       builtAt = res.rows[0]?.built_at ?? "";
@@ -216,7 +259,7 @@ export class FoCheckouts {
     try {
       await lock.query("select pg_advisory_lock($1)", [REBUILD_LOCK]);
       try {
-        const st = await this.pool.query<{ ok: boolean }>("select gen = built_gen as ok from fo_checkouts_state where id = 1");
+        const st = await this.pool.query<{ ok: boolean }>("select gen = built_gen and days_v2 as ok from fo_checkouts_state where id = 1");
         if (st.rows[0]?.ok && this.skipIfReady) return;
         await this.pool.query("insert into fo_checkouts_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
         const gen = Number((await this.pool.query<{ gen: number }>("select gen from fo_checkouts_state where id = 1")).rows[0].gen);
@@ -246,7 +289,7 @@ export class FoCheckouts {
           this.progress.done++;
         }
         const res = await this.pool.query(
-          "update fo_checkouts_state set built_gen = $1, built_at = $2 where id = 1 and gen = $1",
+          "update fo_checkouts_state set built_gen = $1, built_at = $2, days_v2 = true where id = 1 and gen = $1",
           [gen, new Date().toISOString()],
         );
         this.lastError = res.rowCount ? "" : "Events were changed outside the app during the rebuild; it will run again.";
