@@ -2,11 +2,13 @@
 // Checks that every kind of save keeps both totals tables equal to the events, also while a rebuild runs,
 // and that an hourly repair and a rebuild running at the same time (two server processes) count each event once.
 // The copies (all-time, per day) must always equal their hourly tables added up.
+// The regular check (checkRecent) reads in paced pieces, one statement at a time, and waits while pages queue.
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import { DAY_TABLES, EventTotals, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
+import type { Pool } from "pg";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-event-totals: skipped (no DATABASE_URL)");
@@ -180,6 +182,59 @@ try {
     assert.deepEqual(fromCopies.map(key).sort(), rawKeys, `a day's counts by ${by.join(", ")} from the copies equal the events`);
   }
   console.log("ok   counts from the copies equal the events");
+
+  // The regular check must not compete with page loads: it reads in small paced pieces, one statement at a
+  // time, and waits while requests are queued for a database connection. A pool stand-in records each
+  // statement and lets the test pretend pages are waiting.
+  const probe = { waiting: 0, inFlight: 0, maxInFlight: 0, connects: 0, runs: [] as { start: number; end: number }[] };
+  const watched = {
+    get waitingCount() {
+      return probe.waiting;
+    },
+    async query(...args: Parameters<Pool["query"]>) {
+      const run = { start: performance.now(), end: 0 };
+      probe.runs.push(run);
+      probe.maxInFlight = Math.max(probe.maxInFlight, ++probe.inFlight);
+      try {
+        return await (pool.query as (...a: unknown[]) => Promise<unknown>)(...args);
+      } finally {
+        probe.inFlight--;
+        run.end = performance.now();
+      }
+    },
+    connect() {
+      probe.connects++;
+      return pool.connect();
+    },
+  } as unknown as Pool;
+  const checker = new EventTotals(watched);
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // Pages waiting before the check starts: it issues nothing until they are served.
+  probe.waiting = 1;
+  const checking = checker.checkRecent();
+  await wait(400);
+  assert.equal(probe.runs.length, 0, "the check waits while pages are queued for a connection");
+  probe.waiting = 0;
+  // Pages start waiting part way through: at most the statement already started finishes, then it waits again.
+  while (probe.runs.length < 5) await wait(2);
+  probe.waiting = 1;
+  const startedBefore = probe.runs.length;
+  await wait(400);
+  assert.ok(probe.runs.length <= startedBefore + 1, `the check kept reading while pages waited (${probe.runs.length - startedBefore} more statements)`);
+  probe.waiting = 0;
+  assert.deepEqual(await checking, [], "nothing to repair");
+
+  assert.ok(probe.runs.length >= 10, `the check reads in many small pieces (${probe.runs.length} statements)`);
+  assert.equal(probe.maxInFlight, 1, `the check ran ${probe.maxInFlight} statements at once`);
+  assert.equal(probe.connects, 0, "a clean check never holds a connection of its own");
+  // Paced: after each statement the check rests at least as long as it took (timers may fire ~1 ms early).
+  for (let i = 1; i < probe.runs.length; i++) {
+    const took = probe.runs[i - 1].end - probe.runs[i - 1].start;
+    const rest = probe.runs[i].start - probe.runs[i - 1].end;
+    assert.ok(rest >= Math.max(5, took) - 2, `statement ${i} started ${rest.toFixed(1)} ms after one that took ${took.toFixed(1)} ms`);
+  }
+  console.log(`ok   the check reads in ${probe.runs.length} paced statements, one at a time, and waits for pages`);
 } finally {
   await cleanup();
   await same("cleaned up");
