@@ -33,6 +33,8 @@ import { cachedRender } from "@/lib/page-cache";
 import { lastEventsFor } from "@/lib/event-lookup";
 import Pager, { pageOf } from "../Pager";
 import { MonthlyReportCard } from "./monthly-report";
+import { TravelSummaryCard } from "./travel-summary";
+import { canUseTravelDesk, travelSummary } from "@/lib/travel";
 import { buildMonthlyReport, loadMonthlyFacts, pickFilter } from "@/lib/monthly-report";
 import type { Item } from "@/lib/schema";
 import { rigTeamHubs, productivityTeamHubs } from "@/lib/rig-hub";
@@ -332,6 +334,11 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     reportStore.list("qc_checks").catch(() => [] as QcCheck[]),
     reportStore.list("hardware_updates").catch(() => [] as HardwareUpdate[]),
   ]);
+  // Travel Desk summary: only for the travel desk team and admins.
+  const showTravel = canUseTravelDesk(user);
+  const travelFetch = showTravel
+    ? Promise.all([getStore().list("travel_bookings"), getStore().list("travel_expenses"), getStore().list("users")])
+    : null;
   const [items, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
     await mainFetch;
   const [allItems, allQc, allHw] = await reportFetch;
@@ -417,6 +424,25 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     qcChecks: allQc,
     hardwareUpdates: allHw,
   });
+  let travel = null;
+  const travelKeep: Record<string, string> = {};
+  if (travelFetch) {
+    const [tBookings, tExpenses, tUsers] = await travelFetch;
+    const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+    const tfrom = one(sp.tfrom) ?? "";
+    const tto = one(sp.tto) ?? "";
+    const personName = new Map(people.map((p) => [p.person_id, p.name || p.person_id]));
+    const bookerName = (v: string) => {
+      if (!v.includes("@")) return v.trim();
+      const u = tUsers.find((x) => x.email.toLowerCase() === v.toLowerCase());
+      return (u?.person_id && personName.get(u.person_id)) || v.split("@")[0];
+    };
+    travel = travelSummary(tBookings, tExpenses, personName, bookerName, DAY.test(tfrom) ? tfrom : "", DAY.test(tto) ? tto : "");
+    for (const [k, v] of Object.entries(sp)) {
+      const s = one(v as string | string[] | undefined);
+      if (s && k !== "tfrom" && k !== "tto") travelKeep[k] = s;
+    }
+  }
   const reportKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole"]) if (one(sp[k])) reportKeep[k] = one(sp[k]);
 
@@ -1939,6 +1965,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
           cities={[...new Set(hubs.map((h) => (h.city || h.name || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))}
           types={[...allowedTypes(user.role)]}
         />
+
+        {travel && <TravelSummaryCard s={travel} keep={travelKeep} />}
 
         {rigView && showQc && (
           <section className={styles.card} id="unknown" aria-label="Rig audit" style={{ minWidth: 0, scrollMarginTop: 16 }}>

@@ -126,3 +126,107 @@ export function parseTravelSheet(text: string): SheetBooking[] | null {
   });
   return out;
 }
+
+/** Dashboard summary of the Travel Desk for a date range ("" = open end). Blank-date rows count only when no dates are set. */
+export interface TravelSummary {
+  from: string;
+  to: string;
+  total: number;
+  bookings: number;
+  bookingSpend: number;
+  expenses: number;
+  expenseSpend: number;
+  travel: number;
+  stays: number;
+  noAmount: number;
+  noDate: number;
+  byPaid: TravelBar[];
+  byMode: TravelBar[];
+  byIfo: TravelBar[];
+  byBooker: TravelBar[];
+  byRoute: TravelBar[];
+  byMonth: TravelBar[];
+  kit: { label: string; count: number }[];
+}
+export interface TravelBar {
+  key: string; // value for the Travel Desk filter ("" when there is none)
+  label: string;
+  spend: number;
+  count: number;
+}
+
+const MONTH = new Intl.DateTimeFormat("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
+
+export function travelSummary(
+  bookings: { booking_date: string; booked_by: string; from_place: string; to_place: string; travel_stay: string; mode: string; amount: string; sent_through: string; ifo: string; sd_card: string; rigs: string; power_bank: string; ethernet: string; apple_adapter: string; android: string }[],
+  expenses: { expense_date: string; amount: string; sent_through: string }[],
+  personName: Map<string, string>,
+  bookerName: (v: string) => string,
+  from: string,
+  to: string,
+): TravelSummary {
+  const inRange = (d: string) => (!from || (d !== "" && d >= from)) && (!to || (d !== "" && d <= to));
+  const num = (v: string) => (v !== "" && Number.isFinite(Number(v)) ? Number(v) : 0);
+  const bs = bookings.filter((b) => inRange(b.booking_date));
+  const es = expenses.filter((e) => inRange(e.expense_date));
+  const groups = () => new Map<string, TravelBar>();
+  const add = (m: Map<string, TravelBar>, id: string, key: string, label: string, amt: number) => {
+    const g = m.get(id) ?? { key, label, spend: 0, count: 0 };
+    g.spend += amt;
+    g.count += 1;
+    m.set(id, g);
+  };
+  const paid = groups(), mode = groups(), ifo = groups(), booker = groups(), route = groups(), month = groups();
+  let bookingSpend = 0, travel = 0, stays = 0, noAmount = 0, noDate = 0;
+  for (const b of bs) {
+    const amt = num(b.amount);
+    bookingSpend += amt;
+    if (tidy(b.amount) === "") noAmount++;
+    if (!b.booking_date) noDate++;
+    if (/^stay$/i.test(tidy(b.travel_stay))) stays++;
+    else travel++;
+    const p = tidy(b.sent_through);
+    add(paid, p.toLowerCase() || "-", p, p || "Not given", amt);
+    const m = tidy(b.mode);
+    add(mode, m.toLowerCase() || "-", "", m || "Not given", amt);
+    const il = personName.get(b.ifo) ?? tidy(b.ifo);
+    add(ifo, il.toLowerCase() || "-", il.toLowerCase(), il || "Not given", amt);
+    const bl = bookerName(b.booked_by);
+    add(booker, bl.toLowerCase() || "-", "", bl || "Not given", amt);
+    const r = `${tidy(b.from_place)} → ${tidy(b.to_place)}`;
+    add(route, r.toLowerCase(), "", r, amt);
+    const mo = b.booking_date.slice(0, 7);
+    add(month, mo || "~", "", mo ? MONTH.format(new Date(`${mo}-01T00:00:00Z`)) : "No date", amt);
+  }
+  let expenseSpend = 0;
+  for (const e of es) {
+    const amt = num(e.amount);
+    expenseSpend += amt;
+    const p = tidy(e.sent_through);
+    const g = paid.get(p.toLowerCase() || "-") ?? { key: p, label: p || "Not given", spend: 0, count: 0 };
+    g.spend += amt;
+    paid.set(p.toLowerCase() || "-", g);
+  }
+  const bySpend = (m: Map<string, TravelBar>, top = Infinity) =>
+    [...m.values()].sort((a, b) => b.spend - a.spend || b.count - a.count).slice(0, top);
+  return {
+    from,
+    to,
+    total: bookingSpend + expenseSpend,
+    bookings: bs.length,
+    bookingSpend,
+    expenses: es.length,
+    expenseSpend,
+    travel,
+    stays,
+    noAmount,
+    noDate,
+    byPaid: bySpend(paid),
+    byMode: bySpend(mode),
+    byIfo: bySpend(ifo, 15),
+    byBooker: bySpend(booker),
+    byRoute: [...route.values()].sort((a, b) => b.count - a.count || b.spend - a.spend).slice(0, 10),
+    byMonth: [...month.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, g]) => g),
+    kit: KIT.map(([k, label]) => ({ label, count: bs.reduce((a, b) => a + num(b[k]), 0) })),
+  };
+}
