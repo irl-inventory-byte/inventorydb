@@ -538,10 +538,12 @@ export class PostgresBackend implements TableBackend {
     } else {
       params.push(summary.people);
       outer.push(`p.person_id = any($${params.length})`);
+      // The newest row per item is picked on the narrow columns, then its copy of the event is read by row
+      // address (ctid; same statement, so the same snapshot) from the pages just scanned.
       sql =
-        `select ${EVENT_COLS} from (select distinct on (p.item_id) p.event_id from item_person_latest p ` +
+        `select ${EVENT_COLS} from (select distinct on (p.item_id) p.ctid as row from item_person_latest p ` +
         `join items x on x.item_id = p.item_id${whereSql(outer)} order by p.item_id, p.occurred_at desc, p._seq desc) l ` +
-        `join events e on e.event_id = l.event_id`;
+        `join item_person_latest e on e.ctid = l.row`;
     }
     const res = await this.pool.query(sql, params);
     return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));

@@ -8,7 +8,8 @@ import { boardAdded, recomputeBoard } from "./rig-board";
  * small table instead of looking through millions of events (5 lakh a day expected).
  *
  * - item_latest: a copy of each item's newest (or oldest) event of each LATEST_KINDS kind;
- * - item_person_latest: each item's newest event (by time) per person it involved (from_id or to_id);
+ * - item_person_latest: a copy of each item's newest event (by time) per person it involved (from_id or to_id),
+ *   so a people-filtered read never looks events up (thousands of random reads at 15M events);
  * - rig_board / rig_board_state: the field leaderboard per rig (rig-board.ts).
  *
  * Like the event totals (event-totals.ts) these are plain tables the app keeps up to date itself, in the same
@@ -97,13 +98,13 @@ async function foldLatest(db: Db, cond: string, params: unknown[]): Promise<void
     `with ev as materialized (select e._seq, ${ecols} from events e where ${cond}),
      ${kinds.join(",\n     ")},
      p as (
-       insert into item_person_latest as t (item_id, person_id, occurred_at, _seq, event_id)
-       select distinct on (e.item_id, e.person) e.item_id, e.person, e.occurred_at, e._seq, e.event_id
-       from (select e.item_id, e.from_id as person, e.occurred_at, e._seq, e.event_id from ev e where e.from_id <> ''
+       insert into item_person_latest as t (person_id, _seq, ${cols})
+       select distinct on (e.item_id, e.person) e.person, e._seq, ${ecols}
+       from (select e.*, e.from_id as person from ev e where e.from_id <> ''
              union all
-             select e.item_id, e.to_id, e.occurred_at, e._seq, e.event_id from ev e where e.to_id <> '') e
+             select e.*, e.to_id from ev e where e.to_id <> '') e
        order by e.item_id, e.person, e.occurred_at desc, e._seq desc
-       on conflict (item_id, person_id) do update set occurred_at = excluded.occurred_at, _seq = excluded._seq, event_id = excluded.event_id
+       on conflict (item_id, person_id) do update set ${set}
          where (excluded.occurred_at, excluded._seq) > (t.occurred_at, t._seq)
        returning 1)
      select 1`,
@@ -193,6 +194,11 @@ export const summaries = {
     if (copies.length) {
       const set = COLS.map((c) => `${c} = e.${c}`).join(", ");
       await db.query(`update item_latest t set ${set} from events e where e.event_id = any($1) and t.event_id = e.event_id`, [copies]);
+      await db.query(
+        `update item_person_latest t set ${set} from events e
+         where e.event_id = any($1) and t.item_id = e.item_id and t.event_id = e.event_id`,
+        [copies],
+      );
     }
     await this.itemsChanged(db, [...redo]);
   },

@@ -17,3 +17,8 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Saves of one item must lock that item before recomputing its rows, or concurrent saves leave wrong "next movement" times.
 - Day sums and open check-outs must be read in one SQL statement (one snapshot), or a save in between loses or double-counts a check-out's time.
 - Load-test copies collapse into the same day rows, so real data compresses less than the test shows.
+
+## Summary tables should hold copies, not event ids
+- Joining a summary's event_id back to events costs ~5 random page reads per row at 15M events: a few thousand rows took 2–5 s cold (≈80 ms warm). Keep a copy of the event in the summary row instead.
+- To pick one row per item from wide summary rows, sort the narrow key columns plus `ctid`, then fetch the winners by ctid in the same statement (sorting the wide rows spills to disk).
+- Load test recipe: copy dev data to a scratch database, multiply events ×42 (new ids, times shifted back), drop event indexes during the insert and recreate after (~5 min total); a full summary rebuild then takes ~8 min. Drop the scratch DB afterwards.
