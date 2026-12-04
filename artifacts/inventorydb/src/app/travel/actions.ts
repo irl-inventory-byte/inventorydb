@@ -7,8 +7,7 @@ import { displayName } from "@/lib/actors";
 import { getStore } from "@/lib/store";
 import type { TravelBooking } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
-import { createHash } from "node:crypto";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk, parseTravelSheet } from "@/lib/travel";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk, parseTravelSheet, sheetBookingId } from "@/lib/travel";
 
 const day = z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "Pick a date.");
 const place = z.string().trim().min(1).max(120);
@@ -127,25 +126,30 @@ export async function deleteTravelRow(fd: FormData) {
 }
 
 /**
- * Add bookings pasted from the Travel Desk sheet (see parseTravelSheet). Each row gets an id from its line
- * and contents, so pasting the same sheet again only adds the rows that are new.
+ * Add bookings pasted from the Travel Desk sheet (see parseTravelSheet). Each booking is keyed by its row
+ * in the sheet, so pasting the sheet again adds new rows, updates edited ones and leaves the rest alone.
  */
 export async function importTravelSheet(fd: FormData) {
   const user = await travelUser();
   const text = field(fd, "sheet");
   if (!text.trim()) fail("Paste the sheet rows first.");
   const parsed = parseTravelSheet(text);
-  if (!parsed.length) fail("No booking rows found. Copy the sheet's rows (with tabs between columns) and paste them.");
+  if (!parsed) fail("Include the header row (SL NO, Date, Booking Done By …) when you copy from the sheet.");
+  if (!parsed!.length) fail("No booking rows found under the header row.");
   const { store, email, name } = await whoAmI(user);
-  const have = new Set((await store.list("travel_bookings")).map((b) => b.booking_id));
+  const have = new Map((await store.list("travel_bookings")).map((b) => [b.booking_id, b]));
   const now = istTimestamp();
   const rows: TravelBooking[] = [];
-  for (const { line, ...b } of parsed) {
-    const id = `tb_sheet_${createHash("sha1").update(JSON.stringify([line, b])).digest("hex").slice(0, 16)}`;
-    if (have.has(id)) continue;
-    have.add(id);
-    rows.push({ booking_id: id, ...b, note: "", recorded_at: now, recorded_by: email, recorded_by_name: name });
+  let added = 0;
+  let updated = 0;
+  for (const { row, ...b } of parsed!) {
+    const id = sheetBookingId(row);
+    const old = have.get(id);
+    if (old && (Object.keys(b) as (keyof typeof b)[]).every((k) => old[k] === b[k])) continue;
+    if (old) updated++;
+    else added++;
+    rows.push({ booking_id: id, ...b, note: old?.note ?? "", recorded_at: now, recorded_by: email, recorded_by_name: name });
   }
-  if (rows.length) await store.appendRows("travel_bookings", rows);
-  redirect(`/travel?saved=import&added=${rows.length}&skipped=${parsed.length - rows.length}`);
+  if (rows.length) await store.upsert("travel_bookings", rows);
+  redirect(`/travel?saved=import&added=${added}&updated=${updated}&same=${parsed!.length - rows.length}`);
 }

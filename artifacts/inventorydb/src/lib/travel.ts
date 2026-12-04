@@ -59,7 +59,7 @@ export function sheetAmount(v: string): string {
 
 /** One booking read from a pasted sheet row, without the record-keeping columns. */
 export interface SheetBooking {
-  line: number; // 1-based line in the pasted text
+  row: number; // row number counted from the header row (1 = first row under SL NO)
   booking_date: string;
   booked_by: string;
   from_place: string;
@@ -78,22 +78,28 @@ export interface SheetBooking {
   android: string;
 }
 
+/** Id of an imported booking: its row in the sheet, so a later paste updates the same booking. */
+export const sheetBookingId = (row: number) => `tb_sheet_r${row}`;
+
 /**
  * Read bookings from the Travel Desk sheet copied and pasted as text (tab-separated, columns in the order
  * SL NO, Date, Booking Done By, From, To, Travel / Stay, Flight / Cab, Amount, Sent Through, IFO,
- * Baggage addon, SD CARD, RIGS, PowerBank, Ethernet, APPLE ADAPTER, ANDROID). Title and header rows and
- * empty rows are skipped; anything to the right of ANDROID (side notes) is ignored.
+ * Baggage addon, SD CARD, RIGS, PowerBank, Ethernet, APPLE ADAPTER, ANDROID). The paste must include the
+ * header row (SL NO …): rows are numbered from it, which keeps each booking's id stable between pastes.
+ * Empty rows are skipped; anything to the right of ANDROID (side notes) is ignored.
+ * Returns null when there is no header row.
  */
-export function parseTravelSheet(text: string): SheetBooking[] {
+export function parseTravelSheet(text: string): SheetBooking[] | null {
+  const lines = text.split(/\r?\n/);
+  const head = lines.findIndex((raw) => /^sl\.? ?no$/i.test(tidy(raw.split("\t")[0])));
+  if (head < 0) return null;
   const out: SheetBooking[] = [];
-  text.split(/\r?\n/).forEach((raw, i) => {
-    const c = raw.split("\t");
-    const cells = c.slice(1, 17).map(tidy);
+  lines.slice(head + 1).forEach((raw, i) => {
+    const cells = raw.split("\t").slice(1, 17).map(tidy);
     if (!cells.some(Boolean)) return;
-    if (/^sl\.? ?no$/i.test(tidy(c[0])) || /^inventory count$/i.test(cells.join(" ").trim())) return;
     const [date, by, from, to, ts, mode, amount, sent, ifo, bag, sd, rigs, pb, eth, apple, android] = cells;
     out.push({
-      line: i + 1,
+      row: i + 1,
       booking_date: sheetDate(date),
       booked_by: by,
       from_place: from,

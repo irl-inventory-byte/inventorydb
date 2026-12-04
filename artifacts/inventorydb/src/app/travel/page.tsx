@@ -30,7 +30,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
   const saved = one(sp.saved);
   const error = one(sp.error);
   const added = Number(one(sp.added) ?? 0);
-  const skipped = Number(one(sp.skipped) ?? 0);
+  const updated = Number(one(sp.updated) ?? 0);
+  const same = Number(one(sp.same) ?? 0);
 
   const store = getStore();
   const [bookings, expenses, people, users] = await Promise.all([
@@ -67,8 +68,11 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
     (!to || (date !== "" && date <= to)) &&
     (!ifoFilter || ifoKey(r.ifo) === ifoFilter) &&
     (!paidFilter || tidy(r.sent_through) === paidFilter);
-  // Sheet order is kept (rows come back in the order they were added); dated rows by date.
-  const shownBookings = bookings.filter((b) => keep(b, b.booking_date));
+  // Imported rows keep the sheet's order; bookings added here follow, by date.
+  const sheetRow = (id: string) => (id.startsWith("tb_sheet_r") ? Number(id.slice(10)) : Infinity);
+  const shownBookings = bookings
+    .filter((b) => keep(b, b.booking_date))
+    .sort((a, b) => sheetRow(a.booking_id) - sheetRow(b.booking_id) || a.booking_date.localeCompare(b.booking_date) || a.recorded_at.localeCompare(b.recorded_at));
   const shownExpenses = expenses
     .filter((e) => keep(e, e.expense_date))
     .sort((a, b) => a.expense_date.localeCompare(b.expense_date) || a.recorded_at.localeCompare(b.recorded_at));
@@ -100,7 +104,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       {saved === "deleted" && <p className={styles.ok}>Deleted.</p>}
       {saved === "import" && (
         <p className={styles.ok}>
-          Added {added} booking{added === 1 ? "" : "s"} from the sheet{skipped ? ` (${skipped} already here, skipped)` : ""}.
+          From the sheet: {added} new, {updated} updated, {same} unchanged.
         </p>
       )}
       {error && <p className={styles.error}>{error}</p>}
@@ -268,8 +272,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       <details className={styles.box} open={saved === "import"}>
         <summary>Import from the Travel Desk sheet</summary>
         <p className={styles.muted}>
-          In the Google Sheet, select the rows (from SL NO to ANDROID, header included or not), copy, and paste them here.
-          Rows already imported are skipped, so you can paste the whole sheet again later to add only the new rows.
+          In the Google Sheet, select everything from the SL NO header row down (columns SL NO to ANDROID), copy, and
+          paste it here. Pasting the sheet again later adds new rows and updates rows that were edited in the sheet.
         </p>
         <form action={importTravelSheet} className={styles.form}>
           <label className={styles.wide}>
