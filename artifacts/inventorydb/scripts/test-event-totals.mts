@@ -122,7 +122,12 @@ try {
   await pool.query("update event_totals set n = n + 5 where hour = $1 and ctid = (select ctid from event_totals where hour = $1 limit 1)", [HOUR]);
   await pool.query("update event_totals_hubs set n = n + 5 where hour = $1 and ctid = (select ctid from event_totals_hubs where hour = $1 limit 1)", [HOUR]);
   const repairing = a.totals.checkRecent();
-  await new Promise((r) => setTimeout(r, 30));
+  // The check reads unlocked in small pieces first; start the rebuild once the repair holds the recount lock.
+  for (let i = 0; i < 1000; i++) {
+    const held = await pool.query("select 1 from pg_locks where locktype = 'advisory' and objid = 815204771 and granted");
+    if (held.rowCount) break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
   const [repairedFirst] = await Promise.all([repairing, b.totals.rebuild({ force: true }), save(41)]);
   console.log(`     repair recounted: ${repairedFirst.join(", ") || "(none)"}`);
   await same("repair first, rebuild waiting");

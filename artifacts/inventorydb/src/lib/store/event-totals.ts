@@ -196,7 +196,7 @@ export class EventTotals {
   private lastError = "";
   private lastRepair = "";
   private lastCheck = Date.now() - CHECK_EVERY_MS + FIRST_CHECK_AFTER_MS;
-  private checking = false;
+  private checkRun: Promise<string[]> | null = null;
   /** An automatic rebuild that waited for another process's rebuild has nothing left to do. */
   private skipIfReady = true;
 
@@ -212,7 +212,7 @@ export class EventTotals {
    * Called before each count: when the totals are not ready, a rebuild starts in the background and ready is
    * false (count the events directly); when the copies are not filled yet, that starts in the
    * background and copies is false (add up the hourly rows). Every 10 minutes (the first time 2 minutes after
-   * the server starts) the last two days are checked.
+   * the server starts) the last two days are checked, in small paced pieces (checkRecent).
    */
   async usable(): Promise<TotalsUse> {
     let ok = false;
@@ -233,7 +233,7 @@ export class EventTotals {
       return { ready: false, copies: false };
     }
     if (!all && !this.rebuildRun) void this.fillCopies().catch(() => undefined);
-    if (Date.now() - this.lastCheck > CHECK_EVERY_MS) {
+    if (Date.now() - this.lastCheck > CHECK_EVERY_MS && !this.checkRun) {
       this.lastCheck = Date.now();
       void this.checkRecent().catch((err) => console.error("[event totals] check failed:", err));
     }
@@ -444,41 +444,110 @@ export class EventTotals {
   }
 
   /**
-   * Compare the totals of the last two days with the events, hour by hour, in one statement (one snapshot,
-   * so a save in progress cannot make a false difference), and recount any hour that differs.
+   * Compare the totals of the last two days with the events, and recount any hour that differs (and refill
+   * the copies if anything is off). The comparison runs in small pieces, one hour (or one day of a per-day
+   * copy) per statement, pausing between them and whenever page loads are waiting for a database connection,
+   * so it never holds more than one connection for a few milliseconds at a time. Each piece is one statement
+   * (one snapshot), so a save in progress cannot make a false difference. Only when a piece differs is the
+   * recount lock taken, and those pieces are checked again under it before anything is recounted.
    */
   async checkRecent(): Promise<string[]> {
-    if (this.checking || this.rebuildRun) return [];
-    this.checking = true;
-    let hours: string[] = [];
+    // A check already running may have read some hours before a change: wait for it, then check again.
+    while (this.checkRun) await this.checkRun.catch(() => undefined);
+    if (this.rebuildRun) return [];
+    const run = this.checkNow();
+    this.checkRun = run;
     try {
-      // Skipped when a rebuild (or another repair) is running anywhere: it recounts everything anyway.
-      await this.withRecountLock(false, async () => {
-        hours = await this.repairRecent();
-      });
-      return hours;
+      return await run;
     } finally {
-      this.checking = false;
+      this.checkRun = null;
     }
   }
 
-  private async repairRecent(): Promise<string[]> {
+  private async checkNow(): Promise<string[]> {
     const since = new Date(Date.now() + IST_MS - 2 * 86_400_000).toISOString().slice(0, 13);
+    const suspects: string[] = [];
+    for (const slice of hourSlices(since)) {
+      await this.yieldToPages();
+      // Only whole hours can be recounted on their own (a time in another format waits for a full rebuild).
+      suspects.push(...(await this.paced(() => this.differingHours(slice))).filter(isHour));
+    }
+    let copiesSuspect = false;
+    for (const slice of daySlices(since.slice(0, 10))) {
+      await this.yieldToPages();
+      if (await this.paced(() => this.copiesDiffer(slice))) {
+        copiesSuspect = true;
+        break;
+      }
+    }
+    if (!suspects.length && !copiesSuspect) return [];
+    let hours: string[] = [];
+    // Skipped when a rebuild (or another repair) is running anywhere: it recounts everything anyway.
+    await this.withRecountLock(false, async () => {
+      hours = await this.repair(suspects, copiesSuspect, since.slice(0, 10));
+    });
+    return hours;
+  }
+
+  /** Wait while page loads are queued for a database connection (at most a few seconds). */
+  private async yieldToPages(): Promise<void> {
+    for (let i = 0; i < 100 && this.pool.waitingCount > 0; i++) await sleep(30);
+  }
+
+  /** Run one piece of the check, then pause as long as it took: the check uses at most half of one connection. */
+  private async paced<T>(fn: () => Promise<T>): Promise<T> {
+    const started = Date.now();
+    const out = await fn();
+    await sleep(Math.max(5, Date.now() - started));
+    return out;
+  }
+
+  /** The hours in [lo, hi) (text bounds; hi null = open) whose totals differ from the events. */
+  private async differingHours([lo, hi]: Slice): Promise<string[]> {
+    const params = hi === null ? [lo] : [lo, hi];
+    const upper = (col: string) => (hi === null ? "" : ` and ${col} < $2`);
     const res = await this.pool.query<{ hour: string }>(
-      `with ev as (select substr(occurred_at, 1, 13) as hour, count(*)::bigint as n from events where occurred_at >= $1 group by 1),
-            a as (select hour, sum(n)::bigint as n from event_totals_hubs where hour >= $1 group by 1),
-            b as (select hour, sum(n)::bigint as n from event_totals where hour >= $1 group by 1)
+      `with ev as (select substr(occurred_at, 1, 13) as hour, count(*)::bigint as n from events
+                   where occurred_at >= $1${upper("occurred_at")} group by 1),
+            a as (select hour, sum(n)::bigint as n from event_totals_hubs where hour >= $1${upper("hour")} group by 1),
+            b as (select hour, sum(n)::bigint as n from event_totals where hour >= $1${upper("hour")} group by 1)
        select coalesce(ev.hour, a.hour, b.hour) as hour
        from ev full join a on a.hour = ev.hour full join b on b.hour = coalesce(ev.hour, a.hour)
        where coalesce(ev.n, 0) <> coalesce(a.n, 0) or coalesce(ev.n, 0) <> coalesce(b.n, 0)`,
-      [since],
+      params,
     );
-    // Only whole hours can be recounted on their own (a time in another format waits for a full rebuild).
-    const hours = res.rows.map((r) => r.hour).filter((h) => /^\d{4}-\d{2}-\d{2}T\d{2}$/.test(h)).sort();
+    return res.rows.map((r) => r.hour);
+  }
+
+  /** Whether a per-day copy differs from the hourly rows added up, on the days in [lo, hi) (hi null = open). */
+  private async copiesDiffer([lo, hi]: Slice): Promise<boolean> {
+    // One statement: one snapshot, so a save in progress cannot make a false difference.
+    const params = hi === null ? [lo] : [lo, hi];
+    const upper = (col: string) => (hi === null ? "" : ` and ${col} < $2`);
+    const checks = COPIES.filter((c) => c.day).map((c) => {
+      const list = copyList(c);
+      return `(select count(*) from (${copySelect(c, `(select * from ${c.source} where hour >= $1${upper("hour")}) h`, "n")} having sum(n) <> 0) h (${list}, n)
+         full join (select ${list}, n from ${c.table} where day >= $1${upper("day")} and n <> 0) a using (${list})
+         where coalesce(h.n, 0) <> coalesce(a.n, 0))`;
+    });
+    const res = await this.pool.query<{ bad: string }>(`select (${checks.join(" + ")})::bigint as bad`, params);
+    return Number(res.rows[0]?.bad ?? 0) > 0;
+  }
+
+  /**
+   * Under the recount lock: check the suspect hours (and the recent per-day copies) again, recount the hours
+   * that still differ, and refill the copies when anything was off.
+   */
+  private async repair(suspects: string[], copiesSuspect: boolean, sinceDay: string): Promise<string[]> {
+    const found = new Set<string>();
+    for (const h of new Set(suspects)) {
+      for (const d of await this.differingHours([h, addHours(h, 1)])) if (isHour(d)) found.add(d);
+    }
+    const hours = [...found].sort();
     // The recount moves the copies by the hourly rows' old values, so if those were wrong the copies would keep
     // the error: whenever an hour is recounted (or the recent per-day copies differ from the hourly rows), the
     // copies are refilled from the corrected hourly rows, and not used until then.
-    const copiesOff = hours.length > 0 || (await this.recentCopiesDiffer(since.slice(0, 10)));
+    const copiesOff = hours.length > 0 || (copiesSuspect && (await this.copiesDiffer([sinceDay, null])));
     if (copiesOff) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
     for (const h of hours) await this.rebuildPiece(h, addHours(h, 1));
     if (copiesOff) await this.fillCopiesNow();
@@ -489,20 +558,33 @@ export class EventTotals {
     }
     return hours;
   }
-
-  /** Whether a per-day copy differs from the hourly rows added up, on `day` (YYYY-MM-DD) or later. */
-  private async recentCopiesDiffer(day: string): Promise<boolean> {
-    // One statement: one snapshot, so a save in progress cannot make a false difference.
-    const checks = COPIES.filter((c) => c.day).map((c) => {
-      const list = copyList(c);
-      return `(select count(*) from (${copySelect(c, `(select * from ${c.source} where hour >= $1) h`, "n")} having sum(n) <> 0) h (${list}, n)
-         full join (select ${list}, n from ${c.table} where day >= $2 and n <> 0) a using (${list})
-         where coalesce(h.n, 0) <> coalesce(a.n, 0))`;
-    });
-    const res = await this.pool.query<{ bad: string }>(`select (${checks.join(" + ")})::bigint as bad`, [day, day]);
-    return Number(res.rows[0]?.bad ?? 0) > 0;
-  }
 }
+
+/** Text bounds [lo, hi) of one piece of the regular check; hi null: everything from lo on. */
+type Slice = [string, string | null];
+
+/** One slice per hour from `since` (YYYY-MM-DDTHH) to the current IST hour, then one open slice after it. */
+function hourSlices(since: string): Slice[] {
+  const now = new Date(Date.now() + IST_MS).toISOString().slice(0, 13);
+  const out: Slice[] = [];
+  let h = since;
+  for (; h <= now; h = addHours(h, 1)) out.push([h, addHours(h, 1)]);
+  out.push([h, null]);
+  return out;
+}
+
+/** One slice per day from `since` (YYYY-MM-DD) to the current IST day, then one open slice after it. */
+function daySlices(since: string): Slice[] {
+  const today = new Date(Date.now() + IST_MS).toISOString().slice(0, 10);
+  const out: Slice[] = [];
+  let d = since;
+  for (; d <= today; d = nextDay(d)) out.push([d, nextDay(d)]);
+  out.push([d, null]);
+  return out;
+}
+
+const isHour = (h: string) => /^\d{4}-\d{2}-\d{2}T\d{2}$/.test(h);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function nextDay(d: string): string {
   return new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
