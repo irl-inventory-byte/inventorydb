@@ -80,7 +80,9 @@ function groupByItem(steps: Step[]): Map<string, Step[]> {
 /** Make sure these items have a state row and lock them (in item order); returns each one's state. */
 async function lockStates(db: Db, itemIds: string[]): Promise<Map<string, State>> {
   const ids = [...new Set(itemIds)];
-  await db.query("insert into rig_board_state (item_id) select x from unnest($1::text[]) x order by 1 on conflict do nothing", [ids]);
+  // t is given here, not left to a column default: Publish's schema copy writes a -Infinity default unquoted and fails.
+  await db.query(
+    "insert into rig_board_state (item_id, t) select x, '-Infinity'::float8 from unnest($1::text[]) x order by 1 on conflict do nothing", [ids]);
   const res = await db.query(
     "select item_id, t, src, seq, out_with, waiting from rig_board_state where item_id = any($1) order by item_id for update",
     [ids],

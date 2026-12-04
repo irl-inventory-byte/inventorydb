@@ -42,3 +42,8 @@ The user wants every page/action under 1 second. Measured server times after opt
 
 ## Event volume target
 - On 2026-12-04 the user confirmed they expect **5 lakh events per day** (versus ~8k/day and ~4k items at the time). **Why:** user stated it twice. **How to apply:** never load the full events table or even a day of it into memory. Aggregate in SQL and use `store.events(query)` or `getEventsByIds`.
+
+## Publish schema copy: no special float defaults
+Publish's dev→prod schema diff writes a `'-Infinity'::double precision` column default as bare `-Infinity`, which Postgres reads as a column reference ("cannot use column reference in DEFAULT expression") and the publish fails.
+**Why:** hit when rig_board_state.t had default '-Infinity'.
+**How to apply:** never use Infinity/NaN column defaults; have the app supply the value in its insert instead.

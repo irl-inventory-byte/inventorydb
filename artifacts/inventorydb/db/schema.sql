@@ -245,12 +245,13 @@ create table if not exists "rig_board" (
 );
 create table if not exists "rig_board_state" (
   "item_id" text primary key,
-  "t" double precision not null default '-Infinity',
+  "t" double precision not null, -- no default: Publish copies a '-Infinity' default unquoted and fails; the app supplies it
   "src" integer not null default -1,
   "seq" bigint not null default -1,
   "out_with" text not null default '',
   "waiting" text not null default ''
 );
+alter table "rig_board_state" alter column "t" drop default;
 create table if not exists "item_summary_state" (
   "id" integer primary key,
   "gen" integer not null default 1,
