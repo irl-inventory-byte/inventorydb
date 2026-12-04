@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "2XApPVOpAVnuDuIiCiYH8"
+uri = "file://screenshots/travel-desk.jpg"
+type = "image"
+title = "Travel Desk – first prototype"
+description = "Travel Desk page with sample bookings and expenses"
+logical_id = "54976aae-9214-4e94-b1c9-6f443adc80c4"
+content_hash = "sha256:39bdb9943c05580671cb82cfca250035d6d4c8e4fbc6336c1b248100ad18cb86"
+size = 178317
+mtime_ms = 1796369636174
+storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/54976aae-9214-4e94-b1c9-6f443adc80c4/f5ea0b3d-154c-4656-ad25-5d4be7753369"
+storage_version_token = "1796369640206657"
+content_type = "image/jpeg"

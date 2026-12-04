@@ -1,0 +1,176 @@
+.page { --background:#fff; --foreground:#171717; font-family: Arial, Helvetica, sans-serif; color: var(--foreground); background: var(--background); }
+.page {
+  --muted-text: #666666;
+  --error-text: #b3261e;
+  --ok-text: #1e6b2f;
+  --warn-text: #8a5a00;
+  --soft-bg: #f5f5f5;
+  --btn-bg: #222222;
+  --btn-text: #ffffff;
+}
+.page {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 24px 16px;
+  display: grid;
+  gap: 16px;
+}
+
+.page h1,
+.page h2 {
+  margin: 0;
+}
+
+.page h2 {
+  font-size: 1.1rem;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 0.9rem;
+}
+
+.ok {
+  margin: 0;
+  color: var(--ok-text);
+}
+
+.error {
+  margin: 0;
+  color: var(--error-text);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.card {
+  border: 1px solid #d9d9d9;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--soft-bg);
+  display: grid;
+  gap: 4px;
+}
+
+.card span {
+  font-size: 0.8rem;
+  color: var(--muted-text);
+}
+
+.card strong {
+  font-size: 1.3rem;
+}
+
+.card small {
+  color: var(--muted-text);
+}
+
+.cardMain {
+  border-color: var(--foreground);
+}
+
+.box {
+  border: 1px solid #d9d9d9;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.box > summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+
+.form label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.form input,
+.form select {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #c9c9c9;
+  border-radius: 6px;
+  font-weight: 400;
+  font: inherit;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+.form button,
+.btn {
+  padding: 8px 16px;
+  border-radius: 6px;
+  border: 1px solid #222;
+  background: var(--btn-bg);
+  color: var(--btn-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kitHead {
+  grid-column: 1 / -1;
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.scroll {
+  overflow-x: auto;
+  border: 1px solid #e3e3e3;
+  border-radius: 8px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #e3e3e3;
+}
+
+.table th {
+  background: var(--soft-bg);
+  position: sticky;
+  top: 0;
+}
+
+.num {
+  text-align: right !important;
+}
+
+.linkBtn {
+  border: none;
+  background: none;
+  color: var(--error-text);
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+  text-decoration: underline;
+}
