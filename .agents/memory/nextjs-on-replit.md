@@ -39,3 +39,6 @@ The user wants every page/action under 1 second. Measured server times after opt
 ## Receipt archive (Drive)
 - Receipt PDFs must go to the "IRL Inventory Receipts" Shared Drive (RECEIPTS_DRIVE_FOLDER_ID). The old default folder is in a person's My Drive, and the service account can't upload there ("no storage quota"). The Vercel env var wasn't carried over to Replit.
 - The dev GOOGLE_PRIVATE_KEY secret has spaces where newlines should be. Rebuild the PEM before using it in ad-hoc scripts.
+
+## Event volume target
+- On 2026-12-04 the user confirmed they expect **5 lakh events per day** (versus ~8k/day and ~4k items at the time). **Why:** user stated it twice. **How to apply:** never load the full events table or even a day of it into memory. Aggregate in SQL and use `store.events(query)` or `getEventsByIds`.
