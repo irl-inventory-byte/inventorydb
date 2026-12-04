@@ -15,7 +15,7 @@ import type { Pool, PoolClient } from "pg";
  * has its own sender-receiver pair, but one person's rows do). Every change to an hourly table is made to its
  * copies in the same statement, by the same amounts, so each copy always equals the hourly rows added up.
  * `copies_built` in the state row says the copies have been filled from the hourly tables (on first use, after
- * each full rebuild, and after the regular check repairs anything); until then counts add up the hourly rows.
+ * each full rebuild, and again once a repair of the regular check has finished); until then counts add up the hourly rows.
  *
  * `event_totals_state` says whether the totals can be trusted: anything that writes events behind the app's
  * back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes for that gen, pages count the
@@ -405,35 +405,16 @@ export class EventTotals {
    * meanwhile: events and items are locked against writes, so no save lands half in the old totals.
    */
   private async rebuildPiece(from: string | null, to: string | null): Promise<void> {
+    await this.holdingSaves((client) => this.recountRange(client, from, to));
+  }
+
+  /** Run `fn` in a transaction that holds saves (events and items locked against writes). */
+  private async holdingSaves(fn: (client: PoolClient) => Promise<void>): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
       await client.query("lock table events, items in share mode");
-      const params: string[] = [];
-      const hourCond: string[] = [];
-      const eventCond: string[] = [];
-      if (from !== null) {
-        params.push(from);
-        hourCond.push(`hour >= $${params.length}`);
-        eventCond.push(`e.occurred_at >= $${params.length}`);
-      }
-      if (to !== null) {
-        params.push(to);
-        hourCond.push(`hour < $${params.length}`);
-        eventCond.push(`e.occurred_at < $${params.length}`);
-      }
-      const where = (c: string[]) => (c.length ? c.join(" and ") : "true");
-      // The hours' old totals leave the copies too (the recount adds the new ones to both).
-      for (const { table, cols } of TOTAL_TABLES) {
-        const copies = COPIES.filter((c) => c.source === table);
-        await client.query(
-          `with gone as (delete from ${table} where ${where(hourCond)} returning hour, ${cols.join(", ")}, n)
-           ${copies.map((c, i) => `, c${i} as (${addToCopy(c, "gone", "-n")} returning 1)`).join("\n           ")}
-           select 1`,
-          params,
-        );
-      }
-      await applyTotals(client, where(eventCond), params, 1);
+      await fn(client);
       await client.query("commit");
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
@@ -444,7 +425,39 @@ export class EventTotals {
   }
 
   /**
-   * Compare the totals of the last two days with the events, and recount any hour that differs (and refill
+   * Inside a transaction holding saves: recount the totals of events in [from, to), moving the copies by the
+   * difference (the hours' old rows leave them, the recounted ones are added).
+   */
+  private async recountRange(client: PoolClient, from: string | null, to: string | null): Promise<void> {
+    const params: string[] = [];
+    const hourCond: string[] = [];
+    const eventCond: string[] = [];
+    if (from !== null) {
+      params.push(from);
+      hourCond.push(`hour >= $${params.length}`);
+      eventCond.push(`e.occurred_at >= $${params.length}`);
+    }
+    if (to !== null) {
+      params.push(to);
+      hourCond.push(`hour < $${params.length}`);
+      eventCond.push(`e.occurred_at < $${params.length}`);
+    }
+    const where = (c: string[]) => (c.length ? c.join(" and ") : "true");
+    // The hours' old totals leave the copies too (the recount adds the new ones to both).
+    for (const { table, cols } of TOTAL_TABLES) {
+      const copies = COPIES.filter((c) => c.source === table);
+      await client.query(
+        `with gone as (delete from ${table} where ${where(hourCond)} returning hour, ${cols.join(", ")}, n)
+         ${copies.map((c, i) => `, c${i} as (${addToCopy(c, "gone", "-n")} returning 1)`).join("\n           ")}
+         select 1`,
+        params,
+      );
+    }
+    await applyTotals(client, where(eventCond), params, 1);
+  }
+
+  /**
+   * Compare the totals of the last two days with the events, and recount any hour that differs (and mend
    * the copies if anything is off). The comparison runs in small pieces, one hour (or one day of a per-day
    * copy) per statement, pausing between them and whenever page loads are waiting for a database connection,
    * so it never holds more than one connection for a few milliseconds at a time. Each piece is one statement
@@ -520,23 +533,125 @@ export class EventTotals {
   }
 
   /** Whether a per-day copy differs from the hourly rows added up, on the days in [lo, hi) (hi null = open). */
-  private async copiesDiffer([lo, hi]: Slice): Promise<boolean> {
+  private async copiesDiffer(slice: Slice): Promise<boolean> {
+    return (await this.differingDays(slice)).length > 0;
+  }
+
+  /** The days in [lo, hi) (hi null = open) on which a per-day copy differs from the hourly rows added up. */
+  private async differingDays([lo, hi]: Slice): Promise<string[]> {
     // One statement: one snapshot, so a save in progress cannot make a false difference.
     const params = hi === null ? [lo] : [lo, hi];
     const upper = (col: string) => (hi === null ? "" : ` and ${col} < $2`);
     const checks = COPIES.filter((c) => c.day).map((c) => {
       const list = copyList(c);
-      return `(select count(*) from (${copySelect(c, `(select * from ${c.source} where hour >= $1${upper("hour")}) h`, "n")} having sum(n) <> 0) h (${list}, n)
+      return `select day from (${copySelect(c, `(select * from ${c.source} where hour >= $1${upper("hour")}) h`, "n")} having sum(n) <> 0) h (${list}, n)
          full join (select ${list}, n from ${c.table} where day >= $1${upper("day")} and n <> 0) a using (${list})
-         where coalesce(h.n, 0) <> coalesce(a.n, 0))`;
+         where coalesce(h.n, 0) <> coalesce(a.n, 0)`;
     });
-    const res = await this.pool.query<{ bad: string }>(`select (${checks.join(" + ")})::bigint as bad`, params);
-    return Number(res.rows[0]?.bad ?? 0) > 0;
+    const res = await this.pool.query<{ day: string }>(checks.join("\n       union\n       "), params);
+    return res.rows.map((r) => r.day);
+  }
+
+  /**
+   * How far each copy is from its hourly table added up, per group (copy minus hourly; only groups that differ):
+   * the all-time copies, and the per-day copies on `days`. Read without holding saves: every save moves a copy
+   * and its hourly table by the same amounts in one statement, so the difference does not change while saves go
+   * on (only a recount could, and the caller holds the recount lock). One statement per copy (and day), so each
+   * is one snapshot.
+   */
+  private async copyDrift(days: string[]): Promise<Drift> {
+    const out: Drift = [];
+    for (const c of COPIES) {
+      for (const day of c.day ? days : [null]) {
+        const list = copyList(c);
+        let source = c.source;
+        let copy = c.table;
+        let params: string[] = [];
+        if (day !== null) {
+          // A day in the stored format is a range of hours (read through the hour index); any other (a time in an
+          // odd format) is matched by its first 10 characters alone.
+          const isDay = /^\d{4}-\d{2}-\d{2}$/.test(day);
+          source = `(select * from ${c.source} where ${isDay ? "hour >= $1 and hour < $2 and " : ""}substr(hour, 1, 10) = $1) s`;
+          copy = `(select * from ${c.table} where day = $1) c`;
+          params = isDay ? [day, nextDay(day)] : [day];
+        }
+        const res = await this.pool.query<Record<string, string>>(
+          `select ${list}, (coalesce(a.n, 0) - coalesce(h.n, 0))::text as d
+           from (${copySelect(c, source, "n")}) h (${list}, n)
+           full join (select ${list}, n from ${copy}) a using (${list})
+           where coalesce(a.n, 0) <> coalesce(h.n, 0)`,
+          params,
+        );
+        out.push({ table: c.table, cols: list.split(", "), rows: res.rows });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * How far the hourly tables are from the events, per group, in each of `hours` (totals minus events; only
+   * groups that differ). Read without holding saves, for the same reason as copyDrift: a save changes events
+   * and their totals together, so the difference stays the same. One statement per table and hour (a snapshot).
+   */
+  private async hourDrift(hours: string[]): Promise<Drift> {
+    const out: Drift = [];
+    for (const { table, cols } of TOTAL_TABLES) {
+      const list = ["hour", ...cols].join(", ");
+      const fine = cols.map((c) => `${SOURCE[c]} as ${c}`).join(", ");
+      for (const h of hours) {
+        // Text bounds, as a recount of the hour uses: an odd time in them is moved to its own hour key.
+        const res = await this.pool.query<Record<string, string>>(
+          `select ${list}, (coalesce(t.n, 0) - coalesce(ev.n, 0))::text as d
+           from (select ${HOUR_SQL} as hour, ${fine}, count(*) as n
+                 from events e left join items i on i.item_id = e.item_id
+                 where e.occurred_at >= $1 and e.occurred_at < $2
+                 group by ${["hour", ...cols].map((_, i) => i + 1).join(", ")}) ev
+           full join (select ${list}, n from ${table} where hour >= $1 and hour < $2) t using (${list})
+           where coalesce(t.n, 0) <> coalesce(ev.n, 0)`,
+          [h, addHours(h, 1)],
+        );
+        out.push({ table, cols: ["hour", ...cols], rows: res.rows });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Take differences found by hourDrift / copyDrift off their tables, holding saves (only the differing rows).
+   * `hours`: hourly rows of these hours left at zero are removed. `copiesBuilt`: then mark the copies usable.
+   */
+  private async fixRows(drift: Drift, opts: { hours?: string[]; copiesBuilt?: boolean }): Promise<void> {
+    await this.holdingSaves(async (client) => {
+      for (const { table, cols, rows } of drift) {
+        if (!rows.length) continue;
+        const list = cols.join(", ");
+        const pos = cols.map((_, i) => i + 1).join(", ");
+        await client.query(
+          `insert into ${table} as t (${list}, n)
+           select ${list}, -d from json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")}, d bigint)
+           order by ${pos}
+           on conflict (${list}) do update set n = t.n + excluded.n`,
+          [JSON.stringify(rows)],
+        );
+      }
+      for (const h of opts.hours ?? []) {
+        for (const { table } of TOTAL_TABLES) {
+          await client.query(`delete from ${table} where hour >= $1 and hour < $2 and n = 0`, [h, addHours(h, 1)]);
+        }
+      }
+      if (opts.copiesBuilt) await client.query("update event_totals_state set copies_built = true where id = 1");
+    });
   }
 
   /**
    * Under the recount lock: check the suspect hours (and the recent per-day copies) again, recount the hours
-   * that still differ, and refill the copies when anything was off.
+   * that still differ, and mend the copies when anything was off.
+   *
+   * Nothing is recounted from scratch while saves wait: the wrong hours' rows are compared with their events
+   * without holding saves (hourDrift), and only the differences are applied, holding saves for those few rows.
+   * Then the affected days' per-day rows and the all-time copies are compared with the corrected hourly rows
+   * the same way (copyDrift) and mended. Saves wait a few milliseconds, never for an hour's events or the whole
+   * history; counts add up the hourly rows until the copies are mended.
    */
   private async repair(suspects: string[], copiesSuspect: boolean, sinceDay: string): Promise<string[]> {
     const found = new Set<string>();
@@ -544,21 +659,47 @@ export class EventTotals {
       for (const d of await this.differingHours([h, addHours(h, 1)])) if (isHour(d)) found.add(d);
     }
     const hours = [...found].sort();
-    // The recount moves the copies by the hourly rows' old values, so if those were wrong the copies would keep
-    // the error: whenever an hour is recounted (or the recent per-day copies differ from the hourly rows), the
-    // copies are refilled from the corrected hourly rows, and not used until then.
-    const copiesOff = hours.length > 0 || (copiesSuspect && (await this.copiesDiffer([sinceDay, null])));
-    if (copiesOff) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
-    for (const h of hours) await this.rebuildPiece(h, addHours(h, 1));
-    if (copiesOff) await this.fillCopiesNow();
+    const days = new Set(hours.map((h) => h.slice(0, 10)));
+    if (copiesSuspect) {
+      for (const slice of daySlices(sinceDay)) {
+        await this.yieldToPages();
+        for (const d of await this.differingDays(slice)) days.add(d);
+      }
+    }
+    const copiesOff = days.size > 0;
+    if (copiesOff) {
+      const started = Date.now();
+      let longestHold = 0;
+      const holding = async (fn: () => Promise<void>) => {
+        const held = Date.now();
+        await fn();
+        longestHold = Math.max(longestHold, Date.now() - held);
+      };
+      await this.pool.query("update event_totals_state set copies_built = false where id = 1");
+      if (hours.length) {
+        const off = await this.hourDrift(hours);
+        await holding(() => this.fixRows(off, { hours }));
+      }
+      const drift = await this.copyDrift([...days].sort());
+      await holding(() => this.fixRows(drift, { copiesBuilt: true }));
+      console.log(
+        `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
+      );
+    }
     if (hours.length || copiesOff) {
-      const what = [hours.length ? `recounted ${hours.join(", ")}` : "", copiesOff ? "refilled the copies" : ""];
+      const what = [
+        hours.length ? `recounted ${hours.join(", ")}` : "",
+        copiesOff ? `mended the copies of ${[...days].sort().join(", ")}` : "",
+      ];
       this.lastRepair = `${new Date().toISOString()}: ${what.filter(Boolean).join("; ")}`;
       console.warn(`[event totals] totals did not match: ${what.filter(Boolean).join("; ")}`);
     }
     return hours;
   }
 }
+
+/** Rows by which tables differ from what they should hold: `d` (text) is to be taken off each group's n. */
+type Drift = { table: string; cols: string[]; rows: Record<string, string>[] }[];
 
 /** Text bounds [lo, hi) of one piece of the regular check; hi null: everything from lo on. */
 type Slice = [string, string | null];

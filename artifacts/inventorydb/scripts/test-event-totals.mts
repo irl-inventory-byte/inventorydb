@@ -144,6 +144,12 @@ try {
   await pool.query("update event_totals_days_to set n = n + 2 where day = $1 and ctid = (select ctid from event_totals_days_to where day = $1 limit 1)", [HOUR.slice(0, 10)]);
   assert.deepEqual(await a.totals.checkRecent(), [], "no hour to recount when only a copy is wrong");
   await same("wrong per-day copy refilled");
+  // The repair reads the differences without holding saves: saves landing meanwhile must still count once.
+  await pool.query("update event_totals set n = n + 4 where hour = $1 and ctid = (select ctid from event_totals where hour = $1 limit 1)", [HOUR]);
+  await pool.query("update event_totals_all set n = n - 1 where ctid = (select ctid from event_totals_all limit 1)");
+  const [fixed] = await Promise.all([a.totals.checkRecent(), save(44), save(45), save(46)]);
+  assert.deepEqual(fixed, [HOUR], "the wrong hour is recounted while saving");
+  await same("saves during a repair, wrong all-time copy mended");
   const all = await a.countEvents({}, []);
   assert.equal(all[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the repairs");
 
