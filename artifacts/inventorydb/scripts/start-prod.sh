@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Production start on Replit. Run from the workspace root.
-set -euo pipefail
+set -uo pipefail
 cd "$(dirname "$0")/.."
 
 # Node's default heap limit is only ~1/4 of the machine's RAM. The app keeps the whole events
@@ -16,4 +16,10 @@ export NODE_OPTIONS="--max-old-space-size=${heap_mb} ${NODE_OPTIONS:-}"
 echo "[start-prod] machine memory $((mem_kb / 1024)) MB, Node heap limit ${heap_mb} MB"
 
 export AUTH_URL="${AUTH_URL:-https://${REPLIT_DOMAINS%%,*}}"
-exec npm start
+# Run the app, and start it again if it exits (e.g. the memory guard in src/instrumentation.ts stops it
+# before it would hang). Each restart is logged; a short pause avoids a tight loop if it fails at once.
+while true; do
+  npm start || true
+  echo "[start-prod] app exited, starting it again in 3 s"
+  sleep 3
+done

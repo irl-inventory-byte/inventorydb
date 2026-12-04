@@ -30,6 +30,7 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 - The dashboard page cache is also stale-while-revalidate (`cachedRender` `staleMs`, 10 min): an older result is shown at once and re-rendered via `after()`, so the render function must take the login as an argument, never read cookies/headers.
 - Parse event times with `eventTime(row)` (`src/lib/time.ts`, cached on the row under a symbol) and look up items' latest events with `lastEventsById`; avoid building maps over the whole events history per request.
 - Store reads are stale-while-revalidate (`src/lib/store/cached.ts`): a kept table older than 15s is returned at once and refreshed in the background; production also refreshes kept tables every minute and preloads the main tables at startup (`src/instrumentation.ts`). Supabase is ~0.3s per request away, so never make a page wait on it when a kept copy exists.
+- Production on a 2 GB VM hung twice (heap near limit, GC thrash, no crash). Guard: `instrumentation.ts` exits when heap >92% for 3 min and `start-prod.sh` loops to restart. Real fix is a ≥4 GB machine (user's choice in Publishing).
 - Google OAuth client must list `<host>/api/auth/callback/google` for both the dev URL and the published URL.
 
 ## Pointers

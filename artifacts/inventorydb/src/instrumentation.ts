@@ -6,6 +6,26 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (process.env.NODE_ENV !== "production" || process.env.STORE !== "supabase") return;
+  // Memory use every 10 minutes, so a slow climb towards the heap limit shows in the deployment logs.
+  const { getHeapStatistics } = await import("node:v8");
+  const mb = (n: number) => Math.round(n / 1048576);
+  let tick = 0;
+  let nearLimit = 0;
+  setInterval(() => {
+    const h = getHeapStatistics();
+    const share = h.used_heap_size / h.heap_size_limit;
+    if (++tick % 10 === 0 || share > 0.85) {
+      console.log(`[memory] heap ${mb(h.used_heap_size)} of ${mb(h.heap_size_limit)} MB, rss ${mb(process.memoryUsage().rss)} MB`);
+    }
+    // Close to the limit, Node spends nearly all its time collecting garbage and stops answering: the site
+    // hangs without crashing (seen twice on the 2 GB machine). Three minutes in a row above 92%: exit, so the
+    // host starts a fresh process (back in about a minute) instead of hanging for hours.
+    nearLimit = share > 0.92 ? nearLimit + 1 : 0;
+    if (nearLimit >= 3) {
+      console.error(`[memory] heap ${mb(h.used_heap_size)} of ${mb(h.heap_size_limit)} MB for 3 minutes: restarting`);
+      process.exit(1);
+    }
+  }, 60_000).unref();
   const { getStore } = await import("./lib/store");
   const store = getStore();
   // Every table: a page that needs a table no one has read yet since the start would otherwise wait for it.

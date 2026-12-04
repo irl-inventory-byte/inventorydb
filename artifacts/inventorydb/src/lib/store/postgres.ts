@@ -9,11 +9,12 @@ import type { DeleteItemResult, TableBackend } from "./backend";
  * it, so "oldest first" works exactly like before. Rows copied from Supabase keep Supabase's _seq.
  *
  * The database sits next to the app, so reads take milliseconds: only the event history (~350K rows) is
- * kept between reads, and topped up with just the rows added since (the full table is read again only when
- * the row count shows rows were removed, after an event was edited, or every EVENTS_FULL_MS).
+ * kept between reads, and topped up with just the rows added since. Edits and deletes made through the app
+ * patch the kept copy (new row objects, never changed in place); the full table is read again only when the
+ * row count does not add up (rows changed outside the app). The server has little memory, so a full re-read
+ * (which briefly holds two copies) must stay rare.
  */
 const CHUNK = 500; // rows per insert statement (well under Postgres's 65,535 parameter limit)
-const EVENTS_FULL_MS = 6 * 60 * 60 * 1000;
 
 const tabs = Object.keys(TABS) as TabName[];
 const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
@@ -64,7 +65,7 @@ export class PostgresBackend implements TableBackend {
 
   private async refreshEvents(): Promise<Row[]> {
     const kept = this.events;
-    if (kept && Date.now() - kept.at < EVENTS_FULL_MS) {
+    if (kept) {
       const [added, total] = await Promise.all([this.select("events", kept.maxSeq), this.count("events")]);
       if (this.events === kept && total === kept.rows.length + added.rows.length) {
         kept.rows.push(...added.rows);
@@ -72,6 +73,7 @@ export class PostgresBackend implements TableBackend {
         return kept.rows;
       }
     }
+    this.events = null; // let the old copy go before reading the new one
     const full = await this.select("events");
     this.events = { rows: full.rows, maxSeq: full.maxSeq, at: Date.now() };
     return full.rows;
@@ -101,9 +103,35 @@ export class PostgresBackend implements TableBackend {
     return (await this.select(tab)).rows;
   }
 
-  /** Forget the kept events after an edit or delete, so the next read is complete. */
+  /** Forget the kept events (after a failed write, when it is unclear what was saved). */
   private forgetEvents() {
     this.events = null;
+  }
+
+  /** After a successful upsert of events: replace or add those rows in the kept copy. */
+  private patchEvents(rows: Row[]) {
+    const kept = this.events;
+    if (!kept) return;
+    const fresh = new Map<string, Row>();
+    for (const r of rows) fresh.set(String(r.event_id ?? ""), this.toRow("events", r));
+    const next = kept.rows.map((r) => {
+      const f = fresh.get(r.event_id);
+      if (!f) return r;
+      fresh.delete(r.event_id);
+      return f;
+    });
+    if (fresh.size) {
+      // New rows: their _seq is not known here, so read them with the next top-up instead.
+      this.forgetEvents();
+      return;
+    }
+    kept.rows = next;
+  }
+
+  /** After a successful delete: drop those rows from the kept copy. */
+  private dropEvents(test: (r: Row) => boolean) {
+    const kept = this.events;
+    if (kept) kept.rows = kept.rows.filter((r) => !test(r));
   }
 
   private async insert(client: Pool | PoolClient, tab: TabName, rows: Row[], onConflict: "error" | "update") {
@@ -148,9 +176,11 @@ export class PostgresBackend implements TableBackend {
     if (!rows.length) return;
     try {
       await this.insert(this.pool, tab, rows, "update");
-    } finally {
+    } catch (err) {
       if (tab === "events") this.forgetEvents();
+      throw err;
     }
+    if (tab === "events") this.patchEvents(rows);
   }
 
   async getEventsByIds(ids: string[]): Promise<Row[]> {
@@ -178,9 +208,11 @@ export class PostgresBackend implements TableBackend {
     if (!trimmed) return;
     try {
       await this.pool.query(`delete from ${ident(tab)} where ${ident(TABS[tab][0])} = $1`, [trimmed]);
-    } finally {
+    } catch (err) {
       if (tab === "events") this.forgetEvents();
+      throw err;
     }
+    if (tab === "events") this.dropEvents((r) => r.event_id === trimmed);
   }
 
   /** Permanent deletion of one item and its history, both or neither (one transaction). */
@@ -194,13 +226,14 @@ export class PostgresBackend implements TableBackend {
       const ev = await client.query("delete from events where item_id = $1", [itemId]);
       const it = await client.query("delete from items where item_id = $1", [itemId]);
       await client.query("commit");
+      this.dropEvents((r) => r.item_id === itemId);
       return { deletedItems: it.rowCount ?? 0, deletedEvents: ev.rowCount ?? 0 };
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
+      this.forgetEvents();
       throw err;
     } finally {
       client.release();
-      this.forgetEvents();
     }
   }
 }
