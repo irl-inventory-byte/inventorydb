@@ -14,7 +14,7 @@ import type { Pool, PoolClient } from "pg";
  * status, item type and one person; hourly rows barely shrink when added up by day, since each handover batch
  * has its own sender-receiver pair, but one person's rows do). Every change to an hourly table is made to its
  * copies in the same statement, by the same amounts, so each copy always equals the hourly rows added up.
- * `copies_built` in the state row says the copies have been filled from the hourly tables (on first use, after
+ * `copies_built` in the state row says the copies have been made equal to the hourly tables (on first use, after
  * each full rebuild, and again once a repair of the regular check has finished); until then counts add up the hourly rows.
  *
  * `event_totals_state` says whether the totals can be trusted: anything that writes events behind the app's
@@ -185,8 +185,10 @@ export interface TotalsStatus {
 
 const LOCK_KEY = 815_204_771; // advisory lock: one rebuild at a time, across server processes
 const CHECK_EVERY_MS = 10 * 60_000;
-/** Rows of an all-time copy read per piece when comparing it with its hourly table (allTimeDrift). */
+/** Rows of a copy read per piece when comparing it whole with its hourly table (copyTableDrift). */
 const COPY_PAGE = 20_000;
+/** Differing rows applied per transaction that holds saves (fixRows): a few milliseconds each. */
+const FIX_CHUNK = 2_000;
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
 const FIRST_CHECK_AFTER_MS = 2 * 60_000;
 
@@ -306,7 +308,7 @@ export class EventTotals {
     try {
       // Waits for an hourly repair (seconds) to finish; if another process rebuilds, waits for it too and
       // then finds the totals ready (nothing to do).
-      await this.withRecountLock(true, async () => {
+      await this.withRecountLock(true, async (lock) => {
         const st = await this.pool.query<{ ok: boolean }>("select gen = built_gen as ok from event_totals_state where id = 1");
         if (st.rows[0]?.ok && this.skipIfReady) return;
         await this.pool.query("insert into event_totals_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
@@ -337,9 +339,9 @@ export class EventTotals {
           await this.rebuildPiece(from, to);
           this.progress.done++;
         }
-        // The copies were kept equal to the hourly tables throughout; filling them again from the rebuilt
-        // hours also mends any drift between the two.
-        await this.fillCopiesNow();
+        // The copies were kept equal to the hourly tables throughout; comparing them with the rebuilt hours
+        // also mends any drift between the two.
+        await this.fillCopiesNow(lock);
         const res = await this.pool.query(
           "update event_totals_state set built_gen = $1, built_at = $2 where id = 1 and gen = $1",
           [gen, new Date().toISOString()],
@@ -359,10 +361,10 @@ export class EventTotals {
   /** Fill the copies from the hourly tables, in the background; one at a time per process. */
   fillCopies(): Promise<void> {
     if (!this.fillRun) {
-      this.fillRun = this.withRecountLock(true, async () => {
+      this.fillRun = this.withRecountLock(true, async (lock) => {
         const st = await this.pool.query<{ copies_built: boolean }>("select copies_built from event_totals_state where id = 1");
         if (st.rows[0]?.copies_built) return; // another process (or a rebuild) filled them meanwhile
-        await this.fillCopiesNow();
+        await this.fillCopiesNow(lock);
       })
         .then(() => undefined)
         .catch((err) => {
@@ -378,28 +380,23 @@ export class EventTotals {
   }
 
   /**
-   * Replace the copies with the hourly rows added up, and mark them filled. Holds the recount lock
-   * (caller) and saves (a few seconds at months of 5 lakh events a day), so no save is counted twice or missed.
+   * Make every copy equal to its hourly rows added up, and mark the copies filled. Under the recount lock
+   * (caller; `lock` is its connection). Nothing is refilled while saves wait: each copy is compared with its hourly
+   * table without holding saves, in paced pieces of one snapshot (copyTableDrift: a save moves a copy and its
+   * hourly table together, so the difference holds), and only the differing rows are applied, holding saves a
+   * chunk of rows at a time (fixRows). Until then counts add up the hourly rows (copies_built false).
    */
-  private async fillCopiesNow(): Promise<void> {
+  private async fillCopiesNow(lock: PoolClient): Promise<void> {
     const started = Date.now();
-    const client = await this.pool.connect();
-    try {
-      await client.query("begin");
-      await client.query("lock table events, items in share mode");
-      for (const c of COPIES) {
-        await client.query(`delete from ${c.table}`);
-        await client.query(`insert into ${c.table} (${copyList(c)}, n) ${copySelect(c, c.source, "n")} having sum(n) <> 0`);
-      }
-      await client.query("update event_totals_state set copies_built = true where id = 1");
-      await client.query("commit");
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
-    console.log(`[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s`);
+    const drift: Drift = [];
+    for (const c of COPIES) drift.push(await this.copyTableDrift(lock, c));
+    const differ = drift.reduce((sum, d) => sum + d.rows.length, 0);
+    // Counts stop using the copies while they are being mended (a no-op on first use, where it is already false).
+    if (differ) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
+    const longestHold = await this.fixRows(drift, { copiesBuilt: true });
+    console.log(
+      `[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, held saves at most ${longestHold} ms`,
+    );
   }
 
   /**
@@ -556,7 +553,7 @@ export class EventTotals {
 
   /**
    * How far each copy is from its hourly table added up, per group (copy minus hourly; only groups that differ):
-   * the all-time copies (allTimeDrift), and the per-day copies on `days`. Read without holding saves: every save
+   * the all-time copies (copyTableDrift), and the per-day copies on `days`. Read without holding saves: every save
    * moves a copy and its hourly table by the same amounts in one statement, so the difference does not change
    * while saves go on (only a recount could, and the caller holds the recount lock). Each per-day comparison is
    * one statement (one snapshot); each all-time one is one snapshot read in paced pieces on `lock`.
@@ -565,7 +562,7 @@ export class EventTotals {
     const out: Drift = [];
     for (const c of COPIES) {
       if (!c.day) {
-        out.push(await this.allTimeDrift(lock, c));
+        out.push(await this.copyTableDrift(lock, c));
         continue;
       }
       const list = copyList(c);
@@ -589,7 +586,8 @@ export class EventTotals {
   }
 
   /**
-   * How far an all-time copy is from its whole hourly table added up (copy minus hourly; only groups that differ).
+   * How far a whole copy (all-time, or per-day over every day) is from its whole hourly table added up (copy minus
+   * hourly; only groups that differ).
    * At millions of events that is seconds of reading, so it runs in small pieces that give way to page loads
    * (yieldToPages, paced), all in one repeatable-read transaction on `lock` (the connection already held for the
    * recount lock, so no other pool connection is kept): every piece sees the same snapshot, so the pieces add up
@@ -600,9 +598,11 @@ export class EventTotals {
    * rows taken off, added up a range of hours at a time (through the hour index; each range sized so a piece reads
    * for about a tenth of a second). Last, each part is added up on its own: the groups whose sum is not zero.
    */
-  private async allTimeDrift(lock: PoolClient, c: (typeof COPIES)[number]): Promise<Drift[number]> {
-    const cols = [...c.cols];
+  private async copyTableDrift(lock: PoolClient, c: (typeof COPIES)[number]): Promise<Drift[number]> {
+    const cols = copyList(c).split(", ");
     const list = cols.join(", ");
+    // The copy's columns as read from its hourly table (a per-day copy's day is its hour's first 10 characters).
+    const fromHours = [...(c.day ? ["substr(hour, 1, 10) as day"] : []), ...c.cols].join(", ");
     const keys = (from: number) => cols.map((_, i) => `$${i + from}`).join(", ");
     const started = Date.now();
     let pieces = 0;
@@ -658,8 +658,9 @@ export class EventTotals {
           const cond = [...(lo === null ? [] : ["hour >= $1"]), ...(hi === null ? [] : [`hour < $${lo === null ? 1 : 2}`])];
           await lock.query(
             `insert into copy_drift
-             select ${list}, -sum(n), ${part} from ${c.source}${cond.length ? ` where ${cond.join(" and ")}` : ""}
-             group by ${list} having sum(n) <> 0`,
+             select ${list}, n, ${part} from (
+               select ${fromHours}, -sum(n) as n from ${c.source}${cond.length ? ` where ${cond.join(" and ")}` : ""}
+               group by ${cols.map((_, i) => i + 1).join(", ")} having sum(n) <> 0) s`,
             [...(lo === null ? [] : [lo]), ...(hi === null ? [] : [hi])],
           );
         });
@@ -734,15 +735,26 @@ export class EventTotals {
   }
 
   /**
-   * Take differences found by hourDrift / copyDrift off their tables, holding saves (only the differing rows).
-   * `hours`: hourly rows of these hours left at zero are removed. `copiesBuilt`: then mark the copies usable.
+   * Take differences found by hourDrift / copyDrift off their tables, holding saves for at most FIX_CHUNK rows at a
+   * time (a difference holds while saves go on, so it can be applied in any number of pieces). `hours`: hourly rows of
+   * these hours left at zero are removed. `copiesBuilt`: then mark the copies usable. Returns the longest hold in ms.
    */
-  private async fixRows(drift: Drift, opts: { hours?: string[]; copiesBuilt?: boolean }): Promise<void> {
-    await this.holdingSaves(async (client) => {
-      for (const { table, cols, rows } of drift) {
-        if (!rows.length) continue;
-        const list = cols.join(", ");
-        const pos = cols.map((_, i) => i + 1).join(", ");
+  private async fixRows(drift: Drift, opts: { hours?: string[]; copiesBuilt?: boolean }): Promise<number> {
+    const chunks: { table: string; cols: string[]; rows: Record<string, string>[] }[] = [];
+    for (const { table, cols, rows } of drift) {
+      for (let i = 0; i < rows.length; i += FIX_CHUNK) chunks.push({ table, cols, rows: rows.slice(i, i + FIX_CHUNK) });
+    }
+    let longest = 0;
+    const hold = async (fn: (client: PoolClient) => Promise<void>) => {
+      await this.yieldToPages();
+      const t = Date.now();
+      await this.holdingSaves(fn);
+      longest = Math.max(longest, Date.now() - t);
+    };
+    for (const { table, cols, rows } of chunks) {
+      const list = cols.join(", ");
+      const pos = cols.map((_, i) => i + 1).join(", ");
+      await hold(async (client) => {
         await client.query(
           `insert into ${table} as t (${list}, n)
            select ${list}, -d from json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")}, d bigint)
@@ -750,14 +762,19 @@ export class EventTotals {
            on conflict (${list}) do update set n = t.n + excluded.n`,
           [JSON.stringify(rows)],
         );
-      }
-      for (const h of opts.hours ?? []) {
-        for (const { table } of TOTAL_TABLES) {
-          await client.query(`delete from ${table} where hour >= $1 and hour < $2 and n = 0`, [h, addHours(h, 1)]);
+      });
+    }
+    if (opts.hours?.length || opts.copiesBuilt) {
+      await hold(async (client) => {
+        for (const h of opts.hours ?? []) {
+          for (const { table } of TOTAL_TABLES) {
+            await client.query(`delete from ${table} where hour >= $1 and hour < $2 and n = 0`, [h, addHours(h, 1)]);
+          }
         }
-      }
-      if (opts.copiesBuilt) await client.query("update event_totals_state set copies_built = true where id = 1");
-    });
+        if (opts.copiesBuilt) await client.query("update event_totals_state set copies_built = true where id = 1");
+      });
+    }
+    return longest;
   }
 
   /**
@@ -787,18 +804,13 @@ export class EventTotals {
     if (copiesOff) {
       const started = Date.now();
       let longestHold = 0;
-      const holding = async (fn: () => Promise<void>) => {
-        const held = Date.now();
-        await fn();
-        longestHold = Math.max(longestHold, Date.now() - held);
-      };
       await this.pool.query("update event_totals_state set copies_built = false where id = 1");
       if (hours.length) {
         const off = await this.hourDrift(hours);
-        await holding(() => this.fixRows(off, { hours }));
+        longestHold = Math.max(longestHold, await this.fixRows(off, { hours }));
       }
       const drift = await this.copyDrift(lock, [...days].sort());
-      await holding(() => this.fixRows(drift, { copiesBuilt: true }));
+      longestHold = Math.max(longestHold, await this.fixRows(drift, { copiesBuilt: true }));
       console.log(
         `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
       );
