@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { requireRole } from "@/lib/authz";
 import { getStore } from "@/lib/store";
 import { saveReceipt } from "@/lib/receipt-archive";
+import { istTimestamp } from "@/lib/time";
 
 // Admin-only check for the receipt archive.
 // Open /api/receipt-test in the browser to save the latest send's receipt,
@@ -13,7 +14,11 @@ export async function GET(request: Request) {
   let batch = new URL(request.url).searchParams.get("batch") ?? "";
 
   if (!batch) {
-    const events = await getStore().list("events");
+    // Sends in the last 7 days are enough to find the latest one.
+    const events = await getStore().events({
+      actions: ["check_out"],
+      since: istTimestamp(new Date(Date.now() - 7 * 86_400_000)),
+    });
     const latestSend = events
       .filter((e) => e.action === "check_out" && e.batch_id)
       .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))[0];

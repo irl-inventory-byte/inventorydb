@@ -1,5 +1,22 @@
 import type { Row, TabName } from "../schema";
 
+/**
+ * A targeted read of the events table, so a page fetches only the history it shows instead of all of it.
+ * Every field that is set narrows the result (AND); within a list, any value matches (OR). Times are
+ * compared against occurred_at; pass IST timestamps (istTimestamp) — stored times are all that format.
+ * Results are oldest first (insertion order).
+ */
+export interface EventQuery {
+  itemIds?: string[];
+  batchIds?: string[];
+  eventIds?: string[];
+  actions?: string[];
+  /** occurred_at >= since */
+  since?: string;
+  /** occurred_at < until */
+  until?: string;
+}
+
 export interface DeleteItemResult {
   deletedItems: number;
   deletedEvents: number;
@@ -26,6 +43,9 @@ export interface TableBackend {
    * filtering readAll("events").
    */
   getEventsByIds?(ids: string[]): Promise<Row[]>;
+
+  /** Only the events matching the query (see EventQuery). Optional: without it, readAll("events") is filtered. */
+  queryEvents?(q: EventQuery): Promise<Row[]>;
 
   /**
    * Delete one row from a tab by its key column (the tab's first column — e.g. note_id for delay_notes).

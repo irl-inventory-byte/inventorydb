@@ -26,7 +26,7 @@ export default async function CorrectionsPage({
 
   const store = getStore();
   const [events, hubs, people, users] = await Promise.all([
-    store.list("events"),
+    store.events({ actions: ["correct"] }),
     store.list("hubs"),
     store.list("people"),
     store.list("users"),

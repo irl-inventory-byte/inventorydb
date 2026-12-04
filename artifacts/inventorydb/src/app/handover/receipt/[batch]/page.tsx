@@ -166,7 +166,7 @@ export default async function ReceiptPage({
   const store = storeForAll(me.role);
 
   const [events, items, hubs, people, users] = await Promise.all([
-    store.list("events"),
+    store.events({ batchIds: [batch] }),
     store.list("items"),
     store.list("hubs"),
     store.list("people"),

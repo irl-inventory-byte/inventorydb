@@ -1,5 +1,5 @@
 import { TABS, type Row, type TabName } from "../schema";
-import type { DeleteItemResult, TableBackend } from "./backend";
+import type { DeleteItemResult, EventQuery, TableBackend } from "./backend";
 import { bumpDataVersion } from "./version";
 
 /**
@@ -37,6 +37,9 @@ export class CachedBackend implements TableBackend {
     }
     // Pass straight through: it's already a small, targeted fetch, so there's nothing here worth
     // caching, and the whole point is to skip the full "events" tab entirely.
+    if (inner.queryEvents) {
+      this.queryEvents = (q: EventQuery) => inner.queryEvents!(q);
+    }
     if (inner.getEventsByIds) {
       this.getEventsByIds = (ids: string[]) => inner.getEventsByIds!(ids);
     }
@@ -54,6 +57,7 @@ export class CachedBackend implements TableBackend {
 
   deleteItemAndHistory?: (itemId: string) => Promise<DeleteItemResult>;
   getEventsByIds?: (ids: string[]) => Promise<Row[]>;
+  queryEvents?: (q: EventQuery) => Promise<Row[]>;
   deleteRow?: (tab: TabName, id: string) => Promise<void>;
 
   private clear(...tabs: TabName[]) {

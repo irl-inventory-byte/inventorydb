@@ -656,7 +656,7 @@ export async function saveReceipt(
   try {
     const store = getStore();
     const [events, items, hubs, people, users] = await Promise.all([
-      store.list("events"),
+      store.events({ batchIds: [batchId] }),
       store.list("items"),
       store.list("hubs"),
       store.list("people"),

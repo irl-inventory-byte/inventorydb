@@ -39,9 +39,10 @@ export default async function AuditPage({
   const auditError = one(sp.error);
 
   const store = storeForAll(user.role);
-  const [items, events, hubs, audits] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
+  const items = await store.list("items");
+  // Each in-stock item's latest event (its last handover), not the whole history.
+  const [events, hubs, audits] = await Promise.all([
+    store.getEventsByIds(items.filter((i) => i.status === "in_stock").map((i) => i.last_event_id)),
     store.list("hubs"),
     store.list("audits"),
   ]);

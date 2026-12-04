@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type { Row, TabName } from "../schema";
-import type { DeleteItemResult, TableBackend } from "./backend";
+import type { DeleteItemResult, EventQuery, TableBackend } from "./backend";
+import { matchEvents } from "./event-query";
 import type { PostgresBackend } from "./postgres";
 import type { SupabaseBackend } from "./supabase";
 
@@ -143,6 +144,12 @@ export class SwitchingBackend implements TableBackend {
   async getEventsByIds(ids: string[]): Promise<Row[]> {
     await this.ready;
     return this.active.getEventsByIds!(ids);
+  }
+
+  async queryEvents(q: EventQuery): Promise<Row[]> {
+    await this.ready;
+    const b = this.active;
+    return b.queryEvents ? b.queryEvents(q) : matchEvents(await b.readAll("events"), q);
   }
 
   deleteRow(tab: TabName, id: string) {

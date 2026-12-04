@@ -1,6 +1,7 @@
 import { Pool, type PoolClient } from "pg";
 import { TABS, type Row, type TabName } from "../schema";
-import type { DeleteItemResult, TableBackend } from "./backend";
+import type { DeleteItemResult, EventQuery, TableBackend } from "./backend";
+import { isEmptyQuery } from "./event-query";
 
 /**
  * Replit's own PostgreSQL database (DATABASE_URL): the same tables and columns as Supabase (db/schema.sql).
@@ -181,6 +182,29 @@ export class PostgresBackend implements TableBackend {
       throw err;
     }
     if (tab === "events") this.patchEvents(rows);
+  }
+
+  /** Only the matching events, straight from the database (indexed: item_id, batch_id, occurred_at). */
+  async queryEvents(q: EventQuery): Promise<Row[]> {
+    if (isEmptyQuery(q)) return [];
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (sql: (p: string) => string, value: unknown) => {
+      params.push(value);
+      where.push(sql(`$${params.length}`));
+    };
+    if (q.itemIds) add((p) => `item_id = any(${p})`, [...new Set(q.itemIds)]);
+    if (q.batchIds) add((p) => `batch_id = any(${p})`, [...new Set(q.batchIds)]);
+    if (q.eventIds) add((p) => `event_id = any(${p})`, [...new Set(q.eventIds)]);
+    if (q.actions) add((p) => `action = any(${p})`, [...new Set(q.actions)]);
+    if (q.since !== undefined) add((p) => `occurred_at >= ${p}`, q.since);
+    if (q.until !== undefined) add((p) => `occurred_at < ${p}`, q.until);
+    const cols = TABS.events.map(ident).join(", ");
+    const res = await this.pool.query(
+      `select ${cols} from events${where.length ? ` where ${where.join(" and ")}` : ""} order by _seq`,
+      params,
+    );
+    return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
   }
 
   async getEventsByIds(ids: string[]): Promise<Row[]> {

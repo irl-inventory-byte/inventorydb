@@ -11,8 +11,10 @@ import type {
 } from "../schema";
 import type {
   DeleteItemResult,
+  EventQuery,
   TableBackend,
 } from "./backend";
+import { matchEvents } from "./event-query";
 import { matchScan, mobileAliases, scanIndex } from "../scan";
 import { eventTime } from "../time";
 
@@ -281,10 +283,24 @@ export class Store {
     await this.backend.deleteRow(tab, id);
   }
 
-  async getHistory(itemId: string) {
-    const events = (await this.list("events")).filter(
-      (event) => event.item_id === itemId
+  /**
+   * Only the events matching the query (by item, batch, id, action and/or time), read from the database
+   * instead of the whole history. Respects the same item-type visibility as list("events").
+   */
+  async events(q: EventQuery): Promise<ItemEvent[]> {
+    const rows = this.backend.queryEvents
+      ? await this.backend.queryEvents(q)
+      : matchEvents(await this.backend.readAll("events"), q);
+    const types = this.types;
+    if (!types || !rows.length) return rows as unknown as ItemEvent[];
+    const visible = new Set(
+      (await this.backend.readAll("items")).filter((item) => types.has(typeOf(item))).map((item) => item.item_id),
     );
+    return rows.filter((e) => visible.has(e.item_id)) as unknown as ItemEvent[];
+  }
+
+  async getHistory(itemId: string) {
+    const events = await this.events({ itemIds: [itemId] });
 
     return events.sort(
       (a, b) =>

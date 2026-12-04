@@ -28,9 +28,11 @@ export default async function TransitPage({
   const toNameFilter = one(sp.toname);
 
   const store = storeForAll(user.role);
-  const [items, events, hubs, people] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
+  const items = await store.list("items");
+  const transiting = items.filter((i) => i.status === "traveling" || i.status === "pending");
+  // Each item's last event (the send that put it in transit), not the whole history.
+  const [events, hubs, people] = await Promise.all([
+    store.getEventsByIds(transiting.map((i) => i.last_event_id)),
     store.list("hubs"),
     store.list("people"),
   ]);
@@ -39,14 +41,9 @@ export default async function TransitPage({
   const hubCity = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name || h.hub_id).trim()]));
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
 
-  // Most recent event per item (by occurred_at), to read off its from_hub / hub route.
-  const lastEvent = new Map<string, (typeof events)[number]>();
-  for (const e of events) {
-    const prev = lastEvent.get(e.item_id);
-    if (!prev || Date.parse(e.occurred_at || "0") >= Date.parse(prev.occurred_at || "0")) lastEvent.set(e.item_id, e);
-  }
+  // Each transiting item's last event (the send), to read off its from_hub / hub route.
+  const lastEvent = new Map(events.map((e) => [e.item_id, e]));
 
-  const transiting = items.filter((i) => i.status === "traveling" || i.status === "pending");
   const allRows = transiting.map((i) => {
     const e = lastEvent.get(i.item_id);
     const fromHubId = e?.from_hub || "";

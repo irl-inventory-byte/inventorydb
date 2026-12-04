@@ -33,7 +33,10 @@ export default async function ReceivePage({
     store.list("hubs"),
     store.list("people"),
     store.list("users"),
-    needsEvents ? store.list("events") : Promise.resolve([] as ItemEvent[]),
+    // Only each item's latest event (who sent it and when), not the whole history.
+    needsEvents
+      ? store.list("items").then((all) => store.getEventsByIds(all.map((i) => i.last_event_id)))
+      : Promise.resolve([] as ItemEvent[]),
   ]);
 
   const activeHubs = hubs
