@@ -4,7 +4,7 @@ import { currentJob } from "@/lib/store/move";
 import { formatIst } from "@/lib/time";
 import styles from "../admin.module.css";
 import BackLink from "../../BackLink";
-import { checkNow, copyNow, rebuildTotals, switchNow } from "./actions";
+import { checkNow, copyNow, rebuildSummaries, rebuildTotals, switchNow } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +28,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
   const onReplit = sw?.state === "postgres";
   const totals = onReplit ? await sw.postgres.totals.status() : null;
   const fo = onReplit ? await sw.postgres.fo.status() : null;
+  const sums = onReplit ? await sw.postgres.summaries.status() : null;
 
   return (
     <main className={styles.pageWide}>
@@ -125,6 +126,35 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
           <form action={rebuildTotals}>
             <button type="submit" disabled={!!totals.rebuilding}>
               Rebuild totals and FO check-outs
+            </button>
+          </form>
+        </section>
+      )}
+
+      {sums && (
+        <section style={{ marginTop: 28 }}>
+          {sums.rebuilding && !running && !totals?.rebuilding && <meta httpEquiv="refresh" content="5" />}
+          <h2>Item summaries</h2>
+          <p className={styles.muted}>
+            Each item&apos;s latest movements and the rig FO / IFO leaderboard are kept per item, and every save keeps
+            them up to date, so dashboards do not look through each item&apos;s whole history.
+          </p>
+          <p>
+            <strong>Status:</strong>{" "}
+            {sums.rebuilding
+              ? `rebuilding, ${sums.rebuilding.done} of ${sums.rebuilding.total} items done`
+              : sums.ready
+                ? `ready${sums.builtAt ? `, last rebuilt ${formatIst(sums.builtAt)} IST` : ""}`
+                : "not ready: pages look through every item's history (slow) until a rebuild finishes"}
+          </p>
+          {sums.lastError && <p className={styles.error}>{sums.lastError}</p>}
+          <p className={styles.muted}>
+            <strong>Rebuild</strong>: works the summaries out again from every movement and QC result, a few items at
+            a time. Saves carry on meanwhile; a save on an item being recounted waits a moment.
+          </p>
+          <form action={rebuildSummaries}>
+            <button type="submit" disabled={!!sums.rebuilding}>
+              Rebuild summaries
             </button>
           </form>
         </section>

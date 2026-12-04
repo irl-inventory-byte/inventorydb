@@ -39,3 +39,12 @@ export async function rebuildTotals() {
   void sw.postgres.fo.rebuild({ force: true }).catch(() => undefined);
   redirect("/admin/database-move");
 }
+
+/** Work out every item's summaries (newest events, rig leaderboard) again, in the background (lib/store/item-summaries.ts). */
+export async function rebuildSummaries() {
+  await requireDatabaseMoveOwner();
+  const sw = getSwitching();
+  if (!sw) redirect("/admin/database-move?error=nodb");
+  void sw.postgres.summaries.rebuild({ force: true }).catch(() => undefined);
+  redirect("/admin/database-move");
+}

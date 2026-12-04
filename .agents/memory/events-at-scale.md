@@ -8,6 +8,8 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Totals only compress ~7x (about one row per handover batch); summaries keyed by batch or person won't shrink much further.
 - To prove a change kept the numbers, diff page text between the pre-change code (git archive into /tmp; git worktree is blocked) and the new code with the same signed-in cookie; restart both servers first, the dashboard page cache serves results up to 10 min old.
 - Accepted differences: filter-option ties, tie order inside equal counts, the 100,000-row cap on the monthly Movements sheet.
+- Per-item summaries can be rebuilt without a table lock if every save takes the item's lock after writing and before updating them; a save that reads a row's old owner (QC result, event) must lock that row id first, and take all its item locks in one sorted call, or concurrent moves corrupt counts / deadlock. Size rebuild pieces by elapsed time, not item count (items range from tens to thousands of events).
+- `col = any($1)` with a single value hides an ordered index from the planner: one person's newest-50 page went 7 ms → 200+ s at 15M. Use `=` for one value on paged/ordered reads.
 
 ## Field usage (FO check-out durations)
 - Per-check-out rows alone are not enough at 5 lakh/day (~2M per 30 days, ~5 s cold); reads need per-day sums, with the open check-outs (at most one per item) timed until now.

@@ -1,5 +1,6 @@
 import type { HardwareUpdate, Item, ItemEvent, Person, QcCheck, RigReport } from "./schema";
 import type { Store } from "./store";
+import { emptyCounts, fieldStep, fieldStepOf, qcStepOf, type FieldStep } from "./field-board";
 
 /**
  * RIG DASHBOARD METRICS. Everything here is worked out from data the app already records:
@@ -185,17 +186,15 @@ export interface FieldLeader {
   awaitingQc: number; // checked in, no QC result yet
 }
 
-const FIELD_STATUS = new Set(["with_fo", "traveling"]); // IM → FO, IM → IFO
-
 /**
  * For every FO and IFO: how many rigs were checked out to them, how many came back, and what QC found
  * when each one came back. A check-in counts for the FO / IFO who returned it; its result is the FIRST
  * QC Pass or Fail recorded on that rig after the check-in. If the rig goes out to the field again before
- * any QC result, that check-in has no result.
+ * any QC result, that check-in has no result. (The rules live in field-board.ts.)
  */
 export function fieldLeaderboard(items: Item[], events: ItemEvent[], checks: QcCheck[]): FieldLeader[] {
   const rigIds = new Set(items.filter(isRig).map((i) => i.item_id));
-  type Step = { t: number; order: number; kind: "out" | "in" | "pass" | "fail" | "reset"; person: string };
+  type Step = FieldStep & { t: number; order: number };
   const steps = new Map<string, Step[]>();
   const add = (id: string, s: Step) => steps.set(id, [...(steps.get(id) ?? []), s]);
 
@@ -204,53 +203,27 @@ export function fieldLeaderboard(items: Item[], events: ItemEvent[], checks: QcC
     if (!rigIds.has(e.item_id)) continue;
     const t = time(e.occurred_at);
     if (!Number.isFinite(t)) continue;
-    if (e.action === "check_out" && FIELD_STATUS.has(e.status_after)) add(e.item_id, { t, order: order++, kind: "out", person: e.to_id });
-    else if (e.action === "check_out" && e.status_after === "with_internal") add(e.item_id, { t, order: order++, kind: "reset", person: "" });
-    else if (e.action === "receive" && e.status_after === "in_stock") add(e.item_id, { t, order: order++, kind: "in", person: e.from_id });
+    const s = fieldStepOf(e);
+    if (s) add(e.item_id, { ...s, t, order: order++ });
   }
   for (const c of checks) {
-    if (!rigIds.has(c.item_id) || (c.qc_status !== "pass" && c.qc_status !== "fail")) continue;
+    if (!rigIds.has(c.item_id)) continue;
+    const s = qcStepOf(c.qc_status);
     const t = time(c.recorded_at);
-    if (Number.isFinite(t)) add(c.item_id, { t, order: order++, kind: c.qc_status, person: "" });
+    if (s && Number.isFinite(t)) add(c.item_id, { ...s, t, order: order++ });
   }
 
   const board = new Map<string, FieldLeader>();
   const get = (id: string) => {
-    const p = board.get(id) ?? { person_id: id, checkouts: 0, returned: 0, qcPass: 0, qcFail: 0, awaitingQc: 0 };
+    const p = board.get(id) ?? { person_id: id, ...emptyCounts() };
     board.set(id, p);
     return p;
   };
 
   for (const list of steps.values()) {
     list.sort((a, b) => a.t - b.t || a.order - b.order);
-    let outWith = ""; // FO / IFO holding the rig now
-    let waiting = ""; // FO / IFO whose check-in is waiting for a QC result
-    for (const s of list) {
-      if (s.kind === "out") {
-        if (waiting) get(waiting).awaitingQc--; // went out again with no QC result: that check-in has none
-        waiting = "";
-        outWith = s.person;
-        if (s.person) get(s.person).checkouts++;
-      } else if (s.kind === "reset") {
-        if (waiting) get(waiting).awaitingQc--;
-        waiting = "";
-        outWith = "";
-      } else if (s.kind === "in") {
-        // Count it for the FO / IFO the rig was checked out to (an IM → IM move is not a field check-in).
-        if (outWith && s.person === outWith) {
-          get(outWith).returned++;
-          get(outWith).awaitingQc++;
-          waiting = outWith;
-        }
-        outWith = "";
-      } else if (waiting) {
-        const p = get(waiting);
-        p.awaitingQc--;
-        if (s.kind === "pass") p.qcPass++;
-        else p.qcFail++;
-        waiting = "";
-      }
-    }
+    const state = { outWith: "", waiting: "" };
+    for (const s of list) fieldStep(state, s, get);
   }
   for (const p of board.values()) p.awaitingQc = Math.max(0, p.awaitingQc);
   return [...board.values()];

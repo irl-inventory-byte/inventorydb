@@ -17,6 +17,9 @@ import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
 import { EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
 import { FoCheckouts, lockEvents, lockItems, refreshFo, type FoChange } from "./fo-checkouts";
 
+import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
+import { readBoard } from "./rig-board";
+
 /**
  * Replit's own PostgreSQL database (DATABASE_URL): the same tables and columns as Supabase (db/schema.sql).
  *
@@ -25,7 +28,8 @@ import { FoCheckouts, lockEvents, lockItems, refreshFo, type FoChange } from "./
  *
  * The database sits next to the app, so every read goes straight to it; nothing is kept between reads. The
  * events table (5 lakh rows a day expected) is never read whole: pages count in SQL (countEvents), look up
- * each item's newest event (latestPerItem) or read just the rows they show (queryEvents).
+ * each item's newest event (latestPerItem) or read just the rows they show (queryEvents). Running totals
+ * (event-totals.ts) and per-item summaries (item-summaries.ts) are kept in step in the same transactions.
  */
 const CHUNK = 500; // rows per insert statement (well under Postgres's 65,535 parameter limit)
 
@@ -126,6 +130,14 @@ function eventWhere(f: EventFilter, params: unknown[], a: string): string[] {
     where.push(sql(`$${params.length}`));
   };
   const list = (l: string[]) => [...new Set(l)];
+  // `x = any($1)` with one value is planned as if it matched many rows, which can turn a 50-row page of one
+  // person's events into a scan of millions (the newest-first index on that person is not used); one value
+  // is compared with `=` instead.
+  const one = (sql: string, l: string[]) => {
+    const vals = list(l);
+    if (vals.length === 1) add((p) => `${sql} = ${p}`, vals[0]);
+    else add((p) => `${sql} = any(${p})`, vals);
+  };
   if (f.itemIds) add((p) => `${a}.item_id = any(${p})`, list(f.itemIds));
   if (f.batchIds) add((p) => `${a}.batch_id = any(${p})`, list(f.batchIds));
   if (f.eventIds) add((p) => `${a}.event_id = any(${p})`, list(f.eventIds));
@@ -138,7 +150,7 @@ function eventWhere(f: EventFilter, params: unknown[], a: string): string[] {
   if (f.toIds) add((p) => `${a}.to_id = any(${p})`, list(f.toIds));
   if (f.hubs) add((p) => `${a}.hub = any(${p})`, list(f.hubs));
   if (f.anyHubs) add((p) => `(${a}.hub = any(${p}) or ${a}.from_hub = any(${p}))`, list(f.anyHubs));
-  if (f.recordedBy) add((p) => `lower(${a}.recorded_by) = any(${p})`, list(f.recordedBy));
+  if (f.recordedBy) one(`lower(${a}.recorded_by)`, f.recordedBy);
   if (f.since !== undefined) add((p) => `${a}.occurred_at >= ${p}`, f.since);
   if (f.until !== undefined) add((p) => `${a}.occurred_at < ${p}`, f.until);
   if (f.itemTypes) add((p) => `${a}.item_id in (select t.item_id from items t where ${typeSql("t")} = any(${p}))`, list(f.itemTypes));
@@ -168,10 +180,13 @@ export class PostgresBackend implements TableBackend {
   readonly totals: EventTotals;
   /** FO check-outs and how long each lasted, for field usage (see fo-checkouts.ts). */
   readonly fo: FoCheckouts;
+  /** Each item's newest events and the rig leaderboard, kept per item (see item-summaries.ts). */
+  readonly summaries: ItemSummaries;
 
   constructor(private pool: Pool) {
     this.totals = new EventTotals(pool);
     this.fo = new FoCheckouts(pool);
+    this.summaries = new ItemSummaries(pool);
   }
 
   /**
@@ -209,7 +224,11 @@ export class PostgresBackend implements TableBackend {
     const changed = ids.filter((id) => (old.get(id) ?? "") !== newType(id));
     if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], -1);
     await write();
-    if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], 1);
+    if (changed.length) {
+      await applyTotals(client, "e.item_id = any($1)", [changed], 1);
+      // The rig leaderboard only counts rigs.
+      await summaries.typesChanged(client, changed);
+    }
   }
 
   /** The item and time of these events, as stored now. */
@@ -218,7 +237,7 @@ export class PostgresBackend implements TableBackend {
     return res.rows;
   }
 
-  /** Insert or update rows of `tab`, keeping event totals (and FO check-outs) in step. */
+  /** Insert or update rows of `tab`, keeping event totals, FO check-outs and item summaries in step. */
   private async write(tab: TabName, rows: Row[], onConflict: "error" | "update") {
     if (tab === "events") {
       const ids = [...new Set(rows.map((r) => String(r.event_id ?? "")))];
@@ -227,11 +246,36 @@ export class PostgresBackend implements TableBackend {
         // save of the same event is in progress.
         if (onConflict === "update") await lockEvents(client, ids);
         const old = onConflict === "update" ? await this.eventPlaces(client, ids) : [];
+        const before = onConflict === "update" ? await eventKeys(client, ids) : [];
         // An updated event first leaves the totals it was in (no-op for new events), then joins its new ones.
         if (onConflict === "update") await applyTotals(client, "e.event_id = any($1)", [ids], -1);
         await this.insert(client, tab, rows, onConflict);
         await applyTotals(client, "e.event_id = any($1)", [ids], 1);
         await refreshFo(client, [...old, ...(await this.eventPlaces(client, ids))]);
+        // Item summaries after the FO check-outs: their per-item locks are always taken in that order.
+        if (onConflict === "update") await summaries.eventsWritten(client, ids, before);
+        else await summaries.eventsAdded(client, ids);
+      });
+      return;
+    }
+    if (tab === "qc_checks") {
+      // QC results feed the rig leaderboard.
+      const ids = [...new Set(rows.map((r) => String(r.check_id ?? "")))];
+      await this.tx(async (client) => {
+        // No other save of these results runs between reading their current items and updating the summaries.
+        await lockChecks(client, ids);
+        const res = await client.query<{ check_id: string; item_id: string }>(
+          "select check_id, item_id from qc_checks where check_id = any($1)",
+          [ids],
+        );
+        await this.insert(client, tab, rows, onConflict);
+        const existed = new Set(res.rows.map((r) => r.check_id));
+        const changed = rows.filter((r) => existed.has(String(r.check_id ?? ""))).map((r) => String(r.item_id ?? ""));
+        await summaries.qcWritten(
+          client,
+          ids.filter((id) => !existed.has(id)),
+          existed.size ? [...res.rows.map((r) => r.item_id), ...changed] : [],
+        );
       });
       return;
     }
@@ -435,12 +479,76 @@ export class PostgresBackend implements TableBackend {
     });
   }
 
-  /** The newest (or oldest) matching event of each item: one index lookup per item. */
+  /**
+   * The newest (or oldest) matching event of each item: from the per-item summaries when one answers the
+   * query (see summaryFor), otherwise one index lookup per item.
+   */
   async latestPerItem(f: EventFilter, opts: LatestOptions): Promise<Row[]> {
     if (isEmptyQuery(f) || (opts.itemIds && !opts.itemIds.length)) return [];
     // Each item's latest FO check-out (field usage): from fo_checkouts, not by walking back each item's history.
     const fo = opts.by === "time" && !opts.first && isFoCheckout(f) ? foFilter(f) : null;
-    const useFo = fo !== null && (await this.fo.usable());
+    if (fo && (await this.fo.usable())) {
+      const params: unknown[] = [];
+      const outer: string[] = [];
+      if (opts.itemIds) {
+        params.push([...new Set(opts.itemIds)]);
+        outer.push(`x.item_id = any($${params.length})`);
+      }
+      if (f.itemTypes) {
+        params.push([...new Set(f.itemTypes)]);
+        outer.push(`${typeSql("x")} = any($${params.length})`);
+      }
+      const { itemTypes: _t, ...foRest } = fo;
+      const where = eventWhere(foRest, params, "c");
+      where.unshift("c.item_id = x.item_id");
+      const sql =
+        `select l.* from items x cross join lateral (select ${EVENT_COLS} from fo_checkouts c ` +
+        `join events e on e.event_id = c.event_id${whereSql(where)} order by c.occurred_at desc, c.seq desc limit 1) l` +
+        whereSql(outer);
+      const res = await this.pool.query(sql, params);
+      return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
+    }
+    // Other kinds the per-item summaries keep (see summaryFor).
+    const summary = summaryFor(f, opts);
+    if (summary && (await this.summaries.usable())) return this.latestFromSummary(summary, f.itemTypes, opts.itemIds);
+    return this.latestRaw(f, opts);
+  }
+
+
+  private async latestFromSummary(
+    summary: { kind: LatestKind } | { people: string[] },
+    itemTypes: string[] | undefined,
+    itemIds: string[] | undefined,
+  ): Promise<Row[]> {
+    const params: unknown[] = [];
+    const outer: string[] = [];
+    if (itemIds) {
+      params.push([...new Set(itemIds)]);
+      outer.push(`x.item_id = any($${params.length})`);
+    }
+    if (itemTypes) {
+      params.push([...new Set(itemTypes)]);
+      outer.push(`${typeSql("x")} = any($${params.length})`);
+    }
+    let sql: string;
+    if ("kind" in summary) {
+      params.push(summary.kind.kind);
+      outer.push(`e.kind = $${params.length}`);
+      sql = `select ${EVENT_COLS} from item_latest e join items x on x.item_id = e.item_id${whereSql(outer)}`;
+    } else {
+      params.push(summary.people);
+      outer.push(`p.person_id = any($${params.length})`);
+      sql =
+        `select ${EVENT_COLS} from (select distinct on (p.item_id) p.event_id from item_person_latest p ` +
+        `join items x on x.item_id = p.item_id${whereSql(outer)} order by p.item_id, p.occurred_at desc, p._seq desc) l ` +
+        `join events e on e.event_id = l.event_id`;
+    }
+    const res = await this.pool.query(sql, params);
+    return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
+  }
+
+  /** latestPerItem straight from the events: one index lookup per item. */
+  private async latestRaw(f: EventFilter, opts: LatestOptions): Promise<Row[]> {
     const params: unknown[] = [];
     const { itemTypes, ...rest } = f;
     const outer: string[] = [];
@@ -451,17 +559,6 @@ export class PostgresBackend implements TableBackend {
     if (itemTypes) {
       params.push([...new Set(itemTypes)]);
       outer.push(`${typeSql("x")} = any($${params.length})`);
-    }
-    if (useFo && fo) {
-      const { itemTypes: _t, ...foRest } = fo;
-      const where = eventWhere(foRest, params, "c");
-      where.unshift("c.item_id = x.item_id");
-      const sql =
-        `select l.* from items x cross join lateral (select ${EVENT_COLS} from fo_checkouts c ` +
-        `join events e on e.event_id = c.event_id${whereSql(where)} order by c.occurred_at desc, c.seq desc limit 1) l` +
-        whereSql(outer);
-      const res = await this.pool.query(sql, params);
-      return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
     }
     const where = eventWhere(rest, params, "e");
     where.unshift("e.item_id = x.item_id");
@@ -565,9 +662,15 @@ export class PostgresBackend implements TableBackend {
     }));
   }
 
-  /** The rig field leaderboard (rig-metrics fieldLeaderboard), worked out in the database. */
+  /** The rig field leaderboard (rig-metrics fieldLeaderboard), from the per-rig summaries when they are ready. */
   async fieldBoard(rigIds: string[]): Promise<FieldBoardRow[]> {
     if (!rigIds.length) return [];
+    if (await this.summaries.usable()) return readBoard(this.pool, rigIds);
+    return this.fieldBoardRaw(rigIds);
+  }
+
+  /** The rig field leaderboard replayed from every rig's whole history, in the database. */
+  private async fieldBoardRaw(rigIds: string[]): Promise<FieldBoardRow[]> {
     const sql = `
       with steps as (
         select e.item_id, e.occurred_at::timestamptz as t, 0 as src, e._seq as seq,
@@ -714,9 +817,18 @@ export class PostgresBackend implements TableBackend {
       await this.tx(async (client) => {
         await lockEvents(client, [trimmed]);
         const old = await this.eventPlaces(client, [trimmed]);
+        const before = await eventKeys(client, [trimmed]);
         await applyTotals(client, "e.event_id = $1", [trimmed], -1);
         await del(client);
         await refreshFo(client, old);
+        await summaries.itemsChanged(client, before.map((r) => r.item_id));
+      });
+    } else if (tab === "qc_checks") {
+      await this.tx(async (client) => {
+        await lockChecks(client, [trimmed]);
+        const res = await client.query<{ item_id: string }>("select item_id from qc_checks where check_id = $1", [trimmed]);
+        await del(client);
+        await summaries.qcChanged(client, res.rows.map((r) => r.item_id));
       });
     } else if (tab === "items") {
       await this.tx((client) => this.itemWrite(client, [trimmed], () => "", async () => void (await del(client))));
@@ -740,6 +852,7 @@ export class PostgresBackend implements TableBackend {
       await client.query("delete from lost_notes where item_id = $1", [itemId]);
       await client.query("delete from lost_attachments where item_id = $1", [itemId]);
       const it = await client.query("delete from items where item_id = $1", [itemId]);
+      await summaries.itemsChanged(client, [itemId]);
       return { deletedItems: it.rowCount ?? 0, deletedEvents: ev.rowCount ?? 0 };
     });
   }
