@@ -4,6 +4,7 @@ import type { SwitchingBackend } from "./switching";
 import { EventTotals } from "./event-totals";
 import { FoCheckouts } from "./fo-checkouts";
 import { ItemSummaries } from "./item-summaries";
+import { ReceiptHeads } from "./receipt-heads";
 
 /**
  * Moving the data from Supabase to Replit's database (PostgreSQL) without losing anything.
@@ -414,6 +415,8 @@ export class Mover {
       await FoCheckouts.markStale(this.pool);
       // ...and without their per-item summaries (newest events, rig leaderboard): rebuilt the same way.
       await ItemSummaries.markStale(this.pool);
+      // ...and without their receipt rows (Receipts page): rebuilt the same way.
+      await ReceiptHeads.markStale(this.pool);
       const total = report.reduce((s, r) => s + r.replit, 0);
       await this.sw.switchTo("postgres", by, `${total} rows copied and checked`);
       this.job.heldMs = Date.now() - heldAt;

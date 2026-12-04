@@ -84,6 +84,67 @@ create table if not exists "event_totals_state" (
   "built_gen" integer not null default 0,
   "built_at" text not null default ''
 );
+-- Receipts (one per handover batch), kept by the app in the same transaction as every event write
+-- (src/lib/store/receipt-heads.ts), so the Receipts page never looks for each batch's first event itself.
+-- One row per batch and item type (type_bit: 1 SD card, 2 rig, 4 mobile, 8 power bank, 16 item not in items):
+-- the first event of that type in the batch (its columns, and its _seq as head_seq), how many events of that
+-- type the batch has (n), their item ids in lower case (item_ids, chr(1) between them), the bits of the types
+-- whose first event comes earlier in the batch (earlier) and how many types the batch has (types).
+-- receipt_heads_state: the rows are trusted only while built_gen = gen (a rebuild sets it).
+create table if not exists "receipt_heads" (
+  "batch_id" text not null,
+  "type_bit" smallint not null,
+  "earlier" smallint not null,
+  "types" smallint not null,
+  "n" integer not null,
+  "head_seq" bigint not null,
+  "item_ids" text not null,
+  "event_id" text not null,
+  "item_id" text not null,
+  "action" text not null,
+  "from_person" text not null,
+  "to_person" text not null,
+  "hub" text not null,
+  "status_after" text not null,
+  "occurred_at" text not null,
+  "recorded_at" text not null,
+  "recorded_by" text not null,
+  "note" text not null,
+  "from_id" text not null,
+  "to_id" text not null,
+  "from_hub" text not null,
+  primary key ("batch_id", "type_bit")
+);
+create index if not exists receipt_heads_time_idx on "receipt_heads" (occurred_at desc, head_seq) include (type_bit, earlier, batch_id);
+-- The text the Receipts search looks in, one row per receipt_heads row, in lower case (chr(1) between the
+-- parts): batch id, from / to person, recorded by, note and the item ids. Narrow, so a search reads little.
+create table if not exists "receipt_search" (
+  "batch_id" text not null,
+  "type_bit" smallint not null,
+  "doc" text not null,
+  primary key ("batch_id", "type_bit")
+);
+-- How many receipt_heads rows there are per filter-list combination (the Receipts page's counts and filter
+-- choices without reading every receipt); kept in the same statement as receipt_heads.
+create table if not exists "receipt_groups" (
+  "type_bit" smallint not null,
+  "earlier" smallint not null,
+  "action" text not null,
+  "from_hub" text not null,
+  "hub" text not null,
+  "from_id" text not null,
+  "to_id" text not null,
+  "from_person" text not null,
+  "to_person" text not null,
+  "n" integer not null,
+  primary key ("type_bit", "earlier", "action", "from_hub", "hub", "from_id", "to_id", "from_person", "to_person")
+);
+create table if not exists "receipt_heads_state" (
+  "id" integer primary key,
+  "gen" integer not null default 1,
+  "built_gen" integer not null default 0,
+  "built_at" text not null default ''
+);
 
 -- Every FO check-out (check_out with status_after with_fo) and when the item next moved (next_at / next_seq:
 -- its first later non-correction event; null while still out), kept up to date by the app in the same

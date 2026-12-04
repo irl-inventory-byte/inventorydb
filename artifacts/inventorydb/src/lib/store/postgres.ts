@@ -20,6 +20,8 @@ import { FoCheckouts, lockEvents, lockItems, refreshFo, type FoChange } from "./
 import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
 import { readBoard } from "./rig-board";
 
+import { ReceiptHeads, batchesOf, refreshBatches, typeMask } from "./receipt-heads";
+
 /**
  * Replit's own PostgreSQL database (DATABASE_URL): the same tables and columns as Supabase (db/schema.sql).
  *
@@ -32,6 +34,7 @@ import { readBoard } from "./rig-board";
  * (event-totals.ts) and per-item summaries (item-summaries.ts) are kept in step in the same transactions.
  */
 const CHUNK = 500; // rows per insert statement (well under Postgres's 65,535 parameter limit)
+const SEARCH_LOOKUP_MAX = 20_000; // Receipts search: up to this many matching batches are looked up by id
 
 const tabs = Object.keys(TABS) as TabName[];
 const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
@@ -180,6 +183,8 @@ export class PostgresBackend implements TableBackend {
   readonly totals: EventTotals;
   /** FO check-outs and how long each lasted, for field usage (see fo-checkouts.ts). */
   readonly fo: FoCheckouts;
+  /** One row per receipt, for the Receipts page (see receipt-heads.ts). */
+  readonly receiptHeads: ReceiptHeads;
   /** Each item's newest events and the rig leaderboard, kept per item (see item-summaries.ts). */
   readonly summaries: ItemSummaries;
 
@@ -187,6 +192,7 @@ export class PostgresBackend implements TableBackend {
     this.totals = new EventTotals(pool);
     this.fo = new FoCheckouts(pool);
     this.summaries = new ItemSummaries(pool);
+    this.receiptHeads = new ReceiptHeads(pool);
   }
 
   /**
@@ -228,6 +234,8 @@ export class PostgresBackend implements TableBackend {
       await applyTotals(client, "e.item_id = any($1)", [changed], 1);
       // The rig leaderboard only counts rigs.
       await summaries.typesChanged(client, changed);
+      // Receipts are split by item type too: the batches these items are in are worked out again.
+      await refreshBatches(client, await batchesOf(client, "e.item_id = any($1)", [changed]));
     }
   }
 
@@ -248,13 +256,19 @@ export class PostgresBackend implements TableBackend {
         const old = onConflict === "update" ? await this.eventPlaces(client, ids) : [];
         const before = onConflict === "update" ? await eventKeys(client, ids) : [];
         // An updated event first leaves the totals it was in (no-op for new events), then joins its new ones.
-        if (onConflict === "update") await applyTotals(client, "e.event_id = any($1)", [ids], -1);
+        // Receipts: the batches the events were in (an edit could move one) and are in now.
+        const batches = rows.map((r) => String(r.batch_id ?? ""));
+        if (onConflict === "update") {
+          await applyTotals(client, "e.event_id = any($1)", [ids], -1);
+          batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
+        }
         await this.insert(client, tab, rows, onConflict);
         await applyTotals(client, "e.event_id = any($1)", [ids], 1);
         await refreshFo(client, [...old, ...(await this.eventPlaces(client, ids))]);
         // Item summaries after the FO check-outs: their per-item locks are always taken in that order.
         if (onConflict === "update") await summaries.eventsWritten(client, ids, before);
         else await summaries.eventsAdded(client, ids);
+        await refreshBatches(client, batches);
       });
       return;
     }
@@ -723,10 +737,154 @@ export class PostgresBackend implements TableBackend {
   }
 
   /**
-   * One page of receipts. A batch's head is its first visible event (no visible event of the batch with a
-   * lower _seq); index events (batch_id, _seq) keeps that check cheap.
+   * One page of receipts, from the receipt rows the app keeps (receipt-heads.ts); while those are being
+   * rebuilt, straight from the events (receiptsFromEvents, same answer, slow).
    */
   async receipts(q: ReceiptQuery): Promise<ReceiptPage> {
+    if (!(await this.receiptHeads.usable())) return this.receiptsFromEvents(q);
+    const mask = typeMask(q.itemTypes);
+    const empty = (l?: string[]) => l !== undefined && l.length === 0;
+    if (!mask) return { total: 0, rows: [], groups: [] };
+    // A batch's receipt for this login: the row of a visible type with no visible type earlier in the batch.
+    // Written as lists of values (not bit tests) so the planner can estimate how many rows match.
+    const bits = [1, 2, 4, 8, 16].filter((b) => b & mask);
+    const earlier = Array.from({ length: 32 }, (_, e) => e).filter((e) => (e & mask) === 0);
+    const head = (a: string) => `${a}.type_bit in (${bits.join(", ")}) and ${a}.earlier in (${earlier.join(", ")})`;
+    const nothing = [q.actions, q.anyHubs, q.people, q.names, q.batchIds].some(empty);
+    const noGroups = empty(q.pool.batchIds);
+    const cols = RECEIPT_GROUP_COLS.map(ident).join(", ");
+    const limit = Math.max(0, Math.floor(q.limit));
+    const offset = Math.max(0, Math.floor(q.offset));
+
+    /** SQL conditions on receipt_heads (or receipt_groups) `h`; `full` adds those receipt_groups lacks. */
+    const conditions = (params: unknown[], full: boolean) => {
+      const p = (v: unknown) => {
+        params.push(v);
+        return `$${params.length}`;
+      };
+      const f = [head("h")];
+      if (q.actions) f.push(`h.action = any(${p(q.actions)})`);
+      if (q.anyHubs) {
+        const v = p(q.anyHubs);
+        f.push(`(h.hub = any(${v}) or h.from_hub = any(${v}))`);
+      }
+      if (q.people) {
+        const v = p(q.people);
+        f.push(`(h.from_id = any(${v}) or h.to_id = any(${v}))`);
+      }
+      if (q.names) {
+        const v = p(q.names);
+        f.push(`(btrim(h.from_person) = any(${v}) or btrim(h.to_person) = any(${v}))`);
+      }
+      if (!full) return f;
+      if (q.since !== undefined) f.push(`h.occurred_at >= ${p(q.since)}`);
+      if (q.until !== undefined) f.push(`h.occurred_at < ${p(q.until)}`);
+      if (q.batchIds) f.push(`h.batch_id = any(${p(q.batchIds)})`);
+      if (q.notBatchIds?.length) f.push(`not (h.batch_id = any(${p(q.notBatchIds)}))`);
+      if (q.text) {
+        const v = p(q.text);
+        const has = (c: string) => `strpos(lower(${c}), ${v}) > 0`;
+        // Item ids: this row's, and (for a batch of several types) those of the batch's other visible types.
+        f.push(
+          `(${["h.batch_id", "h.from_person", "h.to_person", "h.recorded_by", "h.note"].map(has).join(" or ")}` +
+            ` or strpos(h.item_ids, ${v}) > 0` +
+            ` or (h.types > 1 and exists (select 1 from receipt_heads x where x.batch_id = h.batch_id` +
+            ` and x.type_bit in (${bits.join(", ")}) and x.type_bit <> h.type_bit and strpos(x.item_ids, ${v}) > 0)))`,
+        );
+      }
+      return f;
+    };
+    const items = `(select sum(x.n) from receipt_heads x where x.batch_id = h.batch_id and x.type_bit in (${bits.join(", ")}))::int as items`;
+    const headCols = EVENT_COLS.replace(/\be\./g, "h.");
+    const toPage = (rows: Record<string, unknown>[]) => rows.map((r) => ({ head: this.toRow("events", r), items: Number(r.items) }));
+
+    // Filter choices: from receipt_groups, less the receipts left out of the pool (a short list of deleted
+    // ones); or, when the pool is a list of batches, from those receipts.
+    const groupsRead = async (): Promise<Row[]> => {
+      if (noGroups) return [];
+      const params: unknown[] = [];
+      let sql: string;
+      if (q.pool.batchIds) {
+        params.push(q.pool.batchIds);
+        const not = q.pool.notBatchIds?.length ? ` and not (h.batch_id = any($${params.push(q.pool.notBatchIds)}))` : "";
+        sql = `select distinct ${cols} from receipt_heads h where ${head("h")} and h.batch_id = any($1)${not}`;
+      } else {
+        const out = q.pool.notBatchIds?.length
+          ? ` union all select ${cols}, -count(*) from receipt_heads h where ${head("h")} and h.batch_id = any($${params.push(q.pool.notBatchIds)}) group by ${cols}`
+          : "";
+        sql = `select ${cols} from (select ${cols}, sum(h.n) as n from receipt_groups h where ${head("h")} group by ${cols}${out}) x
+               group by ${cols} having sum(n) > 0`;
+      }
+      const res = await this.pool.query(sql, params);
+      return res.rows.map((r: Record<string, unknown>) => Object.fromEntries(RECEIPT_GROUP_COLS.map((c) => [c, String(r[c] ?? "")])));
+    };
+
+    const pageRead = async (): Promise<{ total: number; rows: ReceiptPage["rows"] }> => {
+      if (nothing) return { total: 0, rows: [] };
+      // Text, dates or a list of batches: the matching receipts are found once, then counted and paged.
+      if (q.text || q.since !== undefined || q.until !== undefined || q.batchIds) {
+        const params: unknown[] = [];
+        const where = conditions(params, true);
+        // A search first finds the batches whose text (receipt_search, narrow) contains it; the exact test
+        // (which field, which item types) is then done on those batches' receipts, looked up by batch id.
+        // A search matching very many batches (a letter or two) tests every receipt instead.
+        if (q.text) {
+          const found = await this.pool.query<{ batch_id: string }>(
+            `select distinct s.batch_id from receipt_search s where s.type_bit in (${bits.join(", ")}) and strpos(s.doc, $1) > 0
+             limit ${SEARCH_LOOKUP_MAX + 1}`,
+            [q.text],
+          );
+          if (!found.rows.length) return { total: 0, rows: [] };
+          if (found.rows.length <= SEARCH_LOOKUP_MAX) where.push(`h.batch_id = any($${params.push(found.rows.map((r) => r.batch_id))})`);
+        }
+        const res = await this.pool.query<{ total: string; rows: Record<string, unknown>[] }>(
+          `with m as materialized (select h.batch_id, h.type_bit, h.occurred_at, h.head_seq from receipt_heads h where ${where.join(" and ")})
+           select (select count(*) from m)::text as total,
+             (select coalesce(json_agg(r order by r.occurred_at desc, r.head_seq), '[]') from (
+               select ${headCols}, h.head_seq, ${items}
+               from (select * from m order by occurred_at desc, head_seq limit ${limit} offset ${offset}) k
+               join receipt_heads h on h.batch_id = k.batch_id and h.type_bit = k.type_bit) r) as rows`,
+          params,
+        );
+        return { total: Number(res.rows[0].total), rows: toPage(res.rows[0].rows) };
+      }
+      // Otherwise the count comes from receipt_groups (less the left-out receipts), and the page from the
+      // receipts in time order, read from whichever end is nearer.
+      const params: unknown[] = [];
+      const where = conditions(params, false);
+      const not = q.notBatchIds?.length ? `$${params.push(q.notBatchIds)}` : "";
+      const totalRes = await this.pool.query<{ n: string }>(
+        `select ((select coalesce(sum(h.n), 0) from receipt_groups h where ${where.join(" and ")})` +
+          (not ? ` - (select count(*) from receipt_heads h where ${where.join(" and ")} and h.batch_id = any(${not}))` : "") +
+          `)::text as n`,
+        params,
+      );
+      const total = Number(totalRes.rows[0].n);
+      if (offset >= total || !limit) return { total, rows: [] };
+      const back = offset > total / 2;
+      const take = back ? Math.min(limit, total - offset) : limit;
+      const skip = back ? Math.max(0, total - offset - limit) : offset;
+      const order = back ? "occurred_at, head_seq desc" : "occurred_at desc, head_seq";
+      const filter = [...where, ...(not ? [`not (h.batch_id = any(${not}))`] : [])].join(" and ");
+      const res = await this.pool.query(
+        `select ${headCols}, ${items}
+         from (select h.batch_id, h.type_bit from receipt_heads h where ${filter} order by ${order} limit ${take} offset ${skip}) k
+         join receipt_heads h on h.batch_id = k.batch_id and h.type_bit = k.type_bit
+         order by h.occurred_at desc, h.head_seq`,
+        params,
+      );
+      return { total, rows: toPage(res.rows) };
+    };
+
+    const [page, groups] = await Promise.all([pageRead(), groupsRead()]);
+    return { ...page, groups };
+  }
+
+  /**
+   * One page of receipts, straight from the events (used until the receipt rows are rebuilt). A batch's head is its first visible event (no visible event of the batch with a
+   * lower _seq); index events (batch_id, _seq) keeps that check cheap.
+   */
+  async receiptsFromEvents(q: ReceiptQuery): Promise<ReceiptPage> {
     const empty = (l?: string[]) => l !== undefined && l.length === 0;
     const params: unknown[] = [];
     const p = (v: unknown) => {
@@ -821,9 +979,11 @@ export class PostgresBackend implements TableBackend {
         const old = await this.eventPlaces(client, [trimmed]);
         const before = await eventKeys(client, [trimmed]);
         await applyTotals(client, "e.event_id = $1", [trimmed], -1);
+        const batches = await batchesOf(client, "e.event_id = $1", [trimmed]);
         await del(client);
         await refreshFo(client, old);
         await summaries.itemsChanged(client, before.map((r) => r.item_id));
+        await refreshBatches(client, batches);
       });
     } else if (tab === "qc_checks") {
       await this.tx(async (client) => {
@@ -846,6 +1006,7 @@ export class PostgresBackend implements TableBackend {
       const found = await client.query("select 1 from items where item_id = $1", [itemId]);
       if (!found.rowCount) throw new Error("Item not found. Nothing was deleted.");
       await applyTotals(client, "e.item_id = $1", [itemId], -1);
+      const batches = await batchesOf(client, "e.item_id = $1", [itemId]);
       const ev = await client.query("delete from events where item_id = $1", [itemId]);
       await lockItems(client, [itemId]);
       await client.query("delete from fo_checkouts where item_id = $1", [itemId]);
@@ -855,6 +1016,7 @@ export class PostgresBackend implements TableBackend {
       await client.query("delete from lost_attachments where item_id = $1", [itemId]);
       const it = await client.query("delete from items where item_id = $1", [itemId]);
       await summaries.itemsChanged(client, [itemId]);
+      await refreshBatches(client, batches);
       return { deletedItems: it.rowCount ?? 0, deletedEvents: ev.rowCount ?? 0 };
     });
   }

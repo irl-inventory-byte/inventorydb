@@ -7,6 +7,11 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 **How to apply:**
 - Totals only compress ~7x (about one row per handover batch); summaries keyed by batch or person won't shrink much further.
 - To prove a change kept the numbers, diff page text between the pre-change code (git archive into /tmp; git worktree is blocked) and the new code with the same signed-in cookie; restart both servers first, the dashboard page cache serves results up to 10 min old.
+- Receipts page (one receipt per batch) uses the same pattern: app-kept rows per batch+type, a per-filter-combo count table, and a narrow lower-case search-text table. Lessons from the 15M load test:
+  - "Count + page + filter choices" over 2.8M receipt rows in one JSON query took 10–30 s; the counts must come from a small summary table and paging from a covering time index (read from the nearer end).
+  - The planner guesses strpos() matches ~5% of rows, so a search joined in one query runs per-row subplans over every receipt (4 s). Find matching batch ids first in their own query, then look them up by id.
+  - A one-letter search still scans everything (~4 s at 15M); accepted.
+- Load tests: copy events with an `LT{k}-` prefix on event/batch ids; long DB jobs need a background shell with keep_alive (a `&` subshell dies). Delete + VACUUM FULL afterwards takes a while at 15M.
 - Accepted differences: filter-option ties, tie order inside equal counts, the 100,000-row cap on the monthly Movements sheet.
 - Per-item summaries can be rebuilt without a table lock if every save takes the item's lock after writing and before updating them; a save that reads a row's old owner (QC result, event) must lock that row id first, and take all its item locks in one sorted call, or concurrent moves corrupt counts / deadlock. Size rebuild pieces by elapsed time, not item count (items range from tens to thousands of events).
 - `col = any($1)` with a single value hides an ordered index from the planner: one person's newest-50 page went 7 ms → 200+ s at 15M. Use `=` for one value on paged/ordered reads.

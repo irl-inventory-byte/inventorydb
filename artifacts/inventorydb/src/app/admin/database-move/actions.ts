@@ -40,6 +40,15 @@ export async function rebuildTotals() {
   redirect("/admin/database-move");
 }
 
+/** Work out every receipt again from the events, in the background (see lib/store/receipt-heads.ts). */
+export async function rebuildReceipts() {
+  await requireDatabaseMoveOwner();
+  const sw = getSwitching();
+  if (!sw) redirect("/admin/database-move?error=nodb");
+  void sw.postgres.receiptHeads.rebuild({ force: true }).catch(() => undefined);
+  redirect("/admin/database-move");
+}
+
 /** Work out every item's summaries (newest events, rig leaderboard) again, in the background (lib/store/item-summaries.ts). */
 export async function rebuildSummaries() {
   await requireDatabaseMoveOwner();

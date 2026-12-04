@@ -4,7 +4,7 @@ import { currentJob } from "@/lib/store/move";
 import { formatIst } from "@/lib/time";
 import styles from "../admin.module.css";
 import BackLink from "../../BackLink";
-import { checkNow, copyNow, rebuildSummaries, rebuildTotals, switchNow } from "./actions";
+import { checkNow, copyNow, rebuildReceipts, rebuildSummaries, rebuildTotals, switchNow } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +29,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
   const totals = onReplit ? await sw.postgres.totals.status() : null;
   const fo = onReplit ? await sw.postgres.fo.status() : null;
   const sums = onReplit ? await sw.postgres.summaries.status() : null;
+  const receipts = onReplit ? await sw.postgres.receiptHeads.status() : null;
 
   return (
     <main className={styles.pageWide}>
@@ -155,6 +156,35 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
           <form action={rebuildSummaries}>
             <button type="submit" disabled={!!sums.rebuilding}>
               Rebuild summaries
+            </button>
+          </form>
+        </section>
+      )}
+
+      {receipts && (
+        <section style={{ marginTop: 28 }}>
+          {receipts.rebuilding && !running && !totals?.rebuilding && <meta httpEquiv="refresh" content="5" />}
+          <h2>Receipts list</h2>
+          <p className={styles.muted}>
+            The Receipts page reads one ready-made row per handover, which every save, edit and delete keeps up to
+            date, instead of looking through every movement.
+          </p>
+          <p>
+            <strong>Status:</strong>{" "}
+            {receipts.rebuilding
+              ? `rebuilding, ${receipts.rebuilding.done} of ${receipts.rebuilding.total} parts done`
+              : receipts.ready
+                ? `ready${receipts.builtAt ? `, last rebuilt ${formatIst(receipts.builtAt)} IST` : ""}`
+                : "not ready: the Receipts page reads every movement (slow) until a rebuild finishes"}
+          </p>
+          {receipts.lastError && <p className={styles.error}>{receipts.lastError}</p>}
+          <p className={styles.muted}>
+            <strong>Rebuild</strong>: works out every receipt again from the movements, a few thousand handovers at a
+            time. Each part holds new saves for a moment (they wait, nothing is refused).
+          </p>
+          <form action={rebuildReceipts}>
+            <button type="submit" disabled={!!receipts.rebuilding}>
+              Rebuild receipts
             </button>
           </form>
         </section>
