@@ -9,6 +9,14 @@ import type { Pool, PoolClient } from "pg";
  * to events (and to an item's type, which totals are also split by); there are no database triggers, since
  * Publish drops them.
  *
+ * Coarser copies of them (COPIES) answer the counts pages run most without adding up every hour's rows: an
+ * all-time copy of each (no hour), and per-day senders and receivers (event_totals_days_from / _to: day, action,
+ * status, item type and one person; hourly rows barely shrink when added up by day, since each handover batch
+ * has its own sender-receiver pair, but one person's rows do). Every change to an hourly table is made to its
+ * copies in the same statement, by the same amounts, so each copy always equals the hourly rows added up.
+ * `copies_built` in the state row says the copies have been filled from the hourly tables (on first use, after
+ * each full rebuild, and after the regular check repairs anything); until then counts add up the hourly rows.
+ *
  * `event_totals_state` says whether the totals can be trusted: anything that writes events behind the app's
  * back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes for that gen, pages count the
  * events directly (correct, just slow). A rebuild goes one day of history at a time; each day briefly holds
@@ -44,11 +52,40 @@ export const TOTAL_COLS = [
 ] as const;
 export type TotalCol = (typeof TOTAL_COLS)[number];
 
-/** Smallest first: a count uses the first table that has every column it needs. */
-export const TOTAL_TABLES: { table: string; cols: readonly TotalCol[] }[] = [
-  { table: "event_totals_hubs", cols: ["action", "status_after", "hub", "from_hub", "item_type"] },
-  { table: "event_totals", cols: TOTAL_COLS },
+/** Smallest first: a count uses the first table that has every column it needs. `all`: its all-time copy. */
+export const TOTAL_TABLES: { table: string; all: string; cols: readonly TotalCol[] }[] = [
+  { table: "event_totals_hubs", all: "event_totals_hubs_all", cols: ["action", "status_after", "hub", "from_hub", "item_type"] },
+  { table: "event_totals", all: "event_totals_all", cols: TOTAL_COLS },
 ];
+
+/** Per-day copies (column `day`, YYYY-MM-DD) of some of event_totals' columns: a count over whole days uses one. */
+export const DAY_TABLES: { table: string; cols: readonly TotalCol[] }[] = [
+  { table: "event_totals_days_from", cols: ["action", "status_after", "item_type", "from_id", "from_person"] },
+  { table: "event_totals_days_to", cols: ["action", "status_after", "item_type", "to_id", "to_person"] },
+];
+
+/** Every copy of an hourly table (`source`): all-time ones, then per-day ones. */
+const COPIES: { source: string; table: string; day: boolean; cols: readonly TotalCol[] }[] = [
+  ...TOTAL_TABLES.map((t) => ({ source: t.table, table: t.all, day: false, cols: t.cols })),
+  ...DAY_TABLES.map((t) => ({ source: "event_totals", table: t.table, day: true, cols: t.cols })),
+];
+
+/** `n` of the rows of `source` (with hour and the copy's columns), added up into the copy's groups. */
+const copySelect = (c: (typeof COPIES)[number], source: string, n: string) => {
+  const sel = [...(c.day ? ["substr(hour, 1, 10)"] : []), ...c.cols];
+  const pos = sel.map((_, i) => i + 1).join(", ");
+  return `select ${sel.join(", ")}, sum(${n}) from ${source} group by ${pos}`;
+};
+const copyList = (c: (typeof COPIES)[number]) => [...(c.day ? ["day"] : []), ...c.cols].join(", ");
+
+/** A statement that adds `n` of the rows of `source` (hour, the copy's columns, n) to copy `c`. */
+const addToCopy = (c: (typeof COPIES)[number], source: string, n = "n") => {
+  const list = copyList(c);
+  const pos = list.split(", ").map((_, i) => i + 1).join(", ");
+  return `insert into ${c.table} as t (${list}, n)
+      ${copySelect(c, source, n)} order by ${pos}
+      on conflict (${list}) do update set n = t.n + excluded.n`;
+};
 
 /** A total's value for an event `e` joined to its item `i` (left join: a missing item has type ''). */
 const SOURCE: Record<TotalCol, string> = {
@@ -70,20 +107,25 @@ const HOUR_SQL = "substr(e.occurred_at, 1, 13)";
 
 /**
  * Adds (sign 1) or takes away (sign -1) the events matching `cond` (SQL on events `e`, with `params`) to or
- * from both totals tables. Call it inside the transaction that writes those events: after inserting them,
+ * from both totals tables and their copies. Call it inside the transaction that writes those events: after inserting them,
  * or before deleting them; around an update, take away before and add after.
  */
 export async function applyTotals(db: Db, cond: string, params: unknown[], sign: 1 | -1): Promise<void> {
   const fine = TOTAL_COLS.map((c) => `${SOURCE[c]} as ${c}`).join(", ");
   const groupAll = TOTAL_COLS.map((_, i) => i + 2).join(", ");
-  const statements = TOTAL_TABLES.map(({ table, cols }) => {
-    const list = ["hour", ...cols].join(", ");
-    return `${table} as (
+  const statements = [
+    ...TOTAL_TABLES.map(({ table, cols }) => {
+      const list = ["hour", ...cols].join(", ");
+      return `${table} as (
       insert into ${table} as t (${list}, n)
       select ${list}, sum(n) from agg group by ${list} order by ${list}
       on conflict (${list}) do update set n = t.n + excluded.n
       returning 1)`;
-  });
+    }),
+    ...COPIES.map((c) => `${c.table} as (
+      ${addToCopy(c, "agg")}
+      returning 1)`),
+  ];
   await db.query(
     `with agg as (
        select ${HOUR_SQL} as hour, ${fine}, ${sign} * count(*)::int as n
@@ -124,8 +166,16 @@ export function wholeHours(since?: string, until?: string): { from?: string; to?
   return { from, to };
 }
 
+/** Which totals a count may use: the hourly tables (ready), and their copies too (copies). */
+export interface TotalsUse {
+  ready: boolean;
+  copies: boolean;
+}
+
 export interface TotalsStatus {
   ready: boolean;
+  /** the copies have been filled (see copies_built) */
+  copiesBuilt: boolean;
   builtAt: string;
   /** a rebuild running in this server process */
   rebuilding: { startedAt: string; done: number; total: number } | null;
@@ -135,14 +185,17 @@ export interface TotalsStatus {
 
 const LOCK_KEY = 815_204_771; // advisory lock: one rebuild at a time, across server processes
 const CHECK_EVERY_MS = 10 * 60_000;
+/** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
+const FIRST_CHECK_AFTER_MS = 2 * 60_000;
 
 /** Whether the totals are usable, rebuilding them, and a regular check of the last two days. */
 export class EventTotals {
   private rebuildRun: Promise<void> | null = null;
+  private fillRun: Promise<void> | null = null;
   private progress: TotalsStatus["rebuilding"] = null;
   private lastError = "";
   private lastRepair = "";
-  private lastCheck = 0;
+  private lastCheck = Date.now() - CHECK_EVERY_MS + FIRST_CHECK_AFTER_MS;
   private checking = false;
   /** An automatic rebuild that waited for another process's rebuild has nothing left to do. */
   private skipIfReady = true;
@@ -156,42 +209,52 @@ export class EventTotals {
   }
 
   /**
-   * Called before each count: when the totals are not ready, a rebuild starts in the background and false is
-   * returned (count the events directly). Every 10 minutes the last two days are also checked.
+   * Called before each count: when the totals are not ready, a rebuild starts in the background and ready is
+   * false (count the events directly); when the copies are not filled yet, that starts in the
+   * background and copies is false (add up the hourly rows). Every 10 minutes (the first time 2 minutes after
+   * the server starts) the last two days are checked.
    */
-  async usable(): Promise<boolean> {
+  async usable(): Promise<TotalsUse> {
     let ok = false;
+    let all = false;
     try {
-      ok = await this.ready();
+      const res = await this.pool.query<{ ok: boolean; copies_built: boolean }>(
+        "select gen = built_gen as ok, copies_built from event_totals_state where id = 1",
+      );
+      ok = res.rows[0]?.ok === true;
+      all = res.rows[0]?.copies_built === true;
     } catch (err) {
       // e.g. the tables are not there yet (schema not applied): count the events directly.
       this.lastError = String(err instanceof Error ? err.message : err);
-      return false;
+      return { ready: false, copies: false };
     }
     if (!ok) {
       void this.rebuild().catch(() => undefined);
-      return false;
+      return { ready: false, copies: false };
     }
+    if (!all && !this.rebuildRun) void this.fillCopies().catch(() => undefined);
     if (Date.now() - this.lastCheck > CHECK_EVERY_MS) {
       this.lastCheck = Date.now();
       void this.checkRecent().catch((err) => console.error("[event totals] check failed:", err));
     }
-    return true;
+    return { ready: true, copies: all };
   }
 
   async status(): Promise<TotalsStatus> {
     let ready = false;
+    let copiesBuilt = false;
     let builtAt = "";
     try {
-      const res = await this.pool.query<{ ok: boolean; built_at: string }>(
-        "select gen = built_gen as ok, built_at from event_totals_state where id = 1",
+      const res = await this.pool.query<{ ok: boolean; copies_built: boolean; built_at: string }>(
+        "select gen = built_gen as ok, copies_built, built_at from event_totals_state where id = 1",
       );
       ready = res.rows[0]?.ok === true;
+      copiesBuilt = res.rows[0]?.copies_built === true;
       builtAt = res.rows[0]?.built_at ?? "";
     } catch (err) {
       this.lastError = String(err instanceof Error ? err.message : err);
     }
-    return { ready, builtAt, rebuilding: this.progress, lastError: this.lastError, lastRepair: this.lastRepair };
+    return { ready, copiesBuilt, builtAt, rebuilding: this.progress, lastError: this.lastError, lastRepair: this.lastRepair };
   }
 
   /** The totals no longer match (events were written without updating them): pages stop using them. */
@@ -272,6 +335,9 @@ export class EventTotals {
           await this.rebuildPiece(from, to);
           this.progress.done++;
         }
+        // The copies were kept equal to the hourly tables throughout; filling them again from the rebuilt
+        // hours also mends any drift between the two.
+        await this.fillCopiesNow();
         const res = await this.pool.query(
           "update event_totals_state set built_gen = $1, built_at = $2 where id = 1 and gen = $1",
           [gen, new Date().toISOString()],
@@ -286,6 +352,52 @@ export class EventTotals {
     } finally {
       this.skipIfReady = true;
     }
+  }
+
+  /** Fill the copies from the hourly tables, in the background; one at a time per process. */
+  fillCopies(): Promise<void> {
+    if (!this.fillRun) {
+      this.fillRun = this.withRecountLock(true, async () => {
+        const st = await this.pool.query<{ copies_built: boolean }>("select copies_built from event_totals_state where id = 1");
+        if (st.rows[0]?.copies_built) return; // another process (or a rebuild) filled them meanwhile
+        await this.fillCopiesNow();
+      })
+        .then(() => undefined)
+        .catch((err) => {
+          this.lastError = String(err instanceof Error ? err.message : err);
+          console.error("[event totals] filling the totals' copies failed:", err);
+          throw err;
+        })
+        .finally(() => {
+          this.fillRun = null;
+        });
+    }
+    return this.fillRun;
+  }
+
+  /**
+   * Replace the copies with the hourly rows added up, and mark them filled. Holds the recount lock
+   * (caller) and saves (a few seconds at months of 5 lakh events a day), so no save is counted twice or missed.
+   */
+  private async fillCopiesNow(): Promise<void> {
+    const started = Date.now();
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("lock table events, items in share mode");
+      for (const c of COPIES) {
+        await client.query(`delete from ${c.table}`);
+        await client.query(`insert into ${c.table} (${copyList(c)}, n) ${copySelect(c, c.source, "n")} having sum(n) <> 0`);
+      }
+      await client.query("update event_totals_state set copies_built = true where id = 1");
+      await client.query("commit");
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+    console.log(`[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s`);
   }
 
   /**
@@ -311,7 +423,16 @@ export class EventTotals {
         eventCond.push(`e.occurred_at < $${params.length}`);
       }
       const where = (c: string[]) => (c.length ? c.join(" and ") : "true");
-      for (const { table } of TOTAL_TABLES) await client.query(`delete from ${table} where ${where(hourCond)}`, params);
+      // The hours' old totals leave the copies too (the recount adds the new ones to both).
+      for (const { table, cols } of TOTAL_TABLES) {
+        const copies = COPIES.filter((c) => c.source === table);
+        await client.query(
+          `with gone as (delete from ${table} where ${where(hourCond)} returning hour, ${cols.join(", ")}, n)
+           ${copies.map((c, i) => `, c${i} as (${addToCopy(c, "gone", "-n")} returning 1)`).join("\n           ")}
+           select 1`,
+          params,
+        );
+      }
       await applyTotals(client, where(eventCond), params, 1);
       await client.query("commit");
     } catch (err) {
@@ -354,12 +475,32 @@ export class EventTotals {
     );
     // Only whole hours can be recounted on their own (a time in another format waits for a full rebuild).
     const hours = res.rows.map((r) => r.hour).filter((h) => /^\d{4}-\d{2}-\d{2}T\d{2}$/.test(h)).sort();
+    // The recount moves the copies by the hourly rows' old values, so if those were wrong the copies would keep
+    // the error: whenever an hour is recounted (or the recent per-day copies differ from the hourly rows), the
+    // copies are refilled from the corrected hourly rows, and not used until then.
+    const copiesOff = hours.length > 0 || (await this.recentCopiesDiffer(since.slice(0, 10)));
+    if (copiesOff) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
     for (const h of hours) await this.rebuildPiece(h, addHours(h, 1));
-    if (hours.length) {
-      this.lastRepair = `${new Date().toISOString()}: recounted ${hours.join(", ")}`;
-      console.warn(`[event totals] recounted hours that did not match: ${hours.join(", ")}`);
+    if (copiesOff) await this.fillCopiesNow();
+    if (hours.length || copiesOff) {
+      const what = [hours.length ? `recounted ${hours.join(", ")}` : "", copiesOff ? "refilled the copies" : ""];
+      this.lastRepair = `${new Date().toISOString()}: ${what.filter(Boolean).join("; ")}`;
+      console.warn(`[event totals] totals did not match: ${what.filter(Boolean).join("; ")}`);
     }
     return hours;
+  }
+
+  /** Whether a per-day copy differs from the hourly rows added up, on `day` (YYYY-MM-DD) or later. */
+  private async recentCopiesDiffer(day: string): Promise<boolean> {
+    // One statement: one snapshot, so a save in progress cannot make a false difference.
+    const checks = COPIES.filter((c) => c.day).map((c) => {
+      const list = copyList(c);
+      return `(select count(*) from (${copySelect(c, `(select * from ${c.source} where hour >= $1) h`, "n")} having sum(n) <> 0) h (${list}, n)
+         full join (select ${list}, n from ${c.table} where day >= $2 and n <> 0) a using (${list})
+         where coalesce(h.n, 0) <> coalesce(a.n, 0))`;
+    });
+    const res = await this.pool.query<{ bad: string }>(`select (${checks.join(" + ")})::bigint as bad`, [day, day]);
+    return Number(res.rows[0]?.bad ?? 0) > 0;
   }
 }
 

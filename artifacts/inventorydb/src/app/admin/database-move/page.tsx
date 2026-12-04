@@ -104,7 +104,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
             {totals.rebuilding
               ? `rebuilding, ${totals.rebuilding.done} of ${totals.rebuilding.total} days done`
               : totals.ready
-                ? `ready${totals.builtAt ? `, last rebuilt ${formatIst(totals.builtAt)} IST` : ""}`
+                ? `ready${totals.builtAt ? `, last rebuilt ${formatIst(totals.builtAt)} IST` : ""}${totals.copiesBuilt ? "" : " (all-time and per-day copies still being filled)"}`
                 : "not ready: pages count every movement (slow) until a rebuild finishes"}
           </p>
           {totals.lastRepair && <p className={styles.muted}>Last fix: {totals.lastRepair}</p>}

@@ -1,10 +1,11 @@
 // Event totals (src/lib/store/event-totals.ts) against a real Postgres (DATABASE_URL); skipped without one.
 // Checks that every kind of save keeps both totals tables equal to the events, also while a rebuild runs,
 // and that an hourly repair and a rebuild running at the same time (two server processes) count each event once.
+// The copies (all-time, per day) must always equal their hourly tables added up.
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { EventTotals, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
+import { DAY_TABLES, EventTotals, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
 
 if (!process.env.DATABASE_URL) {
@@ -46,7 +47,26 @@ async function same(label: string) {
     );
     assert.equal(res.rows[0].bad, 0, `${label}: ${table} differs from the events in ${res.rows[0].bad} groups`);
   }
+  await copiesSame(label);
   console.log(`ok   ${label}`);
+}
+
+/** Each copy equals its hourly table added up: over all time, or per day. */
+async function copiesSame(label: string) {
+  const copies = [
+    ...TOTAL_TABLES.map((t) => ({ source: t.table, table: t.all, day: false, cols: t.cols })),
+    ...DAY_TABLES.map((t) => ({ source: "event_totals", table: t.table, day: true, cols: t.cols })),
+  ];
+  for (const { source, table, day, cols } of copies) {
+    const list = [...(day ? ["day"] : []), ...cols].join(", ");
+    const sel = [...(day ? ["substr(hour, 1, 10) as day"] : []), ...cols].join(", ");
+    const res = await pool.query(
+      `with h as (select ${sel}, sum(n)::bigint as n from ${source} group by ${list} having sum(n) <> 0),
+            a as (select ${list}, n::bigint as n from ${table} where n <> 0)
+       select count(*)::int as bad from h full join a using (${list}) where coalesce(h.n, 0) <> coalesce(a.n, 0)`,
+    );
+    assert.equal(res.rows[0].bad, 0, `${label}: ${table} differs from ${source} in ${res.rows[0].bad} groups`);
+  }
 }
 
 async function cleanup() {
@@ -108,6 +128,47 @@ try {
   await same("repair first, rebuild waiting");
   const again = await a.totals.checkRecent();
   assert.deepEqual(again, [], "nothing left to repair");
+
+  // A repair on its own (no rebuild): wrong hourly rows are recounted and the copies end up matching the
+  // events too, not the old wrong rows; also when only a per-day copy is wrong.
+  await pool.query("update event_totals set n = n + 3 where hour = $1 and ctid = (select ctid from event_totals where hour = $1 limit 1)", [HOUR]);
+  await pool.query("update event_totals_hubs set n = n + 3 where hour = $1 and ctid = (select ctid from event_totals_hubs where hour = $1 limit 1)", [HOUR]);
+  assert.deepEqual(await a.totals.checkRecent(), [HOUR], "the wrong hour is recounted");
+  assert.equal((await a.totals.usable()).copies, true, "copies usable again after the repair");
+  await same("repair alone, copies included");
+  await pool.query("update event_totals_days_to set n = n + 2 where day = $1 and ctid = (select ctid from event_totals_days_to where day = $1 limit 1)", [HOUR.slice(0, 10)]);
+  assert.deepEqual(await a.totals.checkRecent(), [], "no hour to recount when only a copy is wrong");
+  await same("wrong per-day copy refilled");
+  const all = await a.countEvents({}, []);
+  assert.equal(all[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the repairs");
+
+  // First use after the copies were added (or emptied): they are filled from the hourly tables, with saves
+  // going on meanwhile, and counts use them only once filled.
+  await pool.query("update event_totals_state set copies_built = false where id = 1");
+  for (const t of ["event_totals_all", "event_totals_hubs_all", ...DAY_TABLES.map((d) => d.table)]) await pool.query(`delete from ${t}`);
+  assert.equal((await a.totals.usable()).copies, false, "copies not used before they are filled");
+  await Promise.all([a.totals.fillCopies(), b.totals.fillCopies(), save(42), save(43)]);
+  assert.equal((await a.totals.usable()).copies, true, "copies used once filled");
+  await same("copies filled while saving");
+  // Counts read from the copies equal counts straight from the events.
+  const total = await a.countEvents({}, []);
+  const direct = await pool.query("select count(*)::int as n from events");
+  assert.equal(total[0].n, direct.rows[0].n, "all-time count from the copies equals the events");
+  const day = HOUR.slice(0, 10);
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const range = { since: `${day}T00:00:00+05:30`, until: `${next}T00:00:00+05:30`, actions: ["check_out"] };
+  for (const by of [["to_id", "to_person"], ["from_id", "from_person", "day"]] as const) {
+    const fromCopies = await a.countEvents(range, by);
+    const raw = await pool.query(
+      `select ${by.map((d) => (d === "day" ? "substr(occurred_at, 1, 10)" : d)).join(", ")}, count(*)::int as n from events
+       where occurred_at >= $1 and occurred_at < $2 and action = 'check_out' group by ${by.map((_, i) => i + 1).join(", ")}`,
+      [range.since, range.until],
+    );
+    const key = (r: Record<string, unknown>) => by.map((d) => String(r[d] ?? "")).join("|") + `=${r.n}`;
+    const rawKeys = raw.rows.map((r) => key({ ...r, day: r.substr })).sort();
+    assert.deepEqual(fromCopies.map(key).sort(), rawKeys, `a day's counts by ${by.join(", ")} from the copies equal the events`);
+  }
+  console.log("ok   counts from the copies equal the events");
 } finally {
   await cleanup();
   await same("cleaned up");

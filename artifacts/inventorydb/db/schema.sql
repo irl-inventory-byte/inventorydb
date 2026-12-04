@@ -78,6 +78,52 @@ create table if not exists "event_totals_hubs" (
   "n" integer not null,
   primary key ("hour", "action", "status_after", "hub", "from_hub", "item_type")
 );
+-- Copies of those totals, kept equal to the hourly rows added up in the same transactions, so common counts read
+-- fewer rows: event_totals_all / event_totals_hubs_all over all time (no hour); event_totals_days_from / _to per
+-- IST day (YYYY-MM-DD) and sender or receiver.
+create table if not exists "event_totals_all" (
+  "action" text not null,
+  "status_after" text not null,
+  "hub" text not null,
+  "from_hub" text not null,
+  "from_id" text not null,
+  "from_person" text not null,
+  "to_id" text not null,
+  "to_person" text not null,
+  "item_type" text not null,
+  "recorded_by" text not null,
+  "n" integer not null,
+  primary key ("action", "status_after", "hub", "from_hub", "from_id", "from_person", "to_id", "to_person", "item_type", "recorded_by")
+);
+create table if not exists "event_totals_hubs_all" (
+  "action" text not null,
+  "status_after" text not null,
+  "hub" text not null,
+  "from_hub" text not null,
+  "item_type" text not null,
+  "n" integer not null,
+  primary key ("action", "status_after", "hub", "from_hub", "item_type")
+);
+create table if not exists "event_totals_days_from" (
+  "day" text not null,
+  "action" text not null,
+  "status_after" text not null,
+  "item_type" text not null,
+  "from_id" text not null,
+  "from_person" text not null,
+  "n" integer not null,
+  primary key ("day", "action", "status_after", "item_type", "from_id", "from_person")
+);
+create table if not exists "event_totals_days_to" (
+  "day" text not null,
+  "action" text not null,
+  "status_after" text not null,
+  "item_type" text not null,
+  "to_id" text not null,
+  "to_person" text not null,
+  "n" integer not null,
+  primary key ("day", "action", "status_after", "item_type", "to_id", "to_person")
+);
 create table if not exists "event_totals_state" (
   "id" integer primary key,
   "gen" integer not null default 1,
@@ -145,6 +191,8 @@ create table if not exists "receipt_heads_state" (
   "built_gen" integer not null default 0,
   "built_at" text not null default ''
 );
+-- copies_built: the copies have been filled from the hourly tables (afterwards every write keeps them equal).
+alter table "event_totals_state" add column if not exists "copies_built" boolean not null default false;
 
 -- Every FO check-out (check_out with status_after with_fo) and when the item next moved (next_at / next_seq:
 -- its first later non-correction event; null while still out), kept up to date by the app in the same

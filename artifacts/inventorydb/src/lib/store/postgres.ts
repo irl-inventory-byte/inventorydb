@@ -14,7 +14,7 @@ import type {
   TableBackend,
 } from "./backend";
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
-import { EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
+import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
 import { FoCheckouts, lockEvents, lockItems, refreshFo, type FoChange } from "./fo-checkouts";
 
 import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
@@ -199,8 +199,24 @@ export class PostgresBackend implements TableBackend {
    * Run `fn` in one transaction that writes events or items (and so event totals). Both tables are locked
    * first, in the same order as a totals rebuild (EventTotals.rebuildPiece), so a save waits for a rebuild
    * piece instead of deadlocking with it. ROW EXCLUSIVE does not block other saves or any read.
+   *
+   * Two saves can still deadlock on the totals rows (an edit takes away its old counts and then adds the new
+   * ones, so two edits of nearby events may update the same per-day or all-time rows in opposite orders).
+   * Postgres then rolls one of them back whole, so it is simply run again.
    */
   private async tx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.txOnce(fn);
+      } catch (err) {
+        const deadlock = (err as { code?: string } | null)?.code === "40P01";
+        if (!deadlock || attempt >= 5) throw err;
+        await new Promise((r) => setTimeout(r, 20 * attempt + Math.random() * 50));
+      }
+    }
+  }
+
+  private async txOnce<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
@@ -417,12 +433,25 @@ export class PostgresBackend implements TableBackend {
    */
   async countEvents(f: EventFilter, by: readonly CountDim[]): Promise<EventCount[]> {
     if (isEmptyQuery(f)) return [];
-    const table = totalsTableFor(f, by);
-    const hours = table ? wholeHours(f.since, f.until) : null;
-    if (!table || !hours || (hours.from && hours.to && hours.from >= hours.to) || !(await this.totals.usable())) {
-      return this.countRaw(f, by);
-    }
-    const parts: Promise<EventCount[]>[] = [this.countTotals(table, f, by, hours.from, hours.to)];
+    const tables = totalsTableFor(f, by);
+    const hours = tables ? wholeHours(f.since, f.until) : null;
+    const use = tables && hours && !(hours.from && hours.to && hours.from >= hours.to) ? await this.totals.usable() : null;
+    if (!tables || !hours || !use?.ready) return this.countRaw(f, by);
+    // The totals' copies have fewer rows to add up: all of history not split by day or hour from the all-time
+    // copy; whole days of one sender's or receiver's counts from the per-day copies.
+    const wholeDays = (h?: string) => h === undefined || h.endsWith("T00");
+    const allTime = use.copies && !hours.from && !hours.to && !by.includes("day") && !by.includes("hour");
+    const days =
+      use.copies && !allTime && !by.includes("hour") && wholeDays(hours.from) && wholeDays(hours.to)
+        ? DAY_TABLES.find((t) => [...tables.need].every((c) => t.cols.includes(c)))
+        : undefined;
+    const parts: Promise<EventCount[]>[] = [
+      allTime
+        ? this.countTotals({ table: tables.all, by: "all" }, f, by)
+        : days
+          ? this.countTotals({ table: days.table, by: "day" }, f, by, hours.from?.slice(0, 10), hours.to?.slice(0, 10))
+          : this.countTotals({ table: tables.table, by: "hour" }, f, by, hours.from, hours.to),
+    ];
     if (hours.from && f.since !== undefined && hourStart(hours.from) !== f.since) {
       parts.push(this.countRaw({ ...f, until: hourStart(hours.from) }, by));
     }
@@ -442,8 +471,18 @@ export class PostgresBackend implements TableBackend {
     return [...merged.values()].filter((c) => c.n !== 0);
   }
 
-  /** Whole hours [from, to) of a count, from a totals table. */
-  private async countTotals(table: string, f: EventFilter, by: readonly CountDim[], from?: string, to?: string) {
+  /**
+   * Whole hours [from, to) of a count from an hourly totals table, whole days [from, to) from a per-day copy,
+   * or all of an all-time copy (no from / to).
+   */
+  private async countTotals(
+    { table, by: per }: { table: string; by: "hour" | "day" | "all" },
+    f: EventFilter,
+    by: readonly CountDim[],
+    from?: string,
+    to?: string,
+  ) {
+    const col = per === "day" ? "e.day" : "e.hour";
     const params: unknown[] = [];
     const { itemTypes, since: _since, until: _until, ...rest } = f;
     const where = eventWhere(rest, params, "e");
@@ -453,14 +492,14 @@ export class PostgresBackend implements TableBackend {
     }
     if (from) {
       params.push(from);
-      where.push(`e.hour >= $${params.length}`);
+      where.push(`${col} >= $${params.length}`);
     }
     if (to) {
       params.push(to);
-      where.push(`e.hour < $${params.length}`);
+      where.push(`${col} < $${params.length}`);
     }
     const dims = by as readonly Exclude<CountDim, "item_id">[];
-    const exprs = dims.map((d) => `${TOTAL_DIM_SQL[d]} as ${ident(d)}`);
+    const exprs = dims.map((d) => `${per === "day" && d === "day" ? "e.day" : TOTAL_DIM_SQL[d]} as ${ident(d)}`);
     const sql =
       `select ${[...exprs, "sum(e.n)::bigint as n"].join(", ")} from ${table} e` +
       whereSql(where) +
@@ -1023,7 +1062,7 @@ export class PostgresBackend implements TableBackend {
 }
 
 /** The smallest totals table that can answer this count, or null when it needs the events themselves. */
-function totalsTableFor(f: EventFilter, by: readonly CountDim[]): string | null {
+function totalsTableFor(f: EventFilter, by: readonly CountDim[]): { table: string; all: string; need: Set<TotalCol> } | null {
   const need = new Set<TotalCol>();
   for (const [key, value] of Object.entries(f) as [keyof EventFilter, unknown][]) {
     if (value === undefined) continue;
@@ -1035,5 +1074,6 @@ function totalsTableFor(f: EventFilter, by: readonly CountDim[]): string | null 
     if (d === "item_id") return null;
     if (d !== "day" && d !== "hour") need.add(d);
   }
-  return TOTAL_TABLES.find((t) => [...need].every((c) => t.cols.includes(c)))?.table ?? null;
+  const t = TOTAL_TABLES.find((t) => [...need].every((c) => t.cols.includes(c)));
+  return t ? { ...t, need } : null;
 }

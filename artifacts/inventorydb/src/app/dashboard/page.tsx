@@ -1389,11 +1389,17 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   const moveStore = storeForChosen(moveTypes);
   const hourStore = storeForChosen(hourTypes);
   const pbSelected = powerBankView ? one(sp.pb) : "";
+  // Both charts offer the same filter choices when they show the same items and days (the default): count once.
+  const moveOptionsRead = moveFilterOptions(moveStore, hubs, people, moveRange);
+  const sameChoices =
+    [...moveTypes].sort().join() === [...hourTypes].sort().join() &&
+    moveRange.from === hourRange.from &&
+    moveRange.to === hourRange.to;
   const [movedDays, moveOptions, movedHours, hourOptions, usage, usageOptions, pbEvents] = await Promise.all([
     dailyMoves(moveStore, hubs, moveRange, { person: movePerson, city: moveCity, role: moveRole }, people),
-    moveFilterOptions(moveStore, hubs, people, moveRange),
+    moveOptionsRead,
     hourlyMoves(hourStore, hubs, hourRange, { person: hourPerson, city: hourCity, role: hourRole }, people),
-    moveFilterOptions(hourStore, hubs, people, hourRange),
+    sameChoices ? moveOptionsRead : moveFilterOptions(hourStore, hubs, people, hourRange),
     fieldUsage(store, items, hubs, people, usageRange, { city: usageCity, person: usagePerson, model: usageModel, includeOut: usageOut }, now),
     usageFilterOptions(store, items, hubs, people),
     // Power bank view: the chosen power bank's history, oldest first.

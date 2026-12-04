@@ -27,3 +27,10 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Joining a summary's event_id back to events costs ~5 random page reads per row at 15M events: a few thousand rows took 2–5 s cold (≈80 ms warm). Keep a copy of the event in the summary row instead.
 - To pick one row per item from wide summary rows, sort the narrow key columns plus `ctid`, then fetch the winners by ctid in the same statement (sorting the wide rows spills to disk).
 - Load test recipe: copy dev data to a scratch database, multiply events ×42 (new ids, times shifted back), drop event indexes during the insert and recreate after (~5 min total); a full summary rebuild then takes ~8 min. Drop the scratch DB afterwards.
+
+## Coarser copies of the hourly totals
+- Hourly totals only shrink ~7x; per-day rows barely help when they keep both sender and receiver, but per-day rows with one person column shrink ~15x and all-time rows ~60x. That cut the cold rig dashboard at 15M events from ~3.7 s to ~1.2 s.
+- Copies updated by the same deltas inherit any error in the hourly rows they're adjusted from: a repair must refill them from the corrected rows, not just subtract the old ones.
+- Coarse shared rows make concurrent edits deadlock (an edit's -1 then +1 touch them in opposite orders); saves retry on deadlock. Keep the retry if more copies are added.
+- The 8-connection pool queues everything behind parallel 1–3 s reads, so a fast query can look slow in logs; the startup self-check of raw events is delayed so it doesn't compete with the first page loads.
+- Load-test gotchas: build old/new copies inside the workspace (Turbopack rejects node_modules outside its root), start servers with setsid and kill the group, and run long jobs as background tasks.
