@@ -29,3 +29,12 @@ export async function switchNow(formData: FormData) {
   }
   await start("switch");
 }
+
+/** Recount the movement totals from every event, in the background (see lib/store/event-totals.ts). */
+export async function rebuildTotals() {
+  await requireDatabaseMoveOwner();
+  const sw = getSwitching();
+  if (!sw) redirect("/admin/database-move?error=nodb");
+  void sw.postgres.totals.rebuild({ force: true }).catch(() => undefined);
+  redirect("/admin/database-move");
+}

@@ -4,7 +4,7 @@ import { currentJob } from "@/lib/store/move";
 import { formatIst } from "@/lib/time";
 import styles from "../admin.module.css";
 import BackLink from "../../BackLink";
-import { checkNow, copyNow, switchNow } from "./actions";
+import { checkNow, copyNow, rebuildTotals, switchNow } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +26,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
   const job = currentJob();
   const running = !!job && !job.finishedAt;
   const onReplit = sw?.state === "postgres";
+  const totals = onReplit ? await sw.postgres.totals.status() : null;
 
   return (
     <main className={styles.pageWide}>
@@ -83,6 +84,38 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
             </button>
           </form>
         </>
+      )}
+
+      {totals && (
+        <section style={{ marginTop: 28 }}>
+          {/* While the totals are rebuilt, reload every 5 s to show progress. */}
+          {totals.rebuilding && !running && <meta httpEquiv="refresh" content="5" />}
+          <h2>Movement totals</h2>
+          <p className={styles.muted}>
+            Dashboards count movements from running totals per hour, which every save keeps up to date, instead of
+            reading every movement. The last two days are compared with the movements every 10 minutes and any
+            hour that differs is recounted.
+          </p>
+          <p>
+            <strong>Status:</strong>{" "}
+            {totals.rebuilding
+              ? `rebuilding, ${totals.rebuilding.done} of ${totals.rebuilding.total} days done`
+              : totals.ready
+                ? `ready${totals.builtAt ? `, last rebuilt ${formatIst(totals.builtAt)} IST` : ""}`
+                : "not ready: pages count every movement (slow) until a rebuild finishes"}
+          </p>
+          {totals.lastRepair && <p className={styles.muted}>Last fix: {totals.lastRepair}</p>}
+          {totals.lastError && <p className={styles.error}>{totals.lastError}</p>}
+          <p className={styles.muted}>
+            <strong>Rebuild</strong>: recounts the totals from every movement, one day at a time. Each day holds new
+            saves for a few seconds (they wait, nothing is refused). Pages keep working meanwhile.
+          </p>
+          <form action={rebuildTotals}>
+            <button type="submit" disabled={!!totals.rebuilding}>
+              Rebuild totals
+            </button>
+          </form>
+        </section>
       )}
 
       {job && (

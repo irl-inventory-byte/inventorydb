@@ -386,8 +386,10 @@ export class Store {
     events: ItemEvent[],
     items: Item[]
   ) {
-    // Both writes at the same time (about half the waiting).
-    await Promise.all([this.backend.append("events", events), this.backend.upsert("items", items)]);
+    // One after the other: the database's event totals are split by item type, and an item added in this
+    // batch must not be written at the same moment as its first events (see PostgresBackend.itemWrite).
+    await this.backend.append("events", events);
+    await this.backend.upsert("items", items);
   }
 
   async checkConsistency(): Promise<Inconsistency[]> {

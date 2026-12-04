@@ -14,6 +14,7 @@ import type {
   TableBackend,
 } from "./backend";
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
+import { EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
 
 /**
  * Replit's own PostgreSQL database (DATABASE_URL): the same tables and columns as Supabase (db/schema.sql).
@@ -31,10 +32,6 @@ const tabs = Object.keys(TABS) as TabName[];
 const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
 const EVENT_COLS = TABS.events.map((c) => `e.${ident(c)}`).join(", ");
 
-/** An item's type as the app sees it (blank / unknown types are SD cards), for items aliased `a`. */
-const typeSql = (a: string) =>
-  `(case when ${a}.item_type in ('rig', 'mobile', 'power_bank') then ${a}.item_type else 'sd_card' end)`;
-
 /** Every timestamp is stored as YYYY-MM-DDTHH:MM:SS+05:30, so the IST day and hour are plain slices. */
 const DIM_SQL: Record<CountDim, string> = {
   day: "substr(e.occurred_at, 1, 10)",
@@ -49,6 +46,39 @@ const DIM_SQL: Record<CountDim, string> = {
   from_hub: "e.from_hub",
   item_id: "e.item_id",
   item_type: `(case when i.item_id is null then '' else ${typeSql("i")} end)`,
+};
+
+/** The same dimensions read from a totals table aliased `e` (see event-totals.ts). */
+const TOTAL_DIM_SQL: Record<Exclude<CountDim, "item_id">, string> = {
+  day: "substr(e.hour, 1, 10)",
+  hour: "(substr(e.hour, 12, 2)::int)::text",
+  action: "e.action",
+  status_after: "e.status_after",
+  from_id: "e.from_id",
+  to_id: "e.to_id",
+  from_person: "e.from_person",
+  to_person: "e.to_person",
+  hub: "e.hub",
+  from_hub: "e.from_hub",
+  item_type: "e.item_type",
+};
+
+/** The totals columns each filter field needs; a field missing here (item ids, batches…) needs the events. */
+const FILTER_COLS: Partial<Record<keyof EventFilter, TotalCol[]>> = {
+  actions: ["action"],
+  notActions: ["action"],
+  statuses: ["status_after"],
+  people: ["from_id", "to_id"],
+  alsoPeople: ["from_id", "to_id"],
+  fromIds: ["from_id"],
+  toIds: ["to_id"],
+  hubs: ["hub"],
+  anyHubs: ["hub", "from_hub"],
+  itemTypes: ["item_type"],
+  // lower(lower(x)) = lower(x), so eventWhere's condition works on the totals' lower-case column too
+  recordedBy: ["recorded_by"],
+  since: [],
+  until: [],
 };
 
 const whereSql = (where: string[]) => (where.length ? ` where ${where.join(" and ")}` : "");
@@ -99,7 +129,73 @@ export function createPool(connectionString: string): Pool {
 }
 
 export class PostgresBackend implements TableBackend {
-  constructor(private pool: Pool) {}
+  /** Running totals of events, for fast counts (see event-totals.ts). */
+  readonly totals: EventTotals;
+
+  constructor(private pool: Pool) {
+    this.totals = new EventTotals(pool);
+  }
+
+  /**
+   * Run `fn` in one transaction that writes events or items (and so event totals). Both tables are locked
+   * first, in the same order as a totals rebuild (EventTotals.rebuildPiece), so a save waits for a rebuild
+   * piece instead of deadlocking with it. ROW EXCLUSIVE does not block other saves or any read.
+   */
+  private async tx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("lock table events, items in row exclusive mode");
+      const out = await fn(client);
+      await client.query("commit");
+      return out;
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * A write to items that may change items' types: event totals are split by item type, so the events of an
+   * item whose type changes (or that is added after its events, or removed) move to the new type's totals.
+   */
+  private async itemWrite(client: PoolClient, itemIds: string[], newType: (id: string) => string, write: () => Promise<void>) {
+    const ids = [...new Set(itemIds.map((id) => id.trim()).filter(Boolean))];
+    const res = await client.query<{ item_id: string; t: string }>(
+      `select item_id, ${typeSql("i")} as t from items i where i.item_id = any($1)`,
+      [ids],
+    );
+    const old = new Map(res.rows.map((r) => [r.item_id, r.t]));
+    const changed = ids.filter((id) => (old.get(id) ?? "") !== newType(id));
+    if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], -1);
+    await write();
+    if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], 1);
+  }
+
+  /** Insert or update rows of `tab`, keeping event totals in step. */
+  private async write(tab: TabName, rows: Row[], onConflict: "error" | "update") {
+    if (tab === "events") {
+      const ids = [...new Set(rows.map((r) => String(r.event_id ?? "")))];
+      await this.tx(async (client) => {
+        // An updated event first leaves the totals it was in (no-op for new events), then joins its new ones.
+        if (onConflict === "update") await applyTotals(client, "e.event_id = any($1)", [ids], -1);
+        await this.insert(client, tab, rows, onConflict);
+        await applyTotals(client, "e.event_id = any($1)", [ids], 1);
+      });
+      return;
+    }
+    if (tab === "items") {
+      const type = new Map<string, string>();
+      for (const r of rows) type.set(String(r.item_id ?? "").trim(), itemTypeOf(String(r.item_type ?? "")));
+      await this.tx((client) =>
+        this.itemWrite(client, [...type.keys()], (id) => type.get(id)!, () => this.insert(client, tab, rows, onConflict)),
+      );
+      return;
+    }
+    await this.insert(this.pool, tab, rows, onConflict);
+  }
 
   /** Every column of the tab as text, nothing else; a missing value is blank (same as the Supabase backend). */
   private clean(tab: TabName, rows: Row[]): string[][] {
@@ -183,13 +279,13 @@ export class PostgresBackend implements TableBackend {
 
   async append(tab: TabName, rows: Row[]) {
     if (!rows.length) return;
-    await this.insert(this.pool, tab, rows, "error");
+    await this.write(tab, rows, "error");
   }
 
   /** Update rows whose key exists, add the rest. Existing rows keep their place in the order. */
   async upsert(tab: TabName, rows: Row[]) {
     if (!rows.length) return;
-    await this.insert(this.pool, tab, rows, "update");
+    await this.write(tab, rows, "update");
   }
 
   /** Only the matching events, straight from the database (indexed: item_id, batch_id, occurred_at). */
@@ -207,8 +303,71 @@ export class PostgresBackend implements TableBackend {
     return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
   }
 
-  /** Matching events counted per group, worked out inside the database. */
+  /**
+   * Matching events counted per group, worked out inside the database: from the running totals when the
+   * filter and groups allow it (whole hours from the totals, the part-hours at either end from the events),
+   * otherwise from the events.
+   */
   async countEvents(f: EventFilter, by: readonly CountDim[]): Promise<EventCount[]> {
+    if (isEmptyQuery(f)) return [];
+    const table = totalsTableFor(f, by);
+    const hours = table ? wholeHours(f.since, f.until) : null;
+    if (!table || !hours || (hours.from && hours.to && hours.from >= hours.to) || !(await this.totals.usable())) {
+      return this.countRaw(f, by);
+    }
+    const parts: Promise<EventCount[]>[] = [this.countTotals(table, f, by, hours.from, hours.to)];
+    if (hours.from && f.since !== undefined && hourStart(hours.from) !== f.since) {
+      parts.push(this.countRaw({ ...f, until: hourStart(hours.from) }, by));
+    }
+    if (hours.to && f.until !== undefined && hourStart(hours.to) !== f.until) {
+      parts.push(this.countRaw({ ...f, since: hourStart(hours.to) }, by));
+    }
+    const merged = new Map<string, EventCount>();
+    for (const part of await Promise.all(parts)) {
+      for (const c of part) {
+        const key = by.map((d) => c[d]).join("\u0001");
+        const have = merged.get(key);
+        if (have) have.n += c.n;
+        else merged.set(key, { ...c });
+      }
+    }
+    if (!by.length) return [{ n: [...merged.values()].reduce((s, c) => s + c.n, 0) } as EventCount];
+    return [...merged.values()].filter((c) => c.n !== 0);
+  }
+
+  /** Whole hours [from, to) of a count, from a totals table. */
+  private async countTotals(table: string, f: EventFilter, by: readonly CountDim[], from?: string, to?: string) {
+    const params: unknown[] = [];
+    const { itemTypes, since: _since, until: _until, ...rest } = f;
+    const where = eventWhere(rest, params, "e");
+    if (itemTypes) {
+      params.push([...new Set(itemTypes)]);
+      where.push(`e.item_type = any($${params.length})`);
+    }
+    if (from) {
+      params.push(from);
+      where.push(`e.hour >= $${params.length}`);
+    }
+    if (to) {
+      params.push(to);
+      where.push(`e.hour < $${params.length}`);
+    }
+    const dims = by as readonly Exclude<CountDim, "item_id">[];
+    const exprs = dims.map((d) => `${TOTAL_DIM_SQL[d]} as ${ident(d)}`);
+    const sql =
+      `select ${[...exprs, "sum(e.n)::bigint as n"].join(", ")} from ${table} e` +
+      whereSql(where) +
+      (by.length ? ` group by ${by.map((_, i) => i + 1).join(", ")} having sum(e.n) <> 0` : "");
+    const res = await this.pool.query(sql, params);
+    return res.rows.map((r: Record<string, unknown>) => {
+      const row = { n: Number(r.n ?? 0) } as EventCount;
+      for (const d of by) row[d] = r[d] === null || r[d] === undefined ? "" : String(r[d]);
+      return row;
+    });
+  }
+
+  /** Matching events counted per group, straight from the events table. */
+  private async countRaw(f: EventFilter, by: readonly CountDim[]): Promise<EventCount[]> {
     if (isEmptyQuery(f)) return [];
     const params: unknown[] = [];
     const where = eventWhere(f, params, "e");
@@ -425,26 +584,45 @@ export class PostgresBackend implements TableBackend {
   async deleteRow(tab: TabName, id: string): Promise<void> {
     const trimmed = id.trim();
     if (!trimmed) return;
-    await this.pool.query(`delete from ${ident(tab)} where ${ident(TABS[tab][0])} = $1`, [trimmed]);
+    const del = (db: Pool | PoolClient) => db.query(`delete from ${ident(tab)} where ${ident(TABS[tab][0])} = $1`, [trimmed]);
+    if (tab === "events") {
+      await this.tx(async (client) => {
+        await applyTotals(client, "e.event_id = $1", [trimmed], -1);
+        await del(client);
+      });
+    } else if (tab === "items") {
+      await this.tx((client) => this.itemWrite(client, [trimmed], () => "", async () => void (await del(client))));
+    } else {
+      await del(this.pool);
+    }
   }
 
   /** Permanent deletion of one item and its history, both or neither (one transaction). */
   async deleteItemAndHistory(itemId: string): Promise<DeleteItemResult> {
     if (!itemId.trim()) throw new Error("An item ID is required.");
-    const client = await this.pool.connect();
-    try {
-      await client.query("begin");
+    return this.tx(async (client) => {
       const found = await client.query("select 1 from items where item_id = $1", [itemId]);
       if (!found.rowCount) throw new Error("Item not found. Nothing was deleted.");
+      await applyTotals(client, "e.item_id = $1", [itemId], -1);
       const ev = await client.query("delete from events where item_id = $1", [itemId]);
       const it = await client.query("delete from items where item_id = $1", [itemId]);
-      await client.query("commit");
       return { deletedItems: it.rowCount ?? 0, deletedEvents: ev.rowCount ?? 0 };
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
+}
+
+/** The smallest totals table that can answer this count, or null when it needs the events themselves. */
+function totalsTableFor(f: EventFilter, by: readonly CountDim[]): string | null {
+  const need = new Set<TotalCol>();
+  for (const [key, value] of Object.entries(f) as [keyof EventFilter, unknown][]) {
+    if (value === undefined) continue;
+    const cols = FILTER_COLS[key];
+    if (!cols) return null;
+    for (const c of cols) need.add(c);
+  }
+  for (const d of by) {
+    if (d === "item_id") return null;
+    if (d !== "day" && d !== "hour") need.add(d);
+  }
+  return TOTAL_TABLES.find((t) => [...need].every((c) => t.cols.includes(c)))?.table ?? null;
 }
