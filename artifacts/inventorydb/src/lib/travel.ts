@@ -2,14 +2,11 @@ import type { Role } from "./schema";
 
 /**
  * TRAVEL DESK: bookings for IFO trips and stays, the kit they carry, and travel spend by where it was paid
- * from. Only the logins in TRAVEL_ACCESS_EMAILS can open it, whatever their role (admins included).
+ * from. The travel-desk logins below add, import and delete; admins can only view.
  */
-export const TRAVEL_ROLES: Role[] = [];
+export const TRAVEL_ROLES: Role[] = ["admin"];
 
-/** The only logins that can see and use the Travel Desk. */
-export const TRAVEL_ACCESS_EMAILS = ["mjoshi@ailabs.instawork.com"];
-
-/** The people who make bookings: the "Booking done by" choices. */
+/** The travel desk: the only logins that can change it, and the "Booking done by" choices. */
 export const TRAVEL_DESK_EMAILS = [
   "ahonnappakudarikotagi@ailabs.instawork.com",
   "as@ailabs.instawork.com",
@@ -17,8 +14,14 @@ export const TRAVEL_DESK_EMAILS = [
   "vd@ailabs.instawork.com",
 ];
 
+/** Can add, import and delete Travel Desk rows. */
+export function canEditTravelDesk(user: { email?: string | null }): boolean {
+  return TRAVEL_DESK_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
+}
+
+/** Can open the Travel Desk (editors, plus admins to view). */
 export function canUseTravelDesk(user: { role: Role; email?: string | null }): boolean {
-  return TRAVEL_ACCESS_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
+  return canEditTravelDesk(user) || TRAVEL_ROLES.includes(user.role);
 }
 
 /** Where money for travel is paid from. */

@@ -7,7 +7,7 @@ import { displayName } from "@/lib/actors";
 import { getStore } from "@/lib/store";
 import type { TravelBooking } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk, parseTravelSheet, sheetBookingId } from "@/lib/travel";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canUseTravelDesk, parseTravelSheet, sheetBookingId } from "@/lib/travel";
 
 const day = z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "Pick a date.");
 const place = z.string().trim().min(1).max(120);
@@ -40,6 +40,7 @@ const Expense = z.object({
 async function travelUser() {
   const user = await requireRole();
   if (!canUseTravelDesk(user)) redirect("/?denied=1");
+  if (!canEditTravelDesk(user)) redirect(`/travel?error=${encodeURIComponent("Admins can view the Travel Desk; only the travel desk team can change it.")}`);
   return user;
 }
 
@@ -110,9 +111,9 @@ export async function addExpense(fd: FormData) {
   redirect("/travel?saved=expense");
 }
 
-/** Remove a booking or expense entered by mistake: admins, or whoever entered it. */
+/** Remove a booking or expense entered by mistake (travel desk team only). */
 export async function deleteTravelRow(fd: FormData) {
-  const user = await travelUser();
+  await travelUser();
   const kind = field(fd, "kind") === "expense" ? "travel_expenses" : "travel_bookings";
   const id = field(fd, "id").trim();
   if (!id) redirect("/travel");
@@ -120,7 +121,6 @@ export async function deleteTravelRow(fd: FormData) {
   const rows = (await store.list(kind)) as unknown as { recorded_by: string; booking_id?: string; expense_id?: string }[];
   const row = rows.find((r) => (r.booking_id ?? r.expense_id) === id);
   if (!row) redirect("/travel");
-  if (user.role !== "admin" && row!.recorded_by !== (user.email ?? "").toLowerCase()) fail("Only an admin or the person who entered it can delete it.");
   await store.deleteRow(kind, id);
   redirect("/travel?saved=deleted");
 }

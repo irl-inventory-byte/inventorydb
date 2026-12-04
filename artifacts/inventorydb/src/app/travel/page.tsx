@@ -3,7 +3,7 @@ import { requireRole } from "@/lib/authz";
 import { one } from "@/lib/labels";
 import { getStore } from "@/lib/store";
 import { istDay } from "@/lib/time";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canUseTravelDesk, rupees, tidy } from "@/lib/travel";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canUseTravelDesk, rupees, tidy } from "@/lib/travel";
 import BackLink from "../BackLink";
 import { addBooking, addExpense, deleteTravelRow, importTravelSheet } from "./actions";
 import styles from "./travel.module.css";
@@ -87,7 +87,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
   const total = [...byPaid.values()].reduce((a, b) => a + b, 0);
   const todays = bookings.filter((b) => b.booking_date === today);
   const kitTotals = KIT.map(([k, label]) => [label, shownBookings.reduce((a, b) => a + num(b[k]), 0)] as const);
-  const canDelete = (recordedBy: string) => user.role === "admin" || recordedBy === me;
+  const canEdit = canEditTravelDesk(user);
+  const canDelete = () => canEdit;
 
   return (
     <main className={styles.page}>
@@ -97,6 +98,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       <div>
         <h1>Travel Desk</h1>
         <p className={styles.muted}>Daily bookings for IFO travel and stays, the kit they carried, and spend by where it was paid from.</p>
+        {!canEdit && <p className={styles.muted}>View only. The travel desk team adds and changes bookings.</p>}
       </div>
 
       {saved === "booking" && <p className={styles.ok}>Booking saved.</p>}
@@ -167,6 +169,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
         ))}
       </section>
 
+      {canEdit && (<>
       <details className={styles.box} open={bookings.length === 0 || saved === "booking"}>
         <summary>+ Add today&apos;s booking</summary>
         <form action={addBooking} className={styles.form}>
@@ -285,6 +288,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
           </div>
         </form>
       </details>
+      </>)}
 
       <h2>Bookings ({shownBookings.length})</h2>
       <div className={styles.scroll}>
@@ -329,7 +333,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
                 {KIT.map(([k]) => <td key={k} className={styles.num}>{b[k] || "—"}</td>)}
                 <td>{b.note}</td>
                 <td>
-                  {canDelete(b.recorded_by) && (
+                  {canDelete() && (
                     <form action={deleteTravelRow}>
                       <input type="hidden" name="kind" value="booking" />
                       <input type="hidden" name="id" value={b.booking_id} />
@@ -374,7 +378,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
                 <td>{e.note}</td>
                 <td>{e.recorded_by_name || e.recorded_by}</td>
                 <td>
-                  {canDelete(e.recorded_by) && (
+                  {canDelete() && (
                     <form action={deleteTravelRow}>
                       <input type="hidden" name="kind" value="expense" />
                       <input type="hidden" name="id" value={e.expense_id} />
