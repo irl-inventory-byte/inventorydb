@@ -14,6 +14,7 @@ import type { Pool, PoolClient } from "pg";
  * status, item type and one person; hourly rows barely shrink when added up by day, since each handover batch
  * has its own sender-receiver pair, but one person's rows do). Every change to an hourly table is made to its
  * copies in the same statement, by the same amounts, so each copy always equals the hourly rows added up.
+ * Edits and deletes leave copy rows at n = 0; they are removed after each fill and every 6 hours (pruneZeroRows).
  * `copies_built` in the state row says the copies have been made equal to the hourly tables (on first use, after
  * each full rebuild, and again once a repair of the regular check has finished); until then counts add up the hourly rows.
  *
@@ -191,6 +192,9 @@ const COPY_PAGE = 20_000;
 export const FIX_CHUNK = 2_000;
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
 const FIRST_CHECK_AFTER_MS = 2 * 60_000;
+/** How often the copies' rows left at zero are removed (pruneZeroRows); the first time 5 minutes after start. */
+const PRUNE_EVERY_MS = 6 * 3600_000;
+const FIRST_PRUNE_AFTER_MS = 5 * 60_000;
 
 /** Whether the totals are usable, rebuilding them, and a regular check of the last two days. */
 export class EventTotals {
@@ -201,6 +205,8 @@ export class EventTotals {
   private lastRepair = "";
   private lastCheck = Date.now() - CHECK_EVERY_MS + FIRST_CHECK_AFTER_MS;
   private checkRun: Promise<string[]> | null = null;
+  private lastPrune = Date.now() - PRUNE_EVERY_MS + FIRST_PRUNE_AFTER_MS;
+  private pruneRun: Promise<number> | null = null;
   /** An automatic rebuild that waited for another process's rebuild has nothing left to do. */
   private skipIfReady = true;
 
@@ -216,7 +222,8 @@ export class EventTotals {
    * Called before each count: when the totals are not ready, a rebuild starts in the background and ready is
    * false (count the events directly); when the copies are not filled yet, that starts in the
    * background and copies is false (add up the hourly rows). Every 10 minutes (the first time 2 minutes after
-   * the server starts) the last two days are checked, in small paced pieces (checkRecent).
+   * the server starts) the last two days are checked, in small paced pieces (checkRecent); every 6 hours the
+   * copies' rows left at zero are removed (pruneZeroRows).
    */
   async usable(): Promise<TotalsUse> {
     let ok = false;
@@ -240,6 +247,10 @@ export class EventTotals {
     if (Date.now() - this.lastCheck > CHECK_EVERY_MS && !this.checkRun) {
       this.lastCheck = Date.now();
       void this.checkRecent().catch((err) => console.error("[event totals] check failed:", err));
+    }
+    if (all && Date.now() - this.lastPrune > PRUNE_EVERY_MS && !this.pruneRun && !this.rebuildRun) {
+      this.lastPrune = Date.now();
+      void this.pruneZeroRows().catch((err) => console.error("[event totals] removing zero rows failed:", err));
     }
     return { ready: true, copies: all };
   }
@@ -348,6 +359,8 @@ export class EventTotals {
         );
         this.lastError = res.rowCount ? "" : "Events were changed outside the app during the rebuild; it will run again.";
         console.log(`[event totals] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${res.rowCount ? "" : " (stale again)"}`);
+        // After the totals are marked ready, so pages use them meanwhile; a failure here leaves the totals right.
+        await this.pruneNow(lock).catch((err) => console.error("[event totals] removing zero rows failed:", err));
       });
     } catch (err) {
       this.lastError = String(err instanceof Error ? err.message : err);
@@ -365,6 +378,7 @@ export class EventTotals {
         const st = await this.pool.query<{ copies_built: boolean }>("select copies_built from event_totals_state where id = 1");
         if (st.rows[0]?.copies_built) return; // another process (or a rebuild) filled them meanwhile
         await this.fillCopiesNow(lock);
+        await this.pruneNow(lock).catch((err) => console.error("[event totals] removing zero rows failed:", err));
       })
         .then(() => undefined)
         .catch((err) => {
@@ -397,6 +411,78 @@ export class EventTotals {
     console.log(
       `[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, held saves at most ${longestHold} ms`,
     );
+  }
+
+  /**
+   * Remove the copies' rows left at n = 0 (edits and deletes take events off their groups but never remove the
+   * rows; reads add rows up, so they only cost space and reading time). Skipped (0) when a recount runs anywhere;
+   * one at a time per process. Returns the number of rows removed.
+   */
+  pruneZeroRows(): Promise<number> {
+    if (!this.pruneRun) {
+      let removed = 0;
+      this.pruneRun = this.withRecountLock(false, async (lock) => {
+        removed = await this.pruneNow(lock);
+      })
+        .then(() => removed)
+        .finally(() => {
+          this.pruneRun = null;
+        });
+    }
+    return this.pruneRun;
+  }
+
+  /**
+   * Under the recount lock (`lock` is its connection): each copy is read a page of its primary key at a time, without
+   * holding saves, in paced pieces that give way to page loads; the zero rows of a page are then deleted holding saves
+   * for at most FIX_CHUNK rows at a time (milliseconds), and only if still zero then: a save that moved a row off
+   * zero after it was read has committed (saves wait for the hold), so the row is kept.
+   */
+  private async pruneNow(lock: PoolClient): Promise<number> {
+    const started = Date.now();
+    let removed = 0;
+    let longestHold = 0;
+    for (const c of COPIES) {
+      const cols = copyList(c).split(", ");
+      const list = cols.join(", ");
+      const keys = cols.map((_, i) => `$${i + 1}`).join(", ");
+      let after: string[] | null = null;
+      for (;;) {
+        await this.yieldToPages();
+        const res: { rows: (Record<string, string> & { last: number })[] } = await this.paced(() =>
+          lock.query<Record<string, string> & { last: number }>(
+            `with p as (select ${list}, n from ${c.table}${after ? ` where (${list}) > (${keys})` : ""}
+                        order by ${list} limit ${COPY_PAGE})
+             (select ${list}, 1 as last from p order by ${cols.map((col) => `${col} desc`).join(", ")} limit 1)
+             union all
+             (select ${list}, 0 as last from p where n = 0)`,
+            after ?? [],
+          ),
+        );
+        const lastRow = res.rows.find((r) => r.last === 1);
+        if (!lastRow) break;
+        const zero = res.rows.filter((r) => r.last === 0).map((r) => Object.fromEntries(cols.map((col) => [col, r[col]])));
+        for (let i = 0; i < zero.length; i += FIX_CHUNK) {
+          await this.yieldToPages();
+          const t = Date.now();
+          await this.holdingSaves(async (client) => {
+            const del = await client.query(
+              `delete from ${c.table} t
+               using json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")})
+               where ${cols.map((col) => `t.${col} = x.${col}`).join(" and ")} and t.n = 0`,
+              [JSON.stringify(zero.slice(i, i + FIX_CHUNK))],
+            );
+            removed += del.rowCount ?? 0;
+          });
+          longestHold = Math.max(longestHold, Date.now() - t);
+        }
+        after = cols.map((col) => lastRow[col]);
+      }
+    }
+    console.log(
+      `[event totals] removed ${removed} zero rows from the copies in ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
+    );
+    return removed;
   }
 
   /**

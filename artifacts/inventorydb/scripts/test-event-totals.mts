@@ -269,6 +269,27 @@ try {
   }
   console.log("ok   counts from the copies equal the events");
 
+  // Edits leave copy rows at zero (each save's edit moves its event off the TT-HUB group); removing them keeps
+  // the copies equal to the events, also while saves move some of those zero rows back off zero meanwhile.
+  const copyTables = ["event_totals_all", "event_totals_hubs_all", ...DAY_TABLES.map((d) => d.table)];
+  const zeroRows = async () => {
+    let n = 0;
+    for (const t of copyTables) n += (await pool.query(`select count(*)::int as n from ${t} where n = 0`)).rows[0].n;
+    return n;
+  };
+  for (let k = 50; k < 54; k++) await save(k);
+  assert.ok((await zeroRows()) > 0, "edits leave zero rows in the copies");
+  const revive = (k: number) => a.append("events", [ev(`TT-R${k}`, `TT-N50`, { occurred_at: at(k % 60) })]);
+  const [removedWhileSaving] = await Promise.all([a.totals.pruneZeroRows(), revive(1), revive(2), save(54), revive(3)]);
+  await same("zero rows removed while saving");
+  const removedAfter = await a.totals.pruneZeroRows();
+  assert.ok(removedWhileSaving + removedAfter > 0, "zero rows were removed");
+  assert.equal(await zeroRows(), 0, "no zero rows left in the copies");
+  await same("zero rows removed");
+  const afterPrune = await a.countEvents({}, []);
+  assert.equal(afterPrune[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after removing zero rows");
+  console.log(`ok   ${removedWhileSaving + removedAfter} zero rows removed from the copies, counts unchanged`);
+
   // The regular check must not compete with page loads: it reads in small paced pieces, one statement at a
   // time, and waits while requests are queued for a database connection. A pool stand-in records each
   // statement and lets the test pretend pages are waiting.
