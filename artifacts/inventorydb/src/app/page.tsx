@@ -8,6 +8,7 @@ import { isDatabaseMoveOwner, requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
 import type { Role } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
+import { TRAVEL_DESK_EMAILS, TRAVEL_ROLES } from "@/lib/travel";
 import styles from "./dashboard/dashboard.module.css";
 import { Icon, type IconName } from "./dashboard/icons";
 
@@ -17,6 +18,8 @@ interface Tile {
   desc: string;
   icon: IconName;
   roles: Role[];
+  /** Shown for these logins too, whatever their role. */
+  emails?: string[];
 }
 
 
@@ -122,6 +125,14 @@ const WORK: Tile[] = [
     desc: "Every FO/IFO with mobile number and current assets, or drill into one person.",
     icon: "search",
     roles: ["admin", "im"],
+  },
+  {
+    href: "/travel",
+    title: "Travel Desk",
+    desc: "Daily IFO travel and stay bookings, kit carried, and spend by MMT Wallet, Airbnb and credit card.",
+    icon: "truck",
+    roles: TRAVEL_ROLES,
+    emails: TRAVEL_DESK_EMAILS,
   },
   {
     href: "/admin/people",
@@ -331,8 +342,8 @@ export default async function Home({
 
         <Section
           label="Work"
-          tiles={workTiles.filter((t) =>
-            t.roles.includes(user.role)
+          tiles={workTiles.filter(
+            (t) => t.roles.includes(user.role) || (t.emails?.includes(email.toLowerCase()) ?? false),
           )}
         />
 

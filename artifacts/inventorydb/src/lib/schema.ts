@@ -197,6 +197,43 @@ export const TABS = {
     "address",
     "recorded_at",
   ],
+  // Travel Desk (src/app/travel): one row per booking made for an IFO's trip or stay, with the kit they
+  // carried. Amounts are rupees; the kit columns are counts ("" = none).
+  travel_bookings: [
+    "booking_id",
+    "booking_date",
+    "booked_by",
+    "from_place",
+    "to_place",
+    "travel_stay",
+    "mode",
+    "amount",
+    "sent_through",
+    "ifo",
+    "baggage_addon",
+    "sd_card",
+    "rigs",
+    "power_bank",
+    "ethernet",
+    "apple_adapter",
+    "android",
+    "note",
+    "recorded_at",
+    "recorded_by",
+    "recorded_by_name",
+  ],
+  // Travel Desk: any other spend (wallet top-ups, extra charges...), by where it was paid from.
+  travel_expenses: [
+    "expense_id",
+    "expense_date",
+    "sent_through",
+    "amount",
+    "ifo",
+    "note",
+    "recorded_at",
+    "recorded_by",
+    "recorded_by_name",
+  ],
 } as const;
 
 export type TabName = keyof typeof TABS;
@@ -471,6 +508,42 @@ export interface DelayNote extends Row {
   recorded_by_name: string;
 }
 
+export interface TravelBooking extends Row {
+  booking_id: string;
+  booking_date: string;
+  booked_by: string;
+  from_place: string;
+  to_place: string;
+  travel_stay: string;
+  mode: string;
+  amount: string;
+  sent_through: string;
+  ifo: string;
+  baggage_addon: string;
+  sd_card: string;
+  rigs: string;
+  power_bank: string;
+  ethernet: string;
+  apple_adapter: string;
+  android: string;
+  note: string;
+  recorded_at: string;
+  recorded_by: string;
+  recorded_by_name: string;
+}
+
+export interface TravelExpense extends Row {
+  expense_id: string;
+  expense_date: string;
+  sent_through: string;
+  amount: string;
+  ifo: string;
+  note: string;
+  recorded_at: string;
+  recorded_by: string;
+  recorded_by_name: string;
+}
+
 export interface LoginLocation extends Row {
   login_location_id: string;
   email: string;
@@ -503,4 +576,6 @@ export interface TabRows {
   attention_notes: AttentionNote;
   delay_notes: DelayNote;
   login_locations: LoginLocation;
+  travel_bookings: TravelBooking;
+  travel_expenses: TravelExpense;
 }
