@@ -43,7 +43,7 @@ export class CachedBackend implements TableBackend {
         try {
           return await inner.deleteItemAndHistory!(itemId);
         } finally {
-          this.clear("items", "events");
+          this.clear("items", "events", "lost_notes", "lost_attachments");
         }
       };
     }

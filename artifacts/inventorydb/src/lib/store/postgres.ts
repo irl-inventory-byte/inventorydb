@@ -736,6 +736,9 @@ export class PostgresBackend implements TableBackend {
       await lockItems(client, [itemId]);
       await client.query("delete from fo_checkouts where item_id = $1", [itemId]);
       await client.query("delete from fo_use_days where item_id = $1", [itemId]);
+      // Lost/broken investigation notes and proof photos belong to the item too ("delete totally").
+      await client.query("delete from lost_notes where item_id = $1", [itemId]);
+      await client.query("delete from lost_attachments where item_id = $1", [itemId]);
       const it = await client.query("delete from items where item_id = $1", [itemId]);
       return { deletedItems: it.rowCount ?? 0, deletedEvents: ev.rowCount ?? 0 };
     });
