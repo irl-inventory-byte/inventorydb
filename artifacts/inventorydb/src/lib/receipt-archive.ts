@@ -57,7 +57,9 @@ async function sendReceiptEmailWithRetry(
  */
 
 const DEFAULT_SHEET_ID = "1VQrdFoSkq4vAp14G8YJkIafuPOHB834Cn0tg3E2yGL0";
-const DEFAULT_FOLDER_ID = "1wTvS-vNuAHuVubDaWOsc8A8EN5V3AUDs";
+// Root of the "IRL Inventory Receipts" Shared Drive (the service account is a member). Not a My Drive folder:
+// a service account has no storage of its own, so uploads into My Drive fail with "no storage quota".
+const DEFAULT_FOLDER_ID = "0AGz7zysy510HUk9PVA";
 const RECEIPTS_TAB = "Receipts";
 
 const RECEIPT_HEADERS = [
@@ -812,24 +814,30 @@ export async function saveReceipt(
     const folderId = process.env.RECEIPTS_DRIVE_FOLDER_ID || DEFAULT_FOLDER_ID;
     const spreadsheetId = process.env.RECEIPTS_SHEET_ID || DEFAULT_SHEET_ID;
 
+    // Drive copy of the PDF. If Drive refuses it (e.g. the folder is in someone's "My Drive": a service
+    // account has no storage of its own and can only save into a Shared Drive), the receipt is still
+    // archived: the Sheet row links to the app's own PDF download instead, and one line is logged.
     step = `uploading the PDF to Drive folder ${folderId}`;
-    const uploaded = await drive.files.create({
-      requestBody: {
-        name: fileName,
-        parents: [folderId],
-        mimeType: "application/pdf",
-      },
-      media: {
-        mimeType: "application/pdf",
-        body: Readable.from(Buffer.from(pdf)),
-      },
-      fields: "id, webViewLink",
-      supportsAllDrives: true,
-    });
-
-    const pdfLink =
-      uploaded.data.webViewLink ??
-      `https://drive.google.com/file/d/${uploaded.data.id}/view`;
+    let pdfLink = `${baseUrl}/api/receipt-pdf/${encodeURIComponent(batchId)}?view=1`;
+    try {
+      const uploaded = await drive.files.create({
+        requestBody: {
+          name: fileName,
+          parents: [folderId],
+          mimeType: "application/pdf",
+        },
+        media: {
+          mimeType: "application/pdf",
+          body: Readable.from(Buffer.from(pdf)),
+        },
+        fields: "id, webViewLink",
+        supportsAllDrives: true,
+      });
+      pdfLink = uploaded.data.webViewLink ?? `https://drive.google.com/file/d/${uploaded.data.id}/view`;
+    } catch (driveError) {
+      const why = driveError instanceof Error ? driveError.message : String(driveError);
+      console.warn(`[receipt-archive] PDF for ${batchId} not saved to Drive (linking the app's copy instead): ${why.split(".")[0]}.`);
+    }
 
     step = `opening the Receipts tab in sheet ${spreadsheetId}`;
     await ensureReceiptsTab(sheets, spreadsheetId);

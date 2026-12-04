@@ -35,3 +35,7 @@ The user wants every page/action under 1 second. Measured server times after opt
 ## Supabase → Replit Postgres move
 - Never write test data to Supabase from dev: it is the live production database until production switches. Stub Supabase writes in any switch test.
 - Supabase _seq can commit out of order under concurrent writes, so the final copy must run with saves held and be backed by count checks plus event-id reconciliation.
+
+## Receipt archive (Drive)
+- Receipt PDFs must go to the "IRL Inventory Receipts" Shared Drive (RECEIPTS_DRIVE_FOLDER_ID). The old default folder is in a person's My Drive, and the service account can't upload there ("no storage quota"). The Vercel env var wasn't carried over to Replit.
+- The dev GOOGLE_PRIVATE_KEY secret has spaces where newlines should be. Rebuild the PEM before using it in ad-hoc scripts.

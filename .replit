@@ -25,6 +25,7 @@ timeoutMs = 20000
 [userenv.shared]
 AUTH_TRUST_HOST = "true"
 STORE = "supabase"
+RECEIPTS_DRIVE_FOLDER_ID = "0AGz7zysy510HUk9PVA"
 
 [nix]
 channel = "stable-25_05"
