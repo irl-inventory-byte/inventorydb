@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { IC_TRANSFER_ROLES } from "@/lib/access";
 import { requireRole } from "@/lib/authz";
+import { adminOnlyError } from "@/lib/admin-only-items";
 import { planCorrection } from "@/lib/correction";
 import { planSend, type HandoverPlan } from "@/lib/handover";
 import { archiveReceipt } from "@/lib/receipt-archive";
@@ -107,6 +108,8 @@ export async function transferFoToFo(formData: FormData) {
   }
 
   const targets = [...new Map(ids.map((id) => [found.get(id)!.item_id, found.get(id)!])).values()];
+  const adminOnly = adminOnlyError(user.role, targets.map((t) => t.item_id));
+  if (adminOnly) redirect(go({ ferror: adminOnly }));
 
   const notWithFo = targets.filter((t) => t.status !== "with_fo").map((t) => `${t.item_id} (${t.status})`);
   if (notWithFo.length) {

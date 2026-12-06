@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { actorOptions, allowedActors, defaultActor, displayName, resolveActor } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
+import { adminOnlyError } from "@/lib/admin-only-items";
 import {
   planHardwareOutcome,
   planReceive,
@@ -110,6 +111,8 @@ export async function run(
 
   // Two spellings of the same card (SD-1 and sd-1) count once, and the stored serial is what gets used.
   const targets = [...new Map(ids.map((id) => [found.get(id)!.item_id, found.get(id)!])).values()];
+  const adminOnly = adminOnlyError(user.role, targets.map((t) => t.item_id));
+  if (adminOnly) redirect(go(path, { error: adminOnly }));
 
   // The sender's role decides the rig rules (an admin's email has no person row). A QC or hardware login acts
   // as QC / hardware even if the person it is linked to has another role in People.
