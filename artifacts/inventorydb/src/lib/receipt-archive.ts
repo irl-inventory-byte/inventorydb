@@ -1,3 +1,4 @@
+import { googlePrivateKey } from "./google-key";
 import { Readable } from "node:stream";
 import { google } from "googleapis";
 import {
@@ -87,7 +88,7 @@ const ACTION_TITLE: Record<string, string> = {
 
 function googleAuth() {
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  const key = (process.env.GOOGLE_PRIVATE_KEY ?? "").replace(/\\n/g, "\n");
+  const key = process.env.GOOGLE_PRIVATE_KEY ? googlePrivateKey() : "";
 
   if (!email || !key) {
     throw new Error(

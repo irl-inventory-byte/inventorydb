@@ -47,3 +47,7 @@ The user wants every page/action under 1 second. Measured server times after opt
 Publish's dev→prod schema diff writes a `'-Infinity'::double precision` column default as bare `-Infinity`, which Postgres reads as a column reference ("cannot use column reference in DEFAULT expression") and the publish fails.
 **Why:** hit when rig_board_state.t had default '-Infinity'.
 **How to apply:** never use Infinity/NaN column defaults; have the app supply the value in its insert instead.
+
+## Google service account key loses line breaks
+GOOGLE_PRIVATE_KEY as stored in Replit secrets has no line breaks (spaces instead), so googleapis fails with "DECODER routines::unsupported" and every lookup sheet (SD card, mobile, power bank, rig) silently stops loading.
+**Why:** secrets box flattens multi-line PEMs. **How to apply:** always read the key through the shared googlePrivateKey() helper (rebuilds 64-char PEM lines); never `.replace(/\\n/g, "\n")` the raw env var in new code.

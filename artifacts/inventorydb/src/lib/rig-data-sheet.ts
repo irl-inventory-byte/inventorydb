@@ -1,3 +1,4 @@
+import { googlePrivateKey } from "./google-key";
 import { google } from "googleapis";
 import { getStore } from "@/lib/store";
 
@@ -30,7 +31,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 function sheetsClient() {
   const auth = new google.auth.JWT({
     email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-    key: (process.env.GOOGLE_PRIVATE_KEY ?? "").replace(/\\n/g, "\n"),
+    key: googlePrivateKey(),
     // Read-WRITE scope — the read-only sheets elsewhere in this app use spreadsheets.readonly, but
     // writing the matched serial back into the sheet needs the full scope.
     scopes: ["https://www.googleapis.com/auth/spreadsheets"],
