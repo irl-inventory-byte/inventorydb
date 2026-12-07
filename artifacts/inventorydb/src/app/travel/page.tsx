@@ -3,7 +3,7 @@ import { requireRole } from "@/lib/authz";
 import { one } from "@/lib/labels";
 import { getStore } from "@/lib/store";
 import { istDay } from "@/lib/time";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canUseTravelDesk, rupees, tidy } from "@/lib/travel";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canImportTravelSheet, canUseTravelDesk, rupees, tidy } from "@/lib/travel";
 import BackLink from "../BackLink";
 import { addBooking, addExpense, deleteTravelRow, importTravelSheet } from "./actions";
 import styles from "./travel.module.css";
@@ -272,7 +272,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
         </form>
       </details>
 
-      <details className={styles.box} open={saved === "import"}>
+{canImportTravelSheet(user) && (
+            <details className={styles.box} open={saved === "import"}>
         <summary>Import from the Travel Desk sheet</summary>
         <p className={styles.muted}>
           Upload the whole Travel Desk workbook as an Excel file (its Travel Log tab is read), or in the Google Sheet
@@ -293,6 +294,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
           </div>
         </form>
       </details>
+      )}
       </>)}
 
       <h2>Bookings ({shownBookings.length})</h2>

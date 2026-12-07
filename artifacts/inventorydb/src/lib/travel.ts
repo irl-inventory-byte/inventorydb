@@ -19,6 +19,13 @@ export function canEditTravelDesk(user: { email?: string | null }): boolean {
   return TRAVEL_DESK_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
 }
 
+/** Only this login may import bookings from the Travel Desk sheet (Excel upload or paste). */
+export const TRAVEL_IMPORT_EMAIL = "mjoshi@ailabs.instawork.com";
+
+export function canImportTravelSheet(user: { email?: string | null }): boolean {
+  return String(user.email ?? "").trim().toLowerCase() === TRAVEL_IMPORT_EMAIL;
+}
+
 /** Can open the Travel Desk (editors, plus admins to view). */
 export function canUseTravelDesk(user: { role: Role; email?: string | null }): boolean {
   return canEditTravelDesk(user) || TRAVEL_ROLES.includes(user.role);

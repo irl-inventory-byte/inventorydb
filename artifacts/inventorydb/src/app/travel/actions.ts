@@ -8,7 +8,7 @@ import { getStore } from "@/lib/store";
 import type { TravelBooking } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
 import { readXlsx } from "@/lib/xlsx-read";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canUseTravelDesk, parseTravelSheet, sheetBookingId, travelLogText } from "@/lib/travel";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canImportTravelSheet, canUseTravelDesk, parseTravelSheet, sheetBookingId, travelLogText } from "@/lib/travel";
 
 const day = z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "Pick a date.");
 const place = z.string().trim().min(1).max(120);
@@ -132,6 +132,7 @@ export async function deleteTravelRow(fd: FormData) {
  */
 export async function importTravelSheet(fd: FormData) {
   const user = await travelUser();
+  if (!canImportTravelSheet(user)) fail("Only Mihir Joshi can import bookings from the sheet.");
   // Either an uploaded Excel copy of the sheet (its Travel Log tab) or rows pasted from Google Sheets.
   const file = fd.get("file");
   let text = field(fd, "sheet");
