@@ -189,15 +189,41 @@ export function checkLimits<T extends { boundMs: number; limitMs: number }>(limi
   return limits;
 }
 
+/** The save-time limits used when no env override is set. */
+export const SAVE_LIMIT_DEFAULTS = { boundMs: 2000, limitMs: 5000, momentsAllowed: 1 } as const;
+
 /** The save-time limits every rebuild test uses (env overrides: TEST_SAVE_BOUND_MS, TEST_SAVE_LIMIT_MS, TEST_SLOW_MOMENTS). */
 export const SAVE_LIMITS = checkLimits({
   /** Saves over this are "slow"; overlapping slow saves are one slow moment. */
-  boundMs: readLimit("TEST_SAVE_BOUND_MS", process.env.TEST_SAVE_BOUND_MS, 2000),
+  boundMs: readLimit("TEST_SAVE_BOUND_MS", process.env.TEST_SAVE_BOUND_MS, SAVE_LIMIT_DEFAULTS.boundMs),
   /** No save may take longer than this, ever. */
-  limitMs: readLimit("TEST_SAVE_LIMIT_MS", process.env.TEST_SAVE_LIMIT_MS, 5000),
+  limitMs: readLimit("TEST_SAVE_LIMIT_MS", process.env.TEST_SAVE_LIMIT_MS, SAVE_LIMIT_DEFAULTS.limitMs),
   /** Slow moments tolerated per scenario. */
-  momentsAllowed: readLimit("TEST_SLOW_MOMENTS", process.env.TEST_SLOW_MOMENTS, 1, true),
+  momentsAllowed: readLimit("TEST_SLOW_MOMENTS", process.env.TEST_SLOW_MOMENTS, SAVE_LIMIT_DEFAULTS.momentsAllowed, true),
 });
+
+/**
+ * One line naming the save-time limits in use, for the top of a test run's log. Any value that differs from the
+ * default is marked with the variable that set it and the default, so a run with loosened limits never looks
+ * like one at the defaults (a relaxed value left in the environment could otherwise hide real slowdowns).
+ */
+export function describeSaveLimits(limits: { boundMs: number; limitMs: number; momentsAllowed: number } = SAVE_LIMITS): string {
+  const part = (label: string, key: keyof typeof SAVE_LIMIT_DEFAULTS, env: string, unit: string) => {
+    const value = limits[key];
+    const def = SAVE_LIMIT_DEFAULTS[key];
+    return value === def
+      ? `${label} ${value}${unit}`
+      : `${label} ${value}${unit} [CHANGED by ${env}; default ${def}${unit}]`;
+  };
+  const parts = [
+    part("slow bound", "boundMs", "TEST_SAVE_BOUND_MS", " ms"),
+    part("hard limit", "limitMs", "TEST_SAVE_LIMIT_MS", " ms"),
+    part("slow moments allowed", "momentsAllowed", "TEST_SLOW_MOMENTS", ""),
+  ];
+  const changed = (Object.keys(SAVE_LIMIT_DEFAULTS) as (keyof typeof SAVE_LIMIT_DEFAULTS)[])
+    .filter((k) => limits[k] !== SAVE_LIMIT_DEFAULTS[k]).length;
+  return `save-time limits: ${parts.join(", ")} (${changed ? `${changed} changed from the defaults` : "all defaults"})`;
+}
 
 /**
  * Prints every slow moment (with the rebuild holds behind it) and fails if a save went past the hard limit or

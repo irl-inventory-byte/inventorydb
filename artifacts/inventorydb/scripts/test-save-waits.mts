@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { PAGE_LIMITS, SAVE_LIMITS, assertSaveWaits, checkLimits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
+import { PAGE_LIMITS, SAVE_LIMITS, assertSaveWaits, checkLimits, describeSaveLimits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
 
 const save = (kind: string, start: number, ms: number): TimedSave => ({ kind, start, ms });
 const hold = (rebuild: string, from: number, to: number, waits: [string, number][] = [["DataFileWrite", 3]]): Hold => ({
@@ -37,6 +37,10 @@ const fast = Array.from({ length: 50 }, (_, i) => save("check-out", i * 100, 40 
 function defaultLimits() {
   assert.deepEqual(SAVE_LIMITS, { boundMs: 2000, limitMs: 5000, momentsAllowed: 1 });
   assert.deepEqual(PAGE_LIMITS, { limitExtraMs: 3000, momentMs: 5000, gapMs: 150, momentsAllowed: 1 });
+  assert.equal(
+    describeSaveLimits(),
+    "save-time limits: slow bound 2000 ms, hard limit 5000 ms, slow moments allowed 1 (all defaults)",
+  );
 
   // Nothing slow (or nothing at all): passes, prints nothing.
   assert.deepEqual(run(fast, []), { printed: [], error: null });
@@ -100,6 +104,12 @@ function overriddenLimits() {
   // TEST_SAVE_BOUND_MS=1000, TEST_SAVE_LIMIT_MS=3000, TEST_SLOW_MOMENTS=2
   assert.deepEqual(SAVE_LIMITS, { boundMs: 1000, limitMs: 3000, momentsAllowed: 2 });
   assert.deepEqual(PAGE_LIMITS, { limitExtraMs: 2000, momentMs: 4000, gapMs: 150, momentsAllowed: 0 });
+  assert.equal(
+    describeSaveLimits(),
+    "save-time limits: slow bound 1000 ms [CHANGED by TEST_SAVE_BOUND_MS; default 2000 ms], " +
+      "hard limit 3000 ms [CHANGED by TEST_SAVE_LIMIT_MS; default 5000 ms], " +
+      "slow moments allowed 2 [CHANGED by TEST_SLOW_MOMENTS; default 1] (3 changed from the defaults)",
+  );
 
   // The bound: 1.5 s saves are slow now; two separate moments are allowed, a third fails.
   const two = run([...fast, save("a", 0, 1500), save("b", 5000, 1500)], []);
@@ -121,6 +131,12 @@ function overriddenLimits() {
 function zeroMoments() {
   // TEST_SLOW_MOMENTS=0: even one slow moment fails.
   assert.equal(SAVE_LIMITS.momentsAllowed, 0);
+  // Only the overridden value is marked; the others read as defaults.
+  assert.equal(
+    describeSaveLimits(),
+    "save-time limits: slow bound 2000 ms, hard limit 5000 ms, " +
+      "slow moments allowed 0 [CHANGED by TEST_SLOW_MOMENTS; default 1] (1 changed from the defaults)",
+  );
   const one = run([...fast, save("a", 0, 2500)], []);
   assert.ok(one.error, "one slow moment must fail when none are allowed");
   assert.match(one.error.message, /at 1 separate moments \(at most 0;/);
@@ -249,5 +265,36 @@ else if (mode?.startsWith("bad-")) {
     }
   }
   console.log("ok   save-wait check: a slow bound at or above the hard limit stops the run with a clear message");
+  // run-db-tests.mts prints the limits in use once, at the top of the log, before touching the database: point it
+  // at a server that refuses connections (the run then fails at its first query, after the line is out).
+  const runner = fileURLToPath(new URL("./run-db-tests.mts", import.meta.url));
+  const noServer = "postgres://nobody@127.0.0.1:1/none";
+  const runnerCases: [Record<string, string>, string[], string | null][] = [
+    [{}, [], "save-time limits: slow bound 2000 ms, hard limit 5000 ms, slow moments allowed 1 (all defaults)"],
+    [
+      { TEST_SAVE_LIMIT_MS: "8000" },
+      ["test-rebuild-kill"],
+      "save-time limits: slow bound 2000 ms, hard limit 8000 ms [CHANGED by TEST_SAVE_LIMIT_MS; default 5000 ms], " +
+        "slow moments allowed 1 (1 changed from the defaults)",
+    ],
+    // A run of tests that never time saves says nothing about save limits.
+    [{ TEST_SAVE_LIMIT_MS: "8000" }, ["test-receipts"], null],
+  ];
+  for (const [env, args, expected] of runnerCases) {
+    const r = spawnSync(process.execPath, ["--import", "tsx", runner, ...args], {
+      env: { ...base, ...env, DATABASE_URL: noServer },
+      encoding: "utf8",
+    });
+    const lines = `${r.stdout}`.split("\n").filter((l) => l.includes("save-time limits"));
+    const ok = expected === null ? lines.length === 0 : lines.length === 1 && lines[0] === `run-db-tests: ${expected}`;
+    if (!ok) {
+      console.error(
+        `save-wait check tests failed: run-db-tests ${JSON.stringify(env)} ${args.join(" ")} printed ` +
+          `${JSON.stringify(lines)}, expected ${JSON.stringify(expected)}:\n${r.stdout}${r.stderr}`,
+      );
+      process.exit(1);
+    }
+  }
+  console.log("ok   save-wait check: run-db-tests prints the limits in use once, marking overrides");
   console.log("save-wait check tests passed");
 }

@@ -123,6 +123,16 @@ if (unknown.length) {
   process.exit(2);
 }
 
+// The tests that time saves against SAVE_LIMITS (save-waits.ts). When any of them runs, the limits in use go at
+// the top of the log, marked where an env override changed them, so a passing run with loosened limits never
+// looks like one at the defaults. Importing save-waits.ts here also stops the run on a bad limit value before a
+// scratch database is made.
+const SAVE_LIMIT_TESTS = ["test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill"];
+if (SAVE_LIMIT_TESTS.some((t) => !wanted.length || wanted.includes(t))) {
+  const { describeSaveLimits } = await import("./save-waits");
+  console.log(`run-db-tests: ${describeSaveLimits()}`);
+}
+
 try {
   await dropStale();
   await admin(`create database ${quote(scratch)}`);
