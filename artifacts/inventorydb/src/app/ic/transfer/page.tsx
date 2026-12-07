@@ -46,7 +46,8 @@ export default async function IcTransferPage({
   const fromCityFilter = one(sp.fromCity);
   const fromId = one(sp.from);
   const fromPerson = fromId ? people.find((p) => p.person_id === fromId && p.role === "fo") : undefined;
-  const fromCity = fromPerson ? (hubName.get(fromPerson.hub) ?? fromPerson.hub) : "";
+  // The city picked at the top fixes the "Send to" city too, even before an FO is chosen.
+  const fromCity = fromPerson ? (hubName.get(fromPerson.hub) ?? fromPerson.hub) : fromCityFilter;
 
   // ALL of that FO's current items (not just ones past 48h — a 0-48h item is still worth seeing and
   // moving, just not yet "overdue"). Oldest-held first; each row below flags 48h+ ones separately.
@@ -88,7 +89,7 @@ export default async function IcTransferPage({
       <div className={styles.field}>
         <label className={styles.label}>From (field officer)</label>
         <div className={styles.control}>
-          <FromFoPicker fos={fos} defaultCity={fromCityFilter} defaultFrom={fromId} />
+          <FromFoPicker fos={fos} defaultCity={fromCity} defaultFrom={fromPerson ? fromId : ""} />
           <p className={styles.hint}>
             {fromPerson
               ? `Showing ${fromPerson.name}'s items held 48+ hours with no hub submission, below.`
@@ -101,7 +102,7 @@ export default async function IcTransferPage({
         <FoToFoFields
           fos={fos}
           overdueItems={overdueItems}
-          lockedCity={fromPerson ? fromCity : undefined}
+          lockedCity={fromCity || undefined}
           excludeId={fromPerson?.person_id}
         />
 

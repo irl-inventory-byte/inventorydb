@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import styles from "../../handover/form.module.css";
+import SearchSelect from "./SearchSelect";
 
 export interface OverdueItem {
   id: string;
@@ -38,7 +39,9 @@ export default function FoToFoFields({
   excludeId?: string;
 }) {
   const [recipient, setRecipient] = useState("");
-  const [city, setCity] = useState(lockedCity ?? "");
+  const [pickedCity, setCity] = useState("");
+  // The city picked at the top always wins (the page reloads with it, so this follows it).
+  const city = lockedCity || pickedCity;
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const taRef = useRef<HTMLTextAreaElement>(null);
 
@@ -161,7 +164,7 @@ export default function FoToFoFields({
         <div className={styles.control}>
           {lockedCity ? (
             <p style={{ margin: "0 0 8px", fontWeight: 600 }}>
-              {lockedCity} <span className={styles.hint}>(fixed — same city as the FO above)</span>
+              {lockedCity} <span className={styles.hint}>(fixed — same city as above)</span>
             </p>
           ) : (
             <select
@@ -180,22 +183,17 @@ export default function FoToFoFields({
               ))}
             </select>
           )}
-          <select
-            id="foRecipient"
+          <SearchSelect
+            key={city}
             name="recipient"
-            required
+            options={fosInCity}
             value={recipient}
-            onChange={(e) => setRecipient(e.target.value)}
+            onChange={setRecipient}
+            placeholder={city ? "Type or pick a field officer" : "Pick a city first"}
             disabled={!city}
-            style={{ marginTop: 8 }}
-          >
-            <option value="">{city ? "Select a field officer" : "Pick a city first"}</option>
-            {fosInCity.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            required
+            ariaLabel="Send to field officer"
+          />
           <p className={styles.hint}>Moves directly to this FO — happens immediately, no confirmation needed from either side.</p>
         </div>
       </div>
