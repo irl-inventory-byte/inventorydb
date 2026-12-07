@@ -208,6 +208,11 @@ export const COPY_PAGING = { first: 10_000, min: 1_000, max: 40_000 };
 const PRUNE_PAGE = 20_000;
 /** Differing rows applied per transaction that holds saves (fixRows): a few milliseconds each. */
 export const FIX_CHUNK = 2_000;
+/**
+ * How long a transaction that holds saves (holdingSaves) waits for the saves already writing, per try (ms); after
+ * these it waits without limit. Saves arriving meanwhile queue behind the request, so this bounds their extra wait.
+ */
+const HOLD_LOCK_WAITS: readonly number[] = [25, 50, 100, 200];
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
 const FIRST_CHECK_AFTER_MS = 2 * 60_000;
 /** The check of every copy over all of history (checkCopies): once a day, the first time 30 minutes after start. */
@@ -532,12 +537,34 @@ export class EventTotals {
     await this.holdingSaves((client) => this.recountRange(client, from, to));
   }
 
-  /** Run `fn` in a transaction that holds saves (events and items locked against writes). */
+  /**
+   * Run `fn` in a transaction that holds saves (events and items locked against writes).
+   *
+   * Taking the lock waits for the saves already writing, and every save that starts meanwhile queues behind that
+   * request, so a slow save in flight would make the others wait for it plus the hold. The wait is therefore
+   * bounded (HOLD_LOCK_WAITS): on timeout the request is withdrawn, the queued saves go ahead, and it is tried
+   * again after a pause; only the last try waits as long as it takes.
+   */
   private async holdingSaves(fn: (client: PoolClient) => Promise<void>): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const wait = HOLD_LOCK_WAITS[attempt];
+      try {
+        return await this.holdingSavesOnce(fn, wait);
+      } catch (err) {
+        if (wait === undefined || (err as { code?: string } | null)?.code !== "55P03") throw err;
+        await sleep(wait);
+      }
+    }
+  }
+
+  private async holdingSavesOnce(fn: (client: PoolClient) => Promise<void>, lockWaitMs: number | undefined): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
+      if (lockWaitMs !== undefined) await client.query("select set_config('lock_timeout', $1, true)", [`${lockWaitMs}ms`]);
       await client.query("lock table events, items in share mode");
+      // Only the wait for saves is bounded; `fn` runs with the server's default.
+      if (lockWaitMs !== undefined) await client.query("select set_config('lock_timeout', '0', true)");
       await fn(client);
       await client.query("commit");
     } catch (err) {

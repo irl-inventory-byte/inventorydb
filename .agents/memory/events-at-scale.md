@@ -63,3 +63,6 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Choosing a table from the state row and querying it must be one locked unit against the swap / side-copy reset, or a read can hit a renamed or freshly emptied table.
 - When testing "X waits for Y", probe for the specific lock (pg_locks), not "any session waits": background rebuilds waiting their turn give false positives.
 - Load-test gotcha: a copy of the dev DB carries a "ready" state, so events multiplied into it leave the summaries silently stale until marked stale.
+- A transaction that holds saves (`lock table events, items in share mode`) spends most of its "hold" waiting for the save already writing, and every new save queues behind that request, so saves waited for the slow save plus the hold (the flaky 300 ms fill check; the prune's tiny deletes "held" ~100 ms this way). Fix: bounded lock wait per try (lock_timeout, then back off and retry; last try unlimited).
+  **Why:** environment stalls hit one save at a time; the bounded wait keeps the others from piling up behind it.
+  **How to apply:** a test that keeps a write lock open while a hold waits must release it on its own timer, or the queued save deadlocks the test instead of failing it.
