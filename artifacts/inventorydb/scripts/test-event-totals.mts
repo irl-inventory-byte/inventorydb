@@ -6,6 +6,7 @@
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
+import { holdingSaves } from "../src/lib/store/hold-saves";
 import { COPY_PAGING, DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
 import { foMatchesEvents, totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
@@ -444,7 +445,7 @@ try {
     await slowSave.query("lock table events, items in row exclusive mode");
     const slowStart = performance.now();
     let heldAt = 0;
-    const holding = (a.totals as unknown as { holdingSaves(lock: unknown, fn: () => Promise<void>): Promise<void> }).holdingSaves(holder, async () => {
+    const holding = holdingSaves(holder, async () => {
       heldAt = performance.now();
     });
     // The slow save ends on its own timer, so a save stuck behind the hold's request fails the check, not hangs.

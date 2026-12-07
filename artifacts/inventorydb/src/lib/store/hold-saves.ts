@@ -1,14 +1,14 @@
 import type { PoolClient } from "pg";
 
 /**
- * Holding saves for a rebuild piece (receipts, field usage): a transaction that locks events and items SHARE.
+ * Holding saves for a rebuild piece (event totals recounts, receipts, field usage): a transaction that locks
+ * events and items SHARE. All three use this one helper, so none of them queues saves behind a slow save.
  *
  * Requesting that lock waits for the saves already writing, and every save that starts meanwhile queues behind
  * the request. With saves always in flight (5 lakh events a day) one slow save (a note edit of a big past
  * handover takes 5–15 s at 15M events) made every other save wait for it plus the piece: at 15M events saves
- * waited ~10 s (median) while the receipts and field usage rebuilds ran together. So, like EventTotals'
- * holdingSaves: before each try, the saves writing at that moment are waited for without requesting the lock
- * (new saves go ahead meanwhile), and the try itself only waits a bounded time; on timeout the request is
+ * waited ~10 s (median) while the receipts and field usage rebuilds ran together. So before each try, the
+ * saves writing at that moment are waited for without requesting the lock (new saves go ahead meanwhile), and the try itself only waits a bounded time; on timeout the request is
  * withdrawn and the queued saves go ahead. Only the last try waits as long as it takes, and then only for saves
  * that started after the previous wait. Everything runs on `client` (the rebuild's own connection), so no
  * other pool connection is used.

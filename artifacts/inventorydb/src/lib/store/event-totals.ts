@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { holdingSaves } from "./hold-saves";
 import { REBUILD_LOCKS } from "./rebuild-locks";
 
 /**
@@ -292,15 +293,6 @@ export const FIX_CHUNK = { rows: 2_000 };
  */
 const APPLY_LOCK_WAITS: readonly number[] = [50, 100, 200, 400];
 const APPLY_GIVE_UP_MS = 120_000;
-/**
- * How long a transaction that holds saves (holdingSaves) waits for the saves already writing, per try (ms); after
- * these it waits without limit. Saves arriving meanwhile queue behind the request, so this bounds their extra wait.
- */
-const HOLD_LOCK_WAITS: readonly number[] = [25, 50, 100, 200];
-/** Before each try, how long at most to wait (without queueing saves) for the saves already writing to finish. */
-const SAVES_IN_FLIGHT_WAIT_MS = 30_000;
-/** Lock modes a save (or another writer) holds on events / items that conflict with a hold's SHARE lock. */
-const WRITE_MODES = ["RowExclusiveLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"];
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
 const FIRST_CHECK_AFTER_MS = 2 * 60_000;
 /** The check of every copy over all of history (checkCopies): once a day, the first time 30 minutes after start. */
@@ -637,62 +629,11 @@ export class EventTotals {
    * meanwhile: events and items are locked against writes, so no save lands half in the old totals.
    */
   private async rebuildPiece(lock: PoolClient, from: string | null, to: string | null): Promise<void> {
-    await this.holdingSaves(lock, (client) => this.recountRange(client, from, to));
-  }
-
-  /**
-   * Run `fn` in a transaction that holds saves (events and items locked against writes).
-   *
-   * Taking the lock waits for the saves already writing, and every save that starts meanwhile queues behind that
-   * request, so a slow save in flight would make the others wait for it plus the hold. So before each try, the
-   * saves writing at that moment are waited for without requesting the lock (savesInFlightDone: new saves go
-   * ahead meanwhile), and the try itself only waits a bounded time (HOLD_LOCK_WAITS); on timeout the request is
-   * withdrawn and the queued saves go ahead. Only the last try waits as long as it takes, and then only for
-   * saves that started after the previous wait, never behind a long save (an edit of a big past handover takes
-   * 5–15 s at 15M events) that was already writing.
-   *
-   * With saves always in flight (~4/s at 15M events) the bounded tries rarely succeed, so only a recount from the
-   * events (rebuildPiece) holds saves; differences are written without (applyingDifferences). Callers should hold
-   * saves as few times as possible (fixRows writes small differences in one held transaction).
-   *
-   * Runs on `lock`, the connection holding the recount lock (every caller holds it), so a rebuild, fill, prune or
-   * repair uses one pool connection: after a fresh database all four kept-table rebuilds run side by side, each on
-   * one connection, leaving the rest of the small pool (createPool) for pages and saves (rebuild-locks.ts).
-   */
-  private async holdingSaves(lock: PoolClient, fn: (client: PoolClient) => Promise<void>): Promise<void> {
-    for (let attempt = 0; ; attempt++) {
-      const wait = HOLD_LOCK_WAITS[attempt];
-      await this.savesInFlightDone(lock);
-      try {
-        return await this.holdingSavesOnce(lock, fn, wait);
-      } catch (err) {
-        if (wait === undefined || (err as { code?: string } | null)?.code !== "55P03") throw err;
-      }
-    }
-  }
-
-  /**
-   * Wait (at most SAVES_IN_FLIGHT_WAIT_MS) until the transactions writing to events or items right now have ended,
-   * polling pg_locks instead of requesting a lock, so saves that start meanwhile are not queued. Later transactions
-   * of the same connections don't count (matched by virtual transaction id). Polls on `lock` (holdingSaves), so the
-   * wait takes no other pool connection.
-   */
-  private async savesInFlightDone(lock: PoolClient): Promise<void> {
-    const sql = `select pid, virtualtransaction as vx from pg_locks
-                 where locktype = 'relation' and granted and pid <> pg_backend_pid()
-                   and database = (select oid from pg_database where datname = current_database())
-                   and relation in ('events'::regclass, 'items'::regclass) and mode = any($1)`;
-    const inFlight = async () => {
-      const res = await lock.query<{ pid: number; vx: string }>(sql, [WRITE_MODES]);
-      return new Set(res.rows.map((r) => `${r.pid}/${r.vx}`));
-    };
-    let waiting = await inFlight();
-    const until = Date.now() + SAVES_IN_FLIGHT_WAIT_MS;
-    while (waiting.size && Date.now() < until) {
-      await sleep(15);
-      const now = await inFlight();
-      waiting = new Set([...waiting].filter((k) => now.has(k)));
-    }
+    // Holding saves (hold-saves.ts) on `lock`, the recount lock's connection (every caller holds it), so a rebuild,
+    // fill, prune or repair uses one pool connection (rebuild-locks.ts). With saves always in flight (~4/s at 15M
+    // events) holds are costly, so only a recount from the events holds saves; differences are written without
+    // (applyingDifferences).
+    await holdingSaves(lock, (client) => this.recountRange(client, from, to));
   }
 
   /**
@@ -700,7 +641,7 @@ export class EventTotals {
    * that does not hold saves. Each row is locked only from its write to the commit, as a save locks it, so saves of
    * other rows go on and a save of the same row waits at most for this transaction. Each try waits a bounded time for
    * a row a save is writing (APPLY_LOCK_WAITS) and, on timeout or deadlock, rolls back, pauses so the saves go ahead,
-   * and tries again. Runs on `client`, the recount lock's connection (as holdingSaves), so it takes no other pool
+   * and tries again. Runs on `client`, the recount lock's connection (as rebuildPiece's hold), so it takes no other pool
    * connection.
    */
   private async applyingDifferences(client: PoolClient, fn: (client: PoolClient) => Promise<void>): Promise<void> {
@@ -719,25 +660,6 @@ export class EventTotals {
         if ((code !== "55P03" && code !== "40P01") || Date.now() > until) throw err;
       }
       await sleep(Math.min(1_000, 20 * 2 ** attempt));
-    }
-  }
-
-  private async holdingSavesOnce(
-    client: PoolClient,
-    fn: (client: PoolClient) => Promise<void>,
-    lockWaitMs: number | undefined,
-  ): Promise<void> {
-    try {
-      await client.query("begin");
-      if (lockWaitMs !== undefined) await client.query("select set_config('lock_timeout', $1, true)", [`${lockWaitMs}ms`]);
-      await client.query("lock table events, items in share mode");
-      // Only the wait for saves is bounded; `fn` runs with the server's default.
-      if (lockWaitMs !== undefined) await client.query("select set_config('lock_timeout', '0', true)");
-      await fn(client);
-      await client.query("commit");
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
     }
   }
 
