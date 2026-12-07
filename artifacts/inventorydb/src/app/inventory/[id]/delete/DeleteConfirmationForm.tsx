@@ -5,6 +5,9 @@ import { useFormStatus } from "react-dom";
 import Link from "next/link";
 import { deleteInventoryItem } from "./actions";
 
+// The typed ID only has to match ignoring capitals and spaces ("IC 443", "ic443"); the exact ID is what gets deleted.
+const sameId = (typed: string, id: string) => typed.toLowerCase().replace(/\s+/g, "") === id.toLowerCase().replace(/\s+/g, "");
+
 /**
  * Render inside the form so useFormStatus can track submission.
  */
@@ -23,7 +26,7 @@ function DeleteFields({
   const canDelete =
     ready &&
     !pending &&
-    confirmation === itemId &&
+    sameId(confirmation, itemId) &&
     acknowledged;
 
   return (
@@ -196,7 +199,7 @@ export default function DeleteConfirmationForm({
         // Extra browser-side check.
         // The server must validate these values independently.
         if (
-          confirmation !== itemId ||
+          !sameId(confirmation, itemId) ||
           !acknowledged
         ) {
           event.preventDefault();

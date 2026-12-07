@@ -7,6 +7,9 @@ import { requireRole } from "@/lib/authz";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
 
+// The typed ID only has to match ignoring capitals and spaces ("IC 443", "ic443"); the exact ID is what gets deleted.
+const sameId = (typed: string, id: string) => typed.toLowerCase().replace(/\s+/g, "") === id.toLowerCase().replace(/\s+/g, "");
+
 export async function deleteInventoryItem(
   formData: FormData
 ): Promise<void> {
@@ -40,7 +43,7 @@ export async function deleteInventoryItem(
     `/inventory/${encodeURIComponent(itemId)}/delete`;
 
   if (
-    confirmation !== itemId ||
+    !sameId(confirmation, itemId) ||
     !acknowledged
   ) {
     redirect(

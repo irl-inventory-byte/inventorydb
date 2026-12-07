@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { deleteInventoryItem } from "./[id]/delete/actions";
 
+// The typed ID only has to match ignoring capitals and spaces ("IC 443", "ic443"); the exact ID is what gets deleted.
+const sameId = (typed: string, id: string) => typed.toLowerCase().replace(/\s+/g, "") === id.toLowerCase().replace(/\s+/g, "");
+
 /**
  * Inline "Delete" popup for a single item row — same confirmation rules as the full
  * /inventory/<id>/delete page (type the exact id, tick the acknowledgement, a final browser
@@ -16,7 +19,7 @@ function PopupFields({ itemId, label, onCancel }: { itemId: string; label: strin
   const [confirmation, setConfirmation] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
 
-  const canDelete = !pending && confirmation === itemId && acknowledged;
+  const canDelete = !pending && sameId(confirmation, itemId) && acknowledged;
 
   return (
     <>
@@ -167,7 +170,7 @@ export default function DeleteItemPopup({
               const formData = new FormData(event.currentTarget);
               const confirmation = String(formData.get("confirmation") ?? "");
               const acknowledged = formData.get("deleteHistory") === "yes";
-              if (confirmation !== itemId || !acknowledged) {
+              if (!sameId(confirmation, itemId) || !acknowledged) {
                 event.preventDefault();
                 return;
               }
