@@ -122,8 +122,8 @@ export async function transferFoToFo(formData: FormData) {
 
   const recipientId = String(formData.get("recipient") ?? "");
   const recipient = people.find((p) => p.person_id === recipientId && p.active !== "false");
-  if (!recipient || recipient.role !== "fo") {
-    redirect(go({ ferror: "Choose the field officer (FO) you are moving these items to." }));
+  if (!recipient || (recipient.role !== "fo" && recipient.role !== "ifo")) {
+    redirect(go({ ferror: "Choose the field officer (FO or IFO) you are moving these items to." }));
   }
 
   const note = String(formData.get("note") ?? "").trim();

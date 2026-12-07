@@ -67,10 +67,6 @@ export default async function IcTransferPage({
 
   // A hub's city (falling back to its name), e.g. "Rig_team_BLR" → "Bangalore".
   const hubName = new Map(hubs.map((h) => [h.hub_id, (h.city ?? "").trim() || h.name]));
-  // Every active city, for both city dropdowns (even cities with no FO yet).
-  const activeCities = [
-    ...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city ?? "").trim() || h.name)),
-  ].sort((a, b) => a.localeCompare(b));
 
   // Who's actually recording this transfer — the signed-in person's real name when they're linked to
   // a People row, falling back to their login email (e.g. an Admin with no People link).
@@ -82,13 +78,19 @@ export default async function IcTransferPage({
   // picker used before this change; kept as-is so "fixed to the same city" below is a literal string
   // match with no new lookup needed).
   const fos = people
-    .filter((p) => p.role === "fo" && p.active !== "false")
+    .filter((p) => (p.role === "fo" || p.role === "ifo") && p.active !== "false")
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((p) => ({ id: p.person_id, name: p.name, city: hubName.get(p.hub) ?? p.hub }));
+    .map((p) => ({
+      id: p.person_id,
+      name: p.role === "ifo" ? `${p.name} (IFO)` : p.name,
+      city: hubName.get(p.hub) ?? p.hub,
+    }));
+  // Only cities that have at least one active FO or IFO, so picking a city always lists names.
+  const activeCities = [...new Set(fos.map((f) => f.city))].sort((a, b) => a.localeCompare(b));
 
   const fromCityFilter = one(sp.fromCity);
   const fromId = one(sp.from);
-  const fromPerson = fromId ? people.find((p) => p.person_id === fromId && p.role === "fo") : undefined;
+  const fromPerson = fromId ? people.find((p) => p.person_id === fromId && (p.role === "fo" || p.role === "ifo")) : undefined;
   // The city picked at the top fixes the "Send to" city too, even before an FO is chosen.
   const fromCity = fromPerson ? (hubName.get(fromPerson.hub) ?? fromPerson.hub) : fromCityFilter;
   // An FO whose hub was switched off keeps their city in the list.
