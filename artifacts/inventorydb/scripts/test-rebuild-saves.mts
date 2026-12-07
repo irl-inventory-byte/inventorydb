@@ -14,8 +14,8 @@
 // from-scratch recount of the same events (kept-table-checks.ts, the per-table tests' checks): a save landing
 // between pieces of two rebuilds must not leave a row wrong while the table says it is ready.
 //
-// Seeds ~40,000 events in 20,000 batches and 2,000 rig QC results over 45 days (enough for several receipts pieces and ~45 field usage
-// pieces), written straight to the tables like a copy behind the app's back, so every kept table is marked
+// Seeds ~40,000 events in 20,000 batches and 2,000 rig QC results over 45 days (enough for several pieces of each
+// rebuild, sized by time at ~0.2 s of work), written straight to the tables like a copy behind the app's back, so every kept table is marked
 // stale. Test rows use ids starting with TR- and are removed at the end (the kept tables are left marked stale,
 // which is what they are after rows are deleted behind the app's back; the scratch database is dropped anyway).
 import assert from "node:assert/strict";

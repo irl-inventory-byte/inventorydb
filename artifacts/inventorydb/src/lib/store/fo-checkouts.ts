@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import { typeSql } from "./event-totals";
 import { refreshSpans } from "./fo-spans";
-import { REBUILD_LOCKS } from "./rebuild-locks";
+import { holdingSaves } from "./hold-saves";
+import { REBUILD_LOCKS, nextPieceSize } from "./rebuild-locks";
 
 /**
  * Every FO check-out (an event with action check_out and status_after with_fo), with the time the item next
@@ -48,6 +49,20 @@ const REBUILD_LOCK = REBUILD_LOCKS.foCheckouts;
  * fresh side copies), so a read never queries a table renamed, dropped or emptied after it chose it.
  */
 export const READ_LOCK = 815_204_773;
+
+/** Rebuild pieces: events in the first one, and the time each should hold saves for (ms). */
+const PIECE_START = 2000;
+const PIECE_MS = 200;
+
+/** The occurred_at `size` events before `to` (null = from the newest), or null when fewer are left. */
+async function nextTimeBound(db: Db, to: string | null, size: number): Promise<string | null> {
+  const res = await db.query<{ t: string }>(
+    `select occurred_at as t from events ${to === null ? "" : "where occurred_at < $2"}
+     order by occurred_at desc offset $1 limit 1`,
+    to === null ? [size] : [size, to],
+  );
+  return res.rows[0]?.t ?? null;
+}
 
 /** The fo_use_days key columns (besides day). */
 export const FO_DAY_COLS = ["item_id", "to_id", "to_person", "hub", "from_hub"];
@@ -311,8 +326,8 @@ const STATE_SQL = `select gen = built_gen as checkouts, gen = built_gen and days
 /**
  * Whether fo_checkouts can be used, and rebuilding it.
  *
- * A rebuild fills side copies (fo_checkouts_next, fo_use_days_next, created like the live tables) one day of
- * check-outs at a time, newest day first, while every save keeps both the live tables and the side copies up
+ * A rebuild fills side copies (fo_checkouts_next, fo_use_days_next, created like the live tables) one time
+ * range of check-outs at a time (sized to hold saves ~0.2 s), newest first, while every save keeps both the live tables and the side copies up
  * to date. Meanwhile reads keep using the live tables when they still match the events (after a layout change
  * of fo_use_days, through the older reader that adds open check-outs from fo_checkouts), or the side copies
  * for date ranges they already cover (so after the events were changed outside the app, recent ranges are
@@ -330,6 +345,8 @@ export class FoCheckouts {
    * Tests only: awaited at these steps of a rebuild ("swap": inside the swap's transaction, before it commits; "spans": before the spans are filled; "spans piece": after each piece of them), so a test can make one fail there.
    */
   atStep: ((step: string) => Promise<void>) | null = null;
+  /** Tests only: every rebuild piece this many events (instead of sized by time), so a few rows make many pieces. */
+  pieceSize: number | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -462,35 +479,26 @@ export class FoCheckouts {
         }
         await this.pool.query("insert into fo_checkouts_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
         const gen = Number((await this.pool.query<{ gen: number }>("select gen from fo_checkouts_state where id = 1")).rows[0].gen);
-        const range = await this.pool.query<{ lo: string | null; hi: string | null }>(
-          "select min(occurred_at) as lo, max(occurred_at) as hi from events",
-        );
-        // Day boundaries as text, so a time in an odd format still lands in exactly one piece.
-        const bounds: string[] = [];
-        const { lo, hi } = range.rows[0];
-        const day = (s: string) => s.slice(0, 10);
-        if (lo && hi && /^\d{4}-\d{2}-\d{2}$/.test(day(lo)) && /^\d{4}-\d{2}-\d{2}$/.test(day(hi))) {
-          for (let d = day(lo); d <= day(hi); d = nextDay(d)) bounds.push(d);
-          bounds.push(nextDay(day(hi)));
-        }
-        const pieces: [string | null, string | null][] = [];
-        if (!bounds.length) pieces.push([null, null]);
-        else {
-          pieces.push([null, bounds[0]]);
-          for (let i = 0; i + 1 < bounds.length; i++) pieces.push([bounds[i], bounds[i + 1]]);
-          pieces.push([bounds[bounds.length - 1], null]);
-        }
-        // Newest first: the side copies cover [from of the last piece built, ...), so recent ranges (what the
-        // dashboard asks for) can be read from them early.
-        pieces.reverse();
+        // Pieces are occurred_at ranges [from, to), newest first: the side copies cover [from of the last piece
+        // built, ...), so recent ranges (what the dashboard asks for) can be read from them early. They are sized
+        // by time, not by day: at 5 lakh events a day one day's check-outs would hold saves for many seconds.
+        // Each next bound is found before its piece, outside the hold (an index-only scan of the event times);
+        // the bounds are the events' own text, so a time in an odd format still lands in exactly one piece.
+        const total = Number((await lock.query<{ n: number }>("select count(*)::int as n from events")).rows[0].n);
         const started = Date.now();
-        this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
-        console.log(`[fo checkouts] rebuilding ${pieces.length} pieces`);
+        this.progress = { startedAt: new Date().toISOString(), done: 0, total };
+        console.log(`[fo checkouts] rebuilding from ${total} events`);
         await this.startNext(lock, gen);
-        for (const [from, to] of pieces) {
-          await this.rebuildPiece(lock, from, to, gen);
-          this.progress.done++;
-          if (this.afterPiece) await this.afterPiece(this.progress.done, pieces.length);
+        let size = this.pieceSize ?? PIECE_START;
+        for (let to: string | null = null; ; ) {
+          const from = await nextTimeBound(lock, to, size);
+          const ms = await this.rebuildPiece(lock, from, to, gen);
+          // done === total only after the last piece (afterPiece callers rely on it).
+          this.progress.done = from === null ? total : Math.min(total - 1, this.progress.done + size);
+          if (this.afterPiece) await this.afterPiece(this.progress.done, total);
+          if (from === null) break;
+          to = from;
+          size = this.pieceSize ?? nextPieceSize(size, ms, PIECE_MS, 100, 200_000);
         }
         // Statistics for the planner before reads use the new tables (it should pick the covering index).
         await this.pool.query(`analyze ${NEXT.checkouts}, ${NEXT.days}`);
@@ -558,17 +566,10 @@ export class FoCheckouts {
    * connection holding the rebuild lock, so a rebuild uses one pool connection (rebuild-locks.ts).
    */
   private async held<T>(client: PoolClient, fn: (client: PoolClient) => Promise<T>, replaces = false): Promise<T> {
-    try {
-      await client.query("begin");
-      await client.query("lock table events, items in share mode");
-      if (replaces) await client.query("select pg_advisory_xact_lock($1)", [READ_LOCK]);
-      const out = await fn(client);
-      await client.query("commit");
-      return out;
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
-    }
+    return holdingSaves(client, async (c) => {
+      if (replaces) await c.query("select pg_advisory_xact_lock($1)", [READ_LOCK]);
+      return fn(c);
+    });
   }
 
   /** Fresh, empty side copies (any left by an interrupted rebuild are dropped); saves start keeping them. */
@@ -582,9 +583,13 @@ export class FoCheckouts {
     }, true);
   }
 
-  /** Recompute the side copies' rows of check-outs whose occurred_at is in [from, to) (text bounds; null = open). */
-  private async rebuildPiece(lock: PoolClient, from: string | null, to: string | null, gen: number): Promise<void> {
-    await this.held(lock, async (client) => {
+  /**
+   * Recompute the side copies' rows of check-outs whose occurred_at is in [from, to) (text bounds; null =
+   * open), holding saves. Returns how long the work took once saves were held (ms), which sizes the next piece.
+   */
+  private async rebuildPiece(lock: PoolClient, from: string | null, to: string | null, gen: number): Promise<number> {
+    return this.held(lock, async (client) => {
+      const held = performance.now();
       const params: string[] = [];
       const cond = (a: string) => {
         const c: string[] = [];
@@ -594,13 +599,25 @@ export class FoCheckouts {
       };
       if (from !== null) params.push(from);
       if (to !== null) params.push(to);
-      // Rows a save already put in this range (it keeps the side copies too) are recomputed with the rest.
-      await client.query(`delete from ${NEXT.checkouts} f where ${cond("f")}`, params);
-      // Day totals of the same check-outs (the piece bounds are whole days, so the day key splits the same way).
-      await client.query(`delete from ${NEXT.days} f where ${cond("f").replace(/f\.occurred_at/g, "f.day")}`, params);
+      // Rows a save already put in this range (it keeps the side copies too) are recomputed with the rest:
+      // taken away from the day rows (a piece may cover part of a day, whose rows other pieces and saves add
+      // to), then added again by the recompute.
+      await client.query(
+        `with gone as (delete from ${NEXT.checkouts} f where ${cond("f")} returning f.*),
+         ${DAYS_CTE("days", "gone", -1, NEXT.days)}
+         select count(*) from days`,
+        params,
+      );
       await client.query(COMPUTE_SQL("events c", cond("c"), NEXT), params);
+      // Day rows left with no check-outs (only those of this piece's days can be).
+      const dayCond: string[] = [];
+      if (from !== null) dayCond.push("f.day >= substr($1, 1, 10)");
+      if (to !== null) dayCond.push(`f.day <= substr($${from !== null ? 2 : 1}, 1, 10)`);
+      dayCond.push("f.uses = 0");
+      await client.query(`delete from ${NEXT.days} f where ${dayCond.join(" and ")}`, params);
       // Everything from this piece's start on is now built (pieces go newest first).
       await client.query("update fo_checkouts_state set next_from = $1 where id = 1 and next_gen = $2", [from ?? "", gen]);
+      return performance.now() - held;
     });
   }
 
@@ -656,8 +673,4 @@ async function swapTable(client: PoolClient, live: string, next: string): Promis
     const name = names.get(shape(ix.def));
     if (name && name !== ix.name) await client.query(`alter index ${ident(ix.name)} rename to ${ident(name)}`);
   }
-}
-
-function nextDay(d: string): string {
-  return new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 }

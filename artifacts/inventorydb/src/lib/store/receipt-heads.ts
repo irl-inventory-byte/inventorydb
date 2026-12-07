@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import { TABS } from "../schema";
 import { typeSql } from "./event-totals";
-import { REBUILD_LOCKS } from "./rebuild-locks";
+import { holdingSaves } from "./hold-saves";
+import { REBUILD_LOCKS, nextPieceSize } from "./rebuild-locks";
 
 /**
  * Receipts kept ready, so the Receipts page does not look for the first event of every batch ever saved.
@@ -17,12 +18,13 @@ import { REBUILD_LOCKS } from "./rebuild-locks";
  *
  * `receipt_heads_state` says whether the rows can be trusted, like event_totals_state: a write to events
  * behind the app's back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes the page
- * reads the events directly (correct, just slow). A rebuild goes a few thousand batches at a time; each piece
- * briefly holds saves.
+ * reads the events directly (correct, just slow). A rebuild goes a few hundred batches at a time (pieces sized
+ * to hold saves ~0.2 s each); each piece briefly holds saves.
  *
  * Locking: saves lock events and items (ROW EXCLUSIVE, PostgresBackend.tx) and then each batch they touch
  * (an advisory lock per batch, in order), so two saves of the same batch work it out one after the other.
- * A rebuild piece locks events and items (SHARE) instead, so no save runs while it recounts.
+ * A rebuild piece locks events and items (SHARE) instead, so no save runs while it recounts (hold-saves.ts: it
+ * first waits for the saves already writing, so new saves don't queue behind a slow one).
  */
 
 type Db = Pool | PoolClient;
@@ -143,7 +145,21 @@ export interface ReceiptHeadsStatus {
 const LOCK_KEY = REBUILD_LOCKS.receipts;
 /** One save per batch: advisory lock (BATCH_LOCK_CLASS, batch slot), a two-int key apart from the single keys. */
 const BATCH_LOCK_CLASS = 815_204_772;
-const PIECE = 5000; // batches per rebuild piece
+/** Rebuild pieces: batches in the first one, and the time each should hold saves for (ms). */
+const PIECE_START = 200;
+const PIECE_MS = 200;
+/** Differing receipt_groups rows mended per transaction that holds saves (recountGroups). */
+const GROUP_FIX_CHUNK = 2000;
+
+/** The batch id `size` batches after `from` (null = from the first), or null when fewer are left. */
+async function nextBatchBound(db: Db, from: string | null, size: number): Promise<string | null> {
+  const res = await db.query<{ b: string }>(
+    `select batch_id as b from events where batch_id ${from === null ? "> ''" : ">= $2"}
+     group by batch_id order by batch_id offset $1 limit 1`,
+    from === null ? [size] : [size, from],
+  );
+  return res.rows[0]?.b ?? null;
+}
 
 export class ReceiptHeads {
   private rebuildRun: Promise<void> | null = null;
@@ -153,9 +169,11 @@ export class ReceiptHeads {
   /** Tests only: awaited after each rebuild piece (so a test can see the rebuilds overlap). */
   afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
   /**
-   * Tests only: awaited at these steps of a rebuild ("groups": inside the recount of the groups, after the old rows are deleted), so a test can make one fail there.
+   * Tests only: awaited at these steps of a rebuild ("groups": inside the recount of the groups, after the differences are read), so a test can make one fail there.
    */
   atStep: ((step: string) => Promise<void>) | null = null;
+  /** Tests only: every rebuild piece this many batches (instead of sized by time), so a few rows make many pieces. */
+  pieceSize: number | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -201,7 +219,7 @@ export class ReceiptHeads {
     );
   }
 
-  /** Rebuild every row from the events, a few thousand batches at a time. One at a time per process. */
+  /** Rebuild every row from the events, in pieces of a few hundred batches. One at a time per process. */
   rebuild(opts: { force?: boolean } = {}): Promise<void> {
     if (opts.force) this.skipIfReady = false;
     if (!this.rebuildRun) {
@@ -223,22 +241,26 @@ export class ReceiptHeads {
         if (st.rows[0]?.ok && this.skipIfReady) return;
         await this.pool.query("insert into receipt_heads_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
         const gen = Number((await this.pool.query<{ gen: number }>("select gen from receipt_heads_state where id = 1")).rows[0].gen);
-        // Piece bounds: every PIECE-th batch id (the pieces cover every id exactly once).
-        const res = await this.pool.query<{ b: string }>(
-          `select b from (select b, row_number() over (order by b) as k
-             from (select distinct batch_id as b from events where batch_id <> '') d) x
-           where (k - 1) % ${PIECE} = 0 order by b`,
+        // Pieces go through the batch ids in order, each [from, to) holding saves while it is worked out. They
+        // are sized by time, not a fixed count: a batch has anything from one to hundreds of events, and at 15M
+        // events 5,000 batches took 3–18 s (saves waited all that time). The next bound is found before the
+        // piece, outside the hold (an index-only scan of the batch ids).
+        const total = Number(
+          (await lock.query<{ n: number }>("select count(distinct batch_id)::int as n from events where batch_id <> ''")).rows[0].n,
         );
-        const bounds = res.rows.map((r) => r.b);
-        const pieces: [string | null, string | null][] = [];
-        for (let i = 0; i <= bounds.length; i++) pieces.push([i ? bounds[i - 1] : null, i < bounds.length ? bounds[i] : null]);
         const started = Date.now();
-        this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
-        console.log(`[receipts] rebuilding ${pieces.length} pieces`);
-        for (const [from, to] of pieces) {
-          await this.rebuildPiece(lock, from, to);
-          this.progress.done++;
-          if (this.afterPiece) await this.afterPiece(this.progress.done, pieces.length);
+        this.progress = { startedAt: new Date().toISOString(), done: 0, total };
+        console.log(`[receipts] rebuilding ${total} batches`);
+        let size = this.pieceSize ?? PIECE_START;
+        for (let from: string | null = null; ; ) {
+          const to = await nextBatchBound(lock, from, size);
+          const ms = await this.rebuildPiece(lock, from, to);
+          // done === total only after the last piece (afterPiece callers rely on it).
+          this.progress.done = to === null ? total : Math.min(total - 1, this.progress.done + size);
+          if (this.afterPiece) await this.afterPiece(this.progress.done, total);
+          if (to === null) break;
+          from = to;
+          size = this.pieceSize ?? nextPieceSize(size, ms, PIECE_MS, 10, 20_000);
         }
         await this.recountGroups(lock);
         const done = await this.pool.query(
@@ -261,44 +283,75 @@ export class ReceiptHeads {
   }
 
   /**
-   * receipt_groups worked out again from receipt_heads (they stay in step through every save; this makes
-   * sure, and drops groups that have no receipts left). Saves wait meanwhile (a few seconds at most).
+   * receipt_groups made to match receipt_heads again (they stay in step through every save; this makes sure,
+   * and drops groups that have no receipts left). Every save changes both in one transaction, so "count of
+   * receipt_heads minus receipt_groups" per group does not change while saves go on: it is read in one
+   * statement without holding saves, and only the differing groups are mended, in short transactions that
+   * hold saves (a few thousand rows each). Recounting while holding saves took ~5 s at 15M events.
    */
   private async recountGroups(client: PoolClient): Promise<void> {
     const keys = GROUP_COLS.join(", ");
+    let diff: Record<string, unknown>[];
+    let zero: Record<string, unknown>[];
     try {
       await client.query("begin");
-      await client.query("lock table events, items in share mode");
       await client.query("set local work_mem = '64MB'");
-      await client.query("delete from receipt_groups");
+      const rows = (
+        await client.query(
+          `select ${keys}, coalesce(w.n, 0) - coalesce(g.n, 0) as n, w.n is null as gone
+           from (select ${keys}, count(*)::int as n from receipt_heads group by ${keys}) w
+           full join receipt_groups g using (${keys})
+           where coalesce(w.n, 0) <> coalesce(g.n, 0) or w.n is null`,
+        )
+      ).rows;
+      diff = rows.filter((r) => Number(r.n) !== 0);
+      // Groups with no receipts: brought to 0 above, then dropped if still 0 (a save may have just added one).
+      zero = rows.filter((r) => r.gone);
       if (this.atStep) await this.atStep("groups");
-      await client.query(`insert into receipt_groups (${keys}, n) select ${keys}, count(*)::int from receipt_heads group by ${keys}`);
       await client.query("commit");
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
       throw err;
+    }
+    for (let i = 0; i < diff.length; i += GROUP_FIX_CHUNK) {
+      await holdingSaves(client, (c) =>
+        c.query(
+          `insert into receipt_groups as t (${keys}, n)
+           select ${keys}, n from json_populate_recordset(null::receipt_groups, $1) order by ${keys}
+           on conflict (${keys}) do update set n = t.n + excluded.n`,
+          [JSON.stringify(diff.slice(i, i + GROUP_FIX_CHUNK))],
+        ),
+      );
+    }
+    for (let i = 0; i < zero.length; i += GROUP_FIX_CHUNK) {
+      await holdingSaves(client, (c) =>
+        c.query(
+          `delete from receipt_groups g using json_populate_recordset(null::receipt_groups, $1) z
+           where ${GROUP_COLS.map((k) => `g.${k} = z.${k}`).join(" and ")} and g.n = 0`,
+          [JSON.stringify(zero.slice(i, i + GROUP_FIX_CHUNK))],
+        ),
+      );
     }
   }
 
-  /** Rows of the batches with ids in [from, to) (null = open). Saves wait meanwhile. */
-  private async rebuildPiece(client: PoolClient, from: string | null, to: string | null): Promise<void> {
-    try {
-      await client.query("begin");
-      await client.query("lock table events, items in share mode");
+  /**
+   * Rows of the batches with ids in [from, to) (null = open). Saves wait meanwhile. Returns how long the work
+   * took once saves were held (ms; the wait for the lock is not counted), which sizes the next piece.
+   */
+  private async rebuildPiece(client: PoolClient, from: string | null, to: string | null): Promise<number> {
+    return holdingSaves(client, async (c) => {
+      const held = performance.now();
       const params: string[] = [];
       const cond = (col: string) => {
-        const c: string[] = [];
-        if (from !== null) c.push(`${col} >= $1`);
-        if (to !== null) c.push(`${col} < $${from !== null ? 2 : 1}`);
-        return c.length ? c.join(" and ") : "true";
+        const k: string[] = [];
+        if (from !== null) k.push(`${col} >= $1`);
+        if (to !== null) k.push(`${col} < $${from !== null ? 2 : 1}`);
+        return k.length ? k.join(" and ") : "true";
       };
       if (from !== null) params.push(from);
       if (to !== null) params.push(to);
-      await client.query(refreshSql(cond("e.batch_id"), cond("r.batch_id")), params);
-      await client.query("commit");
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
-    }
+      await c.query(refreshSql(cond("e.batch_id"), cond("r.batch_id")), params);
+      return performance.now() - held;
+    });
   }
 }

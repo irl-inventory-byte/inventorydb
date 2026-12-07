@@ -191,11 +191,19 @@ try {
   };
   const deadline = Date.now() + 30_000;
   let st = await waitingState();
-  // Receipts and field usage wait for SHARE on events; item summaries for an item lock; event totals waits for the
-  // save to end (polling pg_locks on its lock connection, then a SHARE request). Started = it reports progress.
+  // Item summaries wait for an item lock; event totals, receipts and field usage wait for the save to end (polling
+  // pg_locks on their lock connection, then a SHARE request on events). Started = it reports progress (receipts and
+  // field usage: with no piece done yet).
+  const waitingFirstPiece = (r: { rebuilding: { done: number } | null }) => r.rebuilding !== null && r.rebuilding.done === 0;
   const allWaiting = async () => {
     st = await waitingState();
-    return st.held === keys.length && st.share >= 2 && st.item >= 1 && (await a.totals.status()).rebuilding !== null;
+    return (
+      st.held === keys.length &&
+      st.item >= 1 &&
+      (await a.totals.status()).rebuilding !== null &&
+      waitingFirstPiece(await a.receiptHeads.status()) &&
+      waitingFirstPiece(await a.fo.status())
+    );
   };
   while (!(await allWaiting())) {
     assert.ok(Date.now() < deadline, `the four rebuilds did not all start and wait for the save: ${JSON.stringify(st)}`);

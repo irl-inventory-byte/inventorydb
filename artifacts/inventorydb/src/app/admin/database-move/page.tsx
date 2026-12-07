@@ -113,7 +113,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
             <p>
               <strong>Field usage (FO check-outs):</strong>{" "}
               {fo.rebuilding
-                ? `rebuilding, ${fo.rebuilding.done} of ${fo.rebuilding.total} days done`
+                ? `rebuilding, ${fo.rebuilding.done} of ${fo.rebuilding.total} events done`
                 : fo.ready
                   ? `ready${fo.builtAt ? `, last rebuilt ${formatIst(fo.builtAt)} IST` : ""}`
                   : "not ready: field usage reads every movement (slow) until a rebuild finishes"}
@@ -172,7 +172,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
           <p>
             <strong>Status:</strong>{" "}
             {receipts.rebuilding
-              ? `rebuilding, ${receipts.rebuilding.done} of ${receipts.rebuilding.total} parts done`
+              ? `rebuilding, ${receipts.rebuilding.done} of ${receipts.rebuilding.total} batches done`
               : receipts.ready
                 ? `ready${receipts.builtAt ? `, last rebuilt ${formatIst(receipts.builtAt)} IST` : ""}`
                 : "not ready: the Receipts page reads every movement (slow) until a rebuild finishes"}

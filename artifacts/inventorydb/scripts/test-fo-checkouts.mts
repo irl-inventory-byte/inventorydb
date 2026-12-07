@@ -17,6 +17,8 @@ if (!process.env.DATABASE_URL) {
 const pool = createPool(process.env.DATABASE_URL);
 const a = new PostgresBackend(pool); // two "server processes" sharing the database
 const b = new PostgresBackend(pool);
+// A few events per rebuild piece, so the rebuilds below run in many pieces (they are sized by time otherwise).
+a.fo.pieceSize = b.fo.pieceSize = 4;
 
 const DAY = "2026-11-1";
 const at = (d: number, h: number, m = 0) => `${DAY}${d}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+05:30`;

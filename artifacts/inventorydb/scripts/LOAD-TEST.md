@@ -7,6 +7,9 @@ How the movement-totals checks were measured at full scale. Everything runs agai
    (`pg_indexes`), drop them, insert 41 copies with `LT{k}-` prefixed `event_id`/`batch_id` and `occurred_at` /
    `recorded_at` shifted back `k × 57` days (only for values in the `YYYY-MM-DDTHH:MM:SS…` format), recreate the
    indexes, `vacuum analyze events`. Run it as a background job that stays alive; a `&` subshell dies with the shell.
+   The copies land next to their originals (each event's 41 copies side by side), so a batch's or a day's events are
+   spread over the whole table: reads by batch or time range are ~8x more random than in real data, where events are
+   written in time order. `cluster events using events_occurred_at_idx` (~5 min) puts them back in time order.
 3. **Mark summaries stale**: `update event_totals_state set gen = gen + 1`, the same for `item_summary_state`, and
    empty `fo_checkouts` / `fo_use_days`. The production server rebuilds them on first use (~20 min totals including
    the copies fill, ~16 min field usage, ~8 min item summaries).
@@ -25,7 +28,11 @@ How the movement-totals checks were measured at full scale. Everything runs agai
    to three at once, stop them by creating the stop file) alternates new check-outs of 1–5 items with note edits of a
    handover from 1–60 days ago, one JSON line per save with its time in ms. It talks to the database directly, so it
    measures the save transactions, not the page around them.
-8. **Cleanup**: stop the server (careful: `pkill -f <pattern>` also kills the shell whose command line contains the
+8. **Rebuilds alongside**: `DATABASE_URL=…/lt15m npx tsx scripts/load-test-rebuilds.mts rebuild.jsonl` forces the
+   receipts and field usage rebuilds at once (as two server processes would) and logs every step that holds saves
+   (`ms` from asking to commit, `work` the part spent holding saves). Start the save loops ~20 s earlier. Killing it
+   mid-rebuild is fine: the next run starts fresh side copies.
+9. **Cleanup**: stop the server (careful: `pkill -f <pattern>` also kills the shell whose command line contains the
    pattern), terminate `lt15m` backends, `drop database lt15m`, remove the build folder.
 
 ## Results (2026-12-04, 14.9M events; 2.6M + 1.0M hourly rows)
@@ -182,3 +189,52 @@ same database. Save times in ms; "lock waits" = ungranted `pg_locks` entries, sa
   (autovacuum / disk stalls of the scratch database), not from saves waiting on each other.
 - Gotcha: the index definitions saved from `pg_indexes` have no trailing `;`; without one psql fails them all
   and every later step crawls (field usage rebuild stuck on its first piece).
+
+## Results (2026-12-07, 14.9M events): saves while the receipts and field usage rebuilds run together
+Three save loops from step 7 throughout (~5 lakh events a day of new check-outs, plus note edits of handovers 1–60
+days old), the two rebuilds forced at once with step 8. Windows of 5–35 minutes while both rebuilds ran; save times
+in ms; **no save failed** in any run. Receipts: 1.84M batches, 2.8M receipt rows; field usage: 14.9M events.
+
+Events in copy order (as multiplied):
+
+| Run | New: median / p95 / max | Edit: median / p95 / max | Rebuild pieces holding saves |
+|---|---|---|---|
+| Idle (no rebuild, 5 min) | 66 / 344 / 12,626 | 105 / 803 / 33,321 | — |
+| Before: 5,000-batch receipts pieces, one-day field usage pieces (10 min) | **9,030 / 18,254 / 24,243** | 5,042 / 12,683 / 15,416 | receipts 3–18 s each, field usage 0.2–15 s |
+| Pieces sized to ~0.2 s of work (10 min) | 1,235 / 2,741 / 9,109 | 838 / 2,978 / 12,787 | waits for the lock included: median 0.65 s |
+| …and waiting for saves in flight before asking for the lock (5 min) | **321 / 925 / 7,460** | 373 / 1,961 / 20,620 | |
+| Same, pieces sized to ~0.5 s instead (5 min) | 896 / 2,802 / 9,108 | 720 / 2,794 / 9,507 | |
+
+Events clustered in time order (`cluster`, step 2), closer to real data; the field usage side copies exist in all
+three runs, so saves write both copies as they do during a rebuild:
+
+| Run | New: median / p95 / max | Edit: median / p95 / max | Saves > 3 s (new / edit) |
+|---|---|---|---|
+| Idle (no rebuild, 10 min) | 266 / 911 / 12,971 | 372 / 3,294 / 23,103 | 0.4% / 6.2% |
+| Before (old pieces, 10 min) | **3,583 / 11,244 / 20,150** | 2,414 / 9,846 / 97,276 | 65% / 36% |
+| After (35 min) | **546 / 2,562 / 29,051** | 650 / 4,074 / 30,368 | 4.0% / 8.2% |
+| After, with each piece's work logged (5 min) | 463 / 2,715 / 16,420 | 568 / 4,604 / 19,771 | |
+
+- **Before, saves stacked up behind the pieces**: a receipts piece of 5,000 batches held saves 3–18 s (2–13 s
+  clustered), a field usage day 0.2–15 s, and the two rebuilds' pieces came back to back, so a new check-out waited
+  ~4–9 s (median) and up to ~24 s. The save rate fell to about a third (~180 saves per 10 min instead of ~550).
+- **After**: pieces are sized by time (receipts: batches, field usage: an occurred_at range of events, which can be
+  part of a day; each aims for ~0.2 s of work, at most doubling or halving per piece). With work logged, pieces held
+  saves median 0.19 s, p95 0.59 s, max 1.7 s. Before asking for the lock a piece waits for the saves already writing
+  (polling `pg_locks`, as the totals repair does) and then asks with short bounded waits, so new saves don't queue
+  behind it while it waits for a slow save: the pieces' waits (median ~1 s, up to ~25 s) no longer add to the saves'.
+- **What is left is mostly not the rebuilds.** Saves over a few seconds happen while idle too: note edits of big past
+  handovers (250–320 events) take 10–30 s and the saves that touch the same rows or items wait for them. Median and
+  p95 are still ~2x idle (the rebuilds' disk reads, and each piece briefly holding saves).
+  These runs predate the change in the section above (note edits no longer redo field usage), so the slow edits
+  and the saves queued behind them should now be mostly gone in every row, rebuild or not.
+- Sizing pieces to ~0.5 s instead made saves ~2–3x slower and the rebuild only ~1.5x faster.
+- **The rebuilds take longer under saves**: alone (copy order) receipts took 23 min and field usage 13 min + 7 min
+  for the spans. With the save loops, ~3% of receipts and ~5–8% of field usage events per 5 min (clustered): ~1.5–2.5
+  hours, as most of each piece's time is spent waiting for saves in flight. Meanwhile a forced rebuild keeps pages on
+  the existing rows; only after events were changed behind the app's back do the receipts page (raw events) and older
+  field usage ranges stay slow that long.
+- The last step of the receipts rebuild (receipt filter counts made to match the receipt rows) held saves ~5 s at this
+  size; it now reads the differences without holding saves (~4 s) and writes only the differing groups. Measured
+  with three save loops and 3 groups off + 2 groups with no receipts: the two held writes took 7 ms and 4 ms, and the
+  counts matched the receipt rows afterwards.

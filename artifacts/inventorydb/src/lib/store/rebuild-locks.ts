@@ -28,3 +28,12 @@ export const REBUILD_LOCKS = {
   /** Field usage: FO check-outs, their day rows and spans (fo-checkouts.ts). */
   foCheckouts: 815_204_775,
 } as const;
+
+/**
+ * The next piece's size from how long this one took: aiming for `target` ms, at most doubling or halving per
+ * piece (one slow piece, e.g. a cold read, doesn't shrink it to nothing), between `min` and `max`.
+ */
+export function nextPieceSize(size: number, ms: number, target: number, min: number, max: number): number {
+  const want = Math.round((size * target) / Math.max(ms, 1));
+  return Math.max(min, Math.min(max, size * 2, Math.max(Math.floor(size / 2), want)));
+}

@@ -325,9 +325,9 @@ const SCENARIOS: Scenario[] = [
     rejects: true,
     afterFail: { ready: false, extra: {} },
     checkAfterFail: async () => {
-      // Rolled back with its transaction: the old (spoiled) groups are still there, unused while not ready.
+      // Cut short before mending anything: the old (spoiled) groups are still there, unused while not ready.
       const g = await pool.query("select count(*) as n from receipt_groups");
-      assert.ok(Number(g.rows[0].n) > 0, "the groups' delete was rolled back with the failed recount");
+      assert.ok(Number(g.rows[0].n) > 0, "the groups are still there after the failed recount");
     },
     again: () => b.receiptHeads.rebuild(),
   },

@@ -16,6 +16,8 @@ if (!process.env.DATABASE_URL) {
 }
 const pool = createPool(process.env.DATABASE_URL);
 const a = new PostgresBackend(pool);
+// A few batches per rebuild piece, so the rebuilds below run in many pieces (they are sized by time otherwise).
+a.receiptHeads.pieceSize = 3;
 
 const SCOPES: (string[] | undefined)[] = [
   undefined,
@@ -156,6 +158,12 @@ try {
       if (name !== "receipts") await others.query("select pg_advisory_lock($1)", [key]);
     }
     await pool.query("delete from receipt_heads where batch_id = 'TT-B4'");
+    // receipt_groups drifted too: one count off, and groups with no receipts (one at 0, one at 3) to be dropped.
+    await pool.query("update receipt_groups set n = n + 5 where ctid = (select ctid from receipt_groups where n > 0 limit 1)");
+    await pool.query(
+      `insert into receipt_groups (type_bit, earlier, action, from_hub, hub, from_id, to_id, from_person, to_person, n)
+       values (1, 0, 'check_out', '', '', '', '', '', 'TT-bogus0', 0), (1, 0, 'check_out', '', '', '', '', '', 'TT-bogus3', 3)`,
+    );
     await ReceiptHeads.markStale(pool);
     assert.equal(await a.receiptHeads.ready(), false, "stale after markStale");
     const fallback = await a.receipts({ pool: { batchIds: [] }, batchIds: ["TT-B4"], limit: 5, offset: 0 });
@@ -173,6 +181,8 @@ try {
     others.release();
   }
   await sameTT("rebuilt");
+  const bogus = await pool.query("select count(*)::int as n from receipt_groups where to_person like 'TT-bogus%'");
+  assert.equal(bogus.rows[0].n, 0, "rebuilt: groups with no receipts dropped");
 } finally {
   await cleanup();
   await pool.end();
