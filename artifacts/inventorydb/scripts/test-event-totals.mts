@@ -6,7 +6,7 @@
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
+import { COPY_PAGING, DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
 import type { Pool } from "pg";
 
@@ -154,6 +154,29 @@ try {
   await same("saves during a repair, wrong all-time copy mended");
   const all = await a.countEvents({}, []);
   assert.equal(all[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the repairs");
+
+  // Whole copies are compared a page of each table's primary key at a time: with tiny, odd-sized pages, page
+  // boundaries fall inside groups (a group's hourly rows spread over many pages), and several wrong groups at
+  // once (off by some, missing from the copy, only in the copy) must all be mended exactly.
+  const paging = { ...COPY_PAGING };
+  Object.assign(COPY_PAGING, { first: 37, min: 7, max: 300 });
+  try {
+    await pool.query("update event_totals_all set n = n + 2 where ctid in (select ctid from event_totals_all order by n desc limit 3)");
+    await pool.query("delete from event_totals_all where ctid = (select ctid from event_totals_all where n > 0 order by n limit 1)");
+    await pool.query(
+      `insert into event_totals_all (${TOTAL_TABLES[1].cols.join(", ")}, n)
+       values (${TOTAL_TABLES[1].cols.map((c) => `'TT-ONLY-${c}'`).join(", ")}, 5)`,
+    );
+    await pool.query("update event_totals_hubs_all set n = n - 1 where ctid in (select ctid from event_totals_hubs_all order by n desc limit 2)");
+    await pool.query("update event_totals_days_from set n = n + 1 where day = $1 and ctid = (select ctid from event_totals_days_from where day = $1 limit 1)", [HOUR.slice(0, 10)]);
+    assert.deepEqual(await a.totals.checkRecent(), [], "no hour to recount when only copies are wrong");
+    await same("several wrong copy groups mended with tiny pages");
+    const only = await pool.query("select count(*)::int as n from event_totals_all where action = 'TT-ONLY-action' and n <> 0");
+    assert.equal(only.rows[0].n, 0, "a group only in the copy is taken back to zero");
+  } finally {
+    Object.assign(COPY_PAGING, paging);
+    await pool.query("delete from event_totals_all where action = 'TT-ONLY-action' and n = 0");
+  }
 
   // First use after the copies were added (or emptied): they are filled from the hourly tables, with saves
   // going on meanwhile, and counts use them only once filled.

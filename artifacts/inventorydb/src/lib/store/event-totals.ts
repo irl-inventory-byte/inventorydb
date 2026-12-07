@@ -186,8 +186,16 @@ export interface TotalsStatus {
 
 const LOCK_KEY = 815_204_771; // advisory lock: one rebuild at a time, across server processes
 const CHECK_EVERY_MS = 10 * 60_000;
-/** Rows of a copy read per piece when comparing it whole with its hourly table (copyTableDrift). */
-const COPY_PAGE = 20_000;
+/**
+ * Rows read per piece when comparing a whole copy with its hourly table (copyTableDrift): the first page's
+ * size, then halved or doubled within min..max to keep each piece at 50–200 ms. Measured at ~15M events
+ * (2.6M hourly rows): a cold 20,000-row page of event_totals read ~1,500 disk pages in ~0.8 s; with this sizing
+ * the pieces took ~90 ms (median), the whole comparison ~25–45 s plus pauses, the temp table ~250 MB.
+ * Mutable only so tests can force tiny pages (page boundaries inside groups).
+ */
+export const COPY_PAGING = { first: 10_000, min: 1_000, max: 40_000 };
+/** Rows of a copy read per piece when looking for its zero rows (pruneNow). */
+const PRUNE_PAGE = 20_000;
 /** Differing rows applied per transaction that holds saves (fixRows): a few milliseconds each. */
 export const FIX_CHUNK = 2_000;
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
@@ -452,7 +460,7 @@ export class EventTotals {
         const res: { rows: (Record<string, string> & { last: number })[] } = await this.paced(() =>
           lock.query<Record<string, string> & { last: number }>(
             `with p as (select ${list}, n from ${c.table}${after ? ` where (${list}) > (${keys})` : ""}
-                        order by ${list} limit ${COPY_PAGE})
+                        order by ${list} limit ${PRUNE_PAGE})
              (select ${list}, 1 as last from p order by ${cols.map((col) => `${col} desc`).join(", ")} limit 1)
              union all
              (select ${list}, 0 as last from p where n = 0)`,
@@ -680,16 +688,15 @@ export class EventTotals {
    * to one consistent difference.
    *
    * The pieces only append to a temporary table split into parts by a hash of the group (appending is several times
-   * cheaper than adding into existing rows): the copy's rows, a page of its primary key at a time, then the hourly
-   * rows taken off, added up a range of hours at a time (through the hour index; each range sized so a piece reads
-   * for about a tenth of a second). Last, each part is added up on its own: the groups whose sum is not zero.
+   * cheaper than adding into existing rows): the copy's rows, then the hourly rows taken off, each a page of its
+   * primary key at a time (each page sized so a piece reads for about a tenth of a second). Last, each part is
+   * added up on its own: the groups whose sum is not zero.
    */
   private async copyTableDrift(lock: PoolClient, c: (typeof COPIES)[number]): Promise<Drift[number]> {
     const cols = copyList(c).split(", ");
     const list = cols.join(", ");
     // The copy's columns as read from its hourly table (a per-day copy's day is its hour's first 10 characters).
     const fromHours = [...(c.day ? ["substr(hour, 1, 10) as day"] : []), ...c.cols].join(", ");
-    const keys = (from: number) => cols.map((_, i) => `$${i + from}`).join(", ");
     const started = Date.now();
     let pieces = 0;
     let longest = 0;
@@ -720,56 +727,39 @@ export class EventTotals {
       for (let k = 0; k < parts; k++) {
         await lock.query(`create temp table copy_drift_${k} partition of copy_drift for values in (${k})`);
       }
-      // The copy, in pages of its primary key.
-      let after: string[] | null = null;
-      for (;;) {
-        const last: string[] | null = await piece(async () => {
-          const res = await lock.query<Record<string, string>>(
-            `with p as (select ${list}, n from ${c.table}${after ? ` where (${list}) > (${keys(1)})` : ""}
-                       order by ${list} limit ${COPY_PAGE}),
-                  ins as (insert into copy_drift select ${list}, n, ${part} from p where n <> 0)
-             select ${list} from p order by ${cols.map((col) => `${col} desc`).join(", ")} limit 1`,
-            after ?? [],
-          );
-          const row = res.rows[0];
-          return row ? cols.map((col) => row[col]) : null;
-        });
-        if (!last) break;
-        after = last;
-      }
-      // The hourly rows taken off, a range of hours at a time: text bounds, so every row (even one whose hour is
-      // in an odd format) is in exactly one range: before the first hour, a range, or after the last hour.
-      const takeOff = (lo: string | null, hi: string | null) =>
-        piece(async () => {
-          const cond = [...(lo === null ? [] : ["hour >= $1"]), ...(hi === null ? [] : [`hour < $${lo === null ? 1 : 2}`])];
-          await lock.query(
-            `insert into copy_drift
-             select ${list}, n, ${part} from (
-               select ${fromHours}, -sum(n) as n from ${c.source}${cond.length ? ` where ${cond.join(" and ")}` : ""}
-               group by ${cols.map((_, i) => i + 1).join(", ")} having sum(n) <> 0) s`,
-            [...(lo === null ? [] : [lo]), ...(hi === null ? [] : [hi])],
-          );
-        });
-      const range = await lock.query<{ lo: string | null; hi: string | null }>(
-        `select (select min(hour) from ${c.source} where hour >= '1970-01-01T00') as lo,
-                (select max(hour) from ${c.source} where hour < '2200') as hi`,
-      );
-      const { lo, hi } = range.rows[0];
-      if (!lo || !hi || !isHour(lo) || !isHour(hi)) await takeOff(null, null);
-      else {
-        await takeOff(null, lo);
-        let from = lo;
-        let span = 24; // hours; grown while pieces are quick (sparse history), shrunk when slow
-        while (from <= hi) {
-          const to = addHours(from, span);
-          await takeOff(from, to);
+      // The copy's rows (sign 1), then the hourly rows taken off (sign -1), each read a page of its primary key at
+      // a time (keyset paging, so every row is read once, whatever its hour looks like) and added up by the copy's
+      // columns within the page. Pages are sized by rows, not by hours: reading costs about the same per row, so a
+      // page's time doesn't jump at quiet nights or gaps in the history (hour ranges grown there overshot ~8x).
+      const sourceKey = ["hour", ...(TOTAL_TABLES.find((t) => t.table === c.source)?.cols ?? c.cols)];
+      const pages = async (table: string, keyCols: string[], select: string, sign: 1 | -1) => {
+        const key = keyCols.join(", ");
+        const params = keyCols.map((_, i) => `$${i + 1}`).join(", ");
+        let size = COPY_PAGING.first;
+        let after: string[] | null = null;
+        for (;;) {
+          const last: string[] | null = await piece(async () => {
+            const res = await lock.query<Record<string, string>>(
+              `with p as (select ${key}, n from ${table}${after ? ` where (${key}) > (${params})` : ""}
+                         order by ${key} limit ${size}),
+                    ins as (insert into copy_drift select ${list}, n, ${part} from (
+                              select ${select}, ${sign === 1 ? "" : "-"}sum(n) as n from p
+                              group by ${cols.map((_, i) => i + 1).join(", ")} having sum(n) <> 0) s)
+               select ${key} from p order by ${keyCols.map((col) => `${col} desc`).join(", ")} limit 1`,
+              after ?? [],
+            );
+            const row = res.rows[0];
+            return row ? keyCols.map((col) => row[col]) : null;
+          });
+          if (!last) break;
+          after = last;
           // aim for 50–200 ms of reading per piece
-          if (lastMs < 50) span = Math.min(span * 2, 24 * 366);
-          else if (lastMs > 200) span = Math.max(1, Math.floor(span / 2));
-          from = to;
+          if (lastMs > 200) size = Math.max(COPY_PAGING.min, size >> 1);
+          else if (lastMs < 50) size = Math.min(COPY_PAGING.max, size * 2);
         }
-        await takeOff(from, null);
-      }
+      };
+      await pages(c.table, cols, list, 1);
+      await pages(c.source, sourceKey, fromHours, -1);
       const rows: Record<string, string>[] = [];
       for (let k = 0; k < parts; k++) {
         const res = await piece(() =>
@@ -791,6 +781,7 @@ export class EventTotals {
       throw err;
     }
   }
+
 
   /**
    * How far the hourly tables are from the events, per group, in each of `hours` (totals minus events; only
