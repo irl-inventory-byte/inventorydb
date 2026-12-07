@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
-const TESTS = ["test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-kill", "test-rebuilds-together"];
+const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-kill", "test-rebuilds-together"];
 const PREFIX = "inventorydb_test_";
 const STALE_MS = 6 * 3600_000;
 

@@ -163,8 +163,18 @@ function eventWhere(f: EventFilter, params: unknown[], a: string): string[] {
 
 export function createPool(connectionString: string): Pool {
   const pool = new Pool({ connectionString, max: 8, idleTimeoutMillis: 30_000 });
-  // An idle connection dropped by the server must not crash the process.
-  pool.on("error", (err) => console.error("[postgres] idle connection error:", err.message));
+  // A connection dropped by the server (restart, failover, idle-in-transaction timeout, pg_terminate_backend)
+  // must not crash the process. node-postgres emits 'error' on the client itself, and pg-pool only listens
+  // for it while the client is idle in the pool: a checked-out client (a rebuild, fill, repair or long read
+  // sitting between statements in a transaction) with no listener of its own throws it as an uncaught
+  // exception. So every client gets a listener for its whole life, attached when it is created. The job using
+  // it then fails normally (its next query rejects), and pg-pool discards the client on release because it is
+  // no longer queryable.
+  pool.on("connect", (client) => {
+    client.on("error", (err) => console.error("[postgres] connection error:", err.message));
+  });
+  // While idle, the pool's own listener also fires and removes the client; the client listener above logs it.
+  pool.on("error", () => undefined);
   // Queries over a second are logged (the events table is large; this shows which read needs an index).
   const query = pool.query.bind(pool) as (text: string, values?: unknown[]) => Promise<unknown>;
   pool.query = (async (text: string, values?: unknown[]) => {

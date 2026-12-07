@@ -43,9 +43,9 @@ const KILL_AFTER = 2;
 const WAIT_MS = 120_000;
 
 // The dying "server process": the first runs of the four rebuilds and half the saves. Its connections can be
-// ended under it while checked out; a real server would be gone, here the error is only noted.
+// ended under it while checked out; a real server would be gone, here the error is only logged (createPool gives
+// every connection an error listener, so the process keeps running; test-pool-errors.mts checks that).
 const poolA = createPool(process.env.DATABASE_URL);
-poolA.on("connect", (client) => client.on("error", () => undefined));
 // The fresh one (as after a restart): the second start of the killed rebuild, the other saves, page reads, and
 // the test's own queries.
 const pool = createPool(process.env.DATABASE_URL);
