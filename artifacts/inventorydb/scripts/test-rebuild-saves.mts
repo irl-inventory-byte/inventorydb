@@ -1,10 +1,16 @@
-// Saves while the receipts and field usage rebuilds run side by side (src/lib/store/receipt-heads.ts,
-// fo-checkouts.ts; each has its own advisory key, rebuild-locks.ts), against a real Postgres (DATABASE_URL);
-// skipped without one. Both rebuilds hold saves briefly per piece (`lock table events, items in share mode`);
-// the two kinds of piece share that lock, so they can run back to back with no gap between them. This checks
-// that a steady stream of saves (new handovers and note edits of old handovers, from several "server
-// processes" at once) keeps getting through between the pieces: no save waits longer than SAVE_BOUND_MS
-// (default 2000 ms, env TEST_SAVE_BOUND_MS overrides), however the pieces of the two rebuilds interleave.
+// Saves while the full rebuilds of the kept tables run side by side (each has its own advisory key,
+// rebuild-locks.ts), against a real Postgres (DATABASE_URL); skipped without one. Two runs:
+//  1. receipts and field usage (src/lib/store/receipt-heads.ts, fo-checkouts.ts): both hold saves briefly per
+//     piece (`lock table events, items in share mode`); the two kinds of piece share that lock, so they can run
+//     back to back with no gap between them;
+//  2. all four at once, adding the item summaries (item-summaries.ts: per-item locks, like saves, never the
+//     table lock) and the event totals recount (event-totals.ts: a day per piece, holding saves with bounded
+//     lock waits, then the copies filled and pruned) — what happens after a fresh database or a layout change.
+// Each checks that a steady stream of saves (new handovers and note edits of old handovers, from several
+// "server processes" at once) keeps getting through between the pieces: no save waits longer than SAVE_BOUND_MS
+// (default 2000 ms, env TEST_SAVE_BOUND_MS overrides), however the pieces interleave. It also checks the
+// rebuilds really overlapped (each finished pieces while all the others were still running) and that every
+// kept table is ready afterwards.
 //
 // Seeds ~40,000 events in 20,000 batches over 45 days (enough for several receipts pieces and ~45 field usage
 // pieces), written straight to the tables like a copy behind the app's back, so every kept table is marked
@@ -23,12 +29,12 @@ if (!process.env.DATABASE_URL) {
   process.exit(0);
 }
 const SAVE_BOUND_MS = Number(process.env.TEST_SAVE_BOUND_MS || 2000);
-const ITEMS = 400;
+const ITEMS = 4000;
 const BATCHES = 20_000;
 const SAVERS = 3;
 
 const pool = createPool(process.env.DATABASE_URL);
-// Two "server processes": each rebuild runs in its own, saves come from both.
+// Two "server processes": the rebuilds are spread over both, saves come from both.
 const a = new PostgresBackend(pool);
 const b = new PostgresBackend(pool);
 
@@ -101,31 +107,76 @@ async function editOld(db: PostgresBackend, k: number) {
   await db.upsert("events", events.map((e) => ({ ...e, note: `edited ${k}` })));
 }
 
-try {
-  await cleanup();
-  await seed();
-  console.log(`ok   seeded ${BATCHES * 2} events in ${BATCHES} batches`);
+interface Rebuild {
+  name: string;
+  run: () => Promise<void>;
+  setHook: (fn: (() => Promise<void>) | null) => void;
+}
 
-  // The two rebuilds side by side; field usage notes each piece that finishes while receipts is still going.
-  let receiptsRunning = false;
-  let interleaved = 0;
-  b.fo.afterPiece = async () => {
-    if (receiptsRunning) interleaved++;
-  };
+const REBUILDS: Record<"receipts" | "fieldUsage" | "summaries" | "totals", Rebuild> = {
+  receipts: {
+    name: "receipts",
+    run: () => a.receiptHeads.rebuild({ force: true }),
+    setHook: (fn) => void (a.receiptHeads.afterPiece = fn),
+  },
+  fieldUsage: {
+    name: "field usage",
+    run: () => b.fo.rebuild({ force: true }),
+    setHook: (fn) => void (b.fo.afterPiece = fn),
+  },
+  summaries: {
+    name: "item summaries",
+    run: () => a.summaries.rebuild({ force: true }),
+    setHook: (fn) => void (a.summaries.afterPiece = fn),
+  },
+  totals: {
+    name: "event totals",
+    run: () => b.totals.rebuild({ force: true }),
+    setHook: (fn) => void (b.totals.afterPiece = fn),
+  },
+};
+
+/** Every kept table usable for reads again (the totals with their copies filled). */
+async function assertAllReady(which: Rebuild[]) {
+  const names = new Set(which.map((r) => r.name));
+  if (names.has(REBUILDS.receipts.name)) assert.ok(await a.receiptHeads.ready(), "receipts ready after the rebuild");
+  if (names.has(REBUILDS.fieldUsage.name)) assert.ok(await b.fo.ready(), "field usage ready after the rebuild");
+  if (names.has(REBUILDS.summaries.name)) assert.ok(await a.summaries.ready(), "item summaries ready after the rebuild");
+  if (names.has(REBUILDS.totals.name)) {
+    assert.ok(await b.totals.ready(), "event totals ready after the rebuild");
+    assert.ok((await b.totals.status()).copiesBuilt, "event totals' copies filled after the rebuild");
+  }
+}
+
+/**
+ * Runs `which` rebuilds at once (all forced; the kept tables are stale) with SAVERS saving throughout, then
+ * checks: no rebuild or save failed, every rebuilt table is ready, the rebuilds overlapped (each finished at
+ * least `minPieces` pieces while all of them were running, and at least 10 saves ran in that window), and no save
+ * took over SAVE_BOUND_MS. Seeded with enough items (ITEMS) that the item summaries take more than a few pieces.
+ */
+async function scenario(label: string, which: Rebuild[], minPieces: number) {
+  await markAllStale();
+  const runs = which.map((r) => ({ r, start: 0, end: 0, pieces: [] as number[] }));
+  // A rebuild that reaches its minPieces-th piece pauses (between pieces: nothing held but its rebuild key) until
+  // every other one has got that far or ended, so the overlap does not depend on which rebuild happens to be
+  // quickest on this machine; the pieces still interleave with each other and with the saves as they would.
+  for (const x of runs) {
+    x.r.setHook(async () => {
+      x.pieces.push(performance.now());
+      if (x.pieces.length !== minPieces) return;
+      const until = performance.now() + 60_000;
+      while (performance.now() < until && runs.some((y) => !y.end && y.pieces.length < minPieces)) await sleep(10);
+    });
+  }
   const saves: Save[] = [];
   const errors: string[] = [];
   let stop = false;
   const t0 = performance.now();
-  const window = { rStart: 0, rEnd: 0, fStart: 0, fEnd: 0 };
-  receiptsRunning = true;
-  window.rStart = performance.now();
-  const receipts = a.receiptHeads.rebuild({ force: true }).finally(() => {
-    receiptsRunning = false;
-    window.rEnd = performance.now();
-  });
-  window.fStart = performance.now();
-  const fo = b.fo.rebuild({ force: true }).finally(() => {
-    window.fEnd = performance.now();
+  const rebuilds = runs.map((x) => {
+    x.start = performance.now();
+    return x.r.run().finally(() => {
+      x.end = performance.now();
+    });
   });
   const savers = Array.from({ length: SAVERS }, async (_, s) => {
     for (let k = s; !stop; k += SAVERS) {
@@ -142,38 +193,52 @@ try {
       await sleep(20);
     }
   });
-  const done = await Promise.allSettled([receipts, fo]);
-  stop = true;
-  await Promise.all(savers);
-  b.fo.afterPiece = null;
+  let done: PromiseSettledResult<void>[];
+  try {
+    done = await Promise.allSettled(rebuilds);
+  } finally {
+    stop = true;
+    await Promise.all(savers);
+    for (const x of runs) x.r.setHook(null);
+  }
   const failed = done.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
-  assert.equal(failed.length, 0, `a rebuild failed: ${failed.map((f) => f.reason).join("; ")}`);
-  assert.deepEqual(errors, [], "saves failed during the rebuilds");
-  assert.ok(await a.receiptHeads.ready(), "receipts ready after the rebuild");
-  assert.ok(await b.fo.ready(), "field usage ready after the rebuild");
+  assert.equal(failed.length, 0, `a rebuild failed (${label}): ${failed.map((f) => f.reason).join("; ")}`);
+  assert.deepEqual(errors, [], `saves failed during the rebuilds (${label})`);
+  await assertAllReady(which);
 
-  // The two rebuilds really ran at the same time, with pieces of both in that time.
-  const both = [Math.max(window.rStart, window.fStart), Math.min(window.rEnd, window.fEnd)];
-  assert.ok(interleaved >= 3, `field usage pieces while receipts rebuilt: ${interleaved} (want at least 3)`);
+  // The rebuilds really ran at the same time: pieces of each finished while all of them were running.
+  const both = [Math.max(...runs.map((x) => x.start)), Math.min(...runs.map((x) => x.end))];
+  const inWindow = runs.map((x) => x.pieces.filter((t) => t > both[0] && t < both[1]).length);
+  const counts = runs.map((x, i) => `${x.r.name} ${inWindow[i]}/${x.pieces.length}`).join(", ");
+  runs.forEach((x, i) =>
+    assert.ok(inWindow[i] >= minPieces, `${x.r.name} pieces while all ran (${label}): ${inWindow[i]} (want at least ${minPieces}; ${counts})`),
+  );
   const during = saves.filter((s) => s.end > both[0] && s.start < both[1]);
-  assert.ok(during.length >= 10, `saves while both rebuilds ran: ${during.length} (want at least 10)`);
+  assert.ok(during.length >= 10, `saves while all rebuilds ran (${label}): ${during.length} (want at least 10)`);
 
   const ms = saves.map((s) => s.ms).sort((x, y) => x - y);
   const pct = (p: number) => Math.round(ms[Math.min(ms.length - 1, Math.floor((ms.length * p) / 100))]);
   const worst = saves.reduce((w, s) => (s.ms > w.ms ? s : w));
   console.log(
-    `     receipts ${Math.round(window.rEnd - window.rStart)} ms, field usage ${Math.round(window.fEnd - window.fStart)} ms ` +
-      `(${interleaved} field usage pieces during receipts); ${saves.length} saves (${during.length} while both ran) in ` +
-      `${Math.round(performance.now() - t0)} ms: median ${pct(50)} ms, p95 ${pct(95)} ms, max ${Math.round(worst.ms)} ms (${worst.kind})`,
+    `     ${runs.map((x) => `${x.r.name} ${Math.round(x.end - x.start)} ms`).join(", ")}; pieces while all ran: ${counts}; ` +
+      `${saves.length} saves (${during.length} while all ran) in ${Math.round(performance.now() - t0)} ms: ` +
+      `median ${pct(50)} ms, p95 ${pct(95)} ms, max ${Math.round(worst.ms)} ms (${worst.kind})`,
   );
   assert.ok(
     worst.ms <= SAVE_BOUND_MS,
-    `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms while both rebuilds ran (bound ${SAVE_BOUND_MS} ms)`,
+    `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms while ${label} rebuilt (bound ${SAVE_BOUND_MS} ms)`,
   );
-  console.log(`ok   no save over ${SAVE_BOUND_MS} ms while receipts and field usage rebuilt side by side`);
+  console.log(`ok   no save over ${SAVE_BOUND_MS} ms while ${label} rebuilt side by side`);
+}
+
+try {
+  await cleanup();
+  await seed();
+  console.log(`ok   seeded ${BATCHES * 2} events in ${BATCHES} batches`);
+  await scenario("receipts and field usage", [REBUILDS.receipts, REBUILDS.fieldUsage], 3);
+  await scenario("all four kept tables", Object.values(REBUILDS), 3);
 } finally {
-  a.fo.afterPiece = null;
-  b.fo.afterPiece = null;
+  for (const r of Object.values(REBUILDS)) r.setHook(null);
   await cleanup().catch((err) => console.error(`test-rebuild-saves: cleanup failed: ${err.message}`));
   await markAllStale().catch(() => undefined);
   await pool.end();

@@ -268,6 +268,8 @@ export class ItemSummaries {
   private progress: SummariesStatus["rebuilding"] = null;
   private lastError = "";
   private skipIfReady = true;
+  /** Tests only: awaited after each rebuild piece (so a test can see the rebuilds overlap). */
+  afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -356,6 +358,7 @@ export class ItemSummaries {
           await this.rebuildPiece(lock, piece);
           i += piece.length;
           this.progress.done = i;
+          if (this.afterPiece) await this.afterPiece(i, ids.length);
           const ms = Date.now() - t;
           if (ms > PIECE_MS * 2) chunk = Math.max(1, Math.floor(chunk / 2));
           else if (ms < PIECE_MS / 2) chunk = Math.min(MAX_CHUNK, chunk * 2);

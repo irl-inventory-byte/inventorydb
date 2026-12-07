@@ -248,6 +248,8 @@ export class EventTotals {
   private pruneRun: Promise<number> | null = null;
   /** An automatic rebuild that waited for another process's rebuild has nothing left to do. */
   private skipIfReady = true;
+  /** Tests only: awaited after each rebuild piece (so a test can see the rebuilds overlap). */
+  afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -404,6 +406,7 @@ export class EventTotals {
         for (const [from, to] of pieces) {
           await this.rebuildPiece(lock, from, to);
           this.progress.done++;
+          if (this.afterPiece) await this.afterPiece(this.progress.done, pieces.length);
         }
         // The copies were kept equal to the hourly tables throughout; comparing them with the rebuilt hours
         // also mends any drift between the two.

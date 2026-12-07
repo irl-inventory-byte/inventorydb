@@ -150,6 +150,8 @@ export class ReceiptHeads {
   private progress: ReceiptHeadsStatus["rebuilding"] = null;
   private lastError = "";
   private skipIfReady = true;
+  /** Tests only: awaited after each rebuild piece (so a test can see the rebuilds overlap). */
+  afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -232,6 +234,7 @@ export class ReceiptHeads {
         for (const [from, to] of pieces) {
           await this.rebuildPiece(lock, from, to);
           this.progress.done++;
+          if (this.afterPiece) await this.afterPiece(this.progress.done, pieces.length);
         }
         await this.recountGroups(lock);
         const done = await this.pool.query(
