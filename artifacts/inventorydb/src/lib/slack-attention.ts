@@ -23,7 +23,7 @@ const pad = (v: string, w: number) => (v.length > w ? v.slice(0, w - 1) + "…" 
 
 /**
  * One table per city, one row per late item held by an FO or IFO:
- *   FO/IFO | Contact | Item type | Item ID | Delay
+ *   FO/IFO | Contact | Item type | Asset Tag (item ID when there is none) | Delay
  * Long cities are split into several messages. Pure.
  */
 export function cityMessages(
@@ -31,6 +31,8 @@ export function cityMessages(
   mobileOfItem: Map<string, string>,
   when: string,
   baseUrl: string,
+  /** Asset Tag per item (mobiles); shown instead of the IMEI. Items without one show their ID. */
+  assetTagOf: Map<string, string> = new Map(),
 ): { city: string; text: string }[] {
   const byCity = new Map<string, Delayed[]>();
   for (const r of delayed) {
@@ -46,9 +48,9 @@ export function cityMessages(
     rows.sort((a, b) => a.person.localeCompare(b.person) || b.hours - a.hours || a.id.localeCompare(b.id));
     const table = rows.map(
       (r) =>
-        `${pad(`${r.person} (${r.role})`, 26)} | ${pad(mobileOfItem.get(r.id) || "—", 10)} | ${pad(r.type, 10)} | ${pad(r.id, 18)} | ${howLong(r.hours)}`,
+        `${pad(`${r.person} (${r.role})`, 26)} | ${pad(mobileOfItem.get(r.id) || "—", 10)} | ${pad(r.type, 10)} | ${pad(assetTagOf.get(r.id) || r.id, 20)} | ${howLong(r.hours)}`,
     );
-    const head = `${pad("FO/IFO", 26)} | ${pad("Contact", 10)} | ${pad("Item type", 10)} | ${pad("Item ID", 18)} | Delay`;
+    const head = `${pad("FO/IFO", 26)} | ${pad("Contact", 10)} | ${pad("Item type", 10)} | ${pad("Asset Tag / ID", 20)} | Delay`;
     const parts = Math.ceil(table.length / ROWS_PER_MESSAGE);
     for (let i = 0; i < parts; i++) {
       const chunk = table.slice(i * ROWS_PER_MESSAGE, (i + 1) * ROWS_PER_MESSAGE);
@@ -61,6 +63,16 @@ export function cityMessages(
     }
   }
   return out;
+}
+
+/** The "Asset Tag" saved in an item's details, or "". */
+function assetTag(raw: string | undefined): string {
+  try {
+    const a: unknown = JSON.parse(raw || "{}");
+    return a && typeof a === "object" ? String((a as Record<string, unknown>)["Asset Tag"] ?? "").trim() : "";
+  } catch {
+    return "";
+  }
 }
 
 async function slack(connectors: ReplitConnectors, path: string, body: Record<string, unknown>) {
@@ -89,7 +101,8 @@ export async function postAttentionToSlack(now = new Date()): Promise<number> {
   const holderOf = new Map(items.map((i) => [i.item_id, i.current_holder]));
   const mobileOf = new Map(people.map((p) => [p.person_id, p.mobile]));
   const mobileOfItem = new Map(report.delayed.map((r) => [r.id, mobileOf.get(holderOf.get(r.id) ?? "") ?? ""]));
-  const messages = cityMessages(report.delayed, mobileOfItem, when, host ? `https://${host}` : "");
+  const assetTagOf = new Map(items.map((i) => [i.item_id, assetTag(i.attributes)]));
+  const messages = cityMessages(report.delayed, mobileOfItem, when, host ? `https://${host}` : "", assetTagOf);
   const connectors = new ReplitConnectors();
   const channel = SLACK_CHANNEL.replace(/^#/, "");
   if (messages.length === 0) {
