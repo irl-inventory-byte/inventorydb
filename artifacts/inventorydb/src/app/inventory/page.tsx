@@ -796,6 +796,10 @@ export default async function InventoryPage({
       {/* No logo on Inventory. Keep the logo in the receipt page only. */}
       <div className={styles.pageHead}>
         <h1>Inventory</h1>
+        {/* Plain link (not next/link): the browser downloads the Excel file. */}
+        <a href="/api/inventory-status" download style={{ fontWeight: 600 }}>
+          ⬇ Download last status (Excel)
+        </a>
       </div>
 
       <TypeSwitch

@@ -16,7 +16,7 @@ const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const TYPES = ["sd_card", "rig", "mobile", "power_bank"] as const;
 export const REPORT_TYPE_LABEL: Record<string, string> = { sd_card: "SD cards", rig: "Rigs", mobile: "Mobiles", power_bank: "Power Banks" };
 const TYPE_ONE: Record<string, string> = { sd_card: "SD card", rig: "Rig", mobile: "Mobile", power_bank: "Power Bank" };
-const ACTION_LABEL: Record<string, string> = {
+export const ACTION_LABEL: Record<string, string> = {
   check_out: "Sent",
   receive: "Received",
   check_in: "Returned",
