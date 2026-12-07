@@ -58,6 +58,8 @@ interface Metric {
   rowsTitle?: string;
   /** What `when` holds for this card, e.g. "Recorded at". */
   whenLabel?: string;
+  /** Set when `rows` is one page (?rows=) of a longer list: the full count. */
+  total?: number;
 }
 
 function normalizeEmail(value: string): string {
@@ -84,6 +86,7 @@ export default async function MyDashboardPage({
   searchParams: Promise<{
     page?: string | string[];
     view?: string | string[];
+    rows?: string | string[];
   }>;
 }) {
   // Authenticate and authorize on the server.
@@ -157,15 +160,17 @@ export default async function MyDashboardPage({
    * from_id and to_id are not used to identify the recorder.
    */
   const mine = { recordedBy: [email] };
-  const [myCounts, eventById, sentToImEvents, sentToHardwareEvents] = await Promise.all([
-    store.countEvents(mine, ["action"]),
+  // Counted per action and status from the running totals; a busy person can have hundreds of thousands
+  // of events, so only the page of a "Sent to …" list that is open is read (below).
+  const [myCounts, eventById] = await Promise.all([
+    store.countEvents(mine, ["action", "status_after"]),
     // Each item's latest event (item.last_event_id), read by id.
     lastEventsFor(store, items),
-    isQc || isHardware ? store.events({ ...mine, actions: ["check_out"], statuses: ["pending"], byRecorded: true, newestFirst: true }) : [],
-    isQc ? store.events({ ...mine, actions: ["check_out"], statuses: ["with_hardware"], byRecorded: true, newestFirst: true }) : [],
   ]);
   const countOf = (...actions: string[]) =>
     myCounts.filter((c) => actions.includes(c.action)).reduce((sum, c) => sum + c.n, 0);
+  const sentWithStatus = (status: string) =>
+    myCounts.filter((c) => c.action === "check_out" && c.status_after === status).reduce((sum, c) => sum + c.n, 0);
   const myEventCount = myCounts.reduce((sum, c) => sum + c.n, 0);
 
   /*
@@ -269,17 +274,46 @@ export default async function MyDashboardPage({
       : 1
   );
 
-  // Only this page of my events, newest recorded first.
-  const shownEvents = await store.events({
-    ...mine,
-    byRecorded: true,
-    newestFirst: true,
-    limit: PAGE_SIZE,
-    offset: (page - 1) * PAGE_SIZE,
-  });
+  const sentToIm = isQc || isHardware ? sentWithStatus("pending") : 0;
+  const sentToHardware = isQc ? sentWithStatus("with_hardware") : 0;
 
-  const sentToIm = sentToImEvents.length;
-  const sentToHardware = sentToHardwareEvents.length;
+  // The open "Sent to …" breakdown is paged (?rows=), newest sent first; the other lists are small.
+  const requestedView = one(sp.view);
+  const sentStatus =
+    requestedView === "sent_im" && (isQc || isHardware)
+      ? "pending"
+      : requestedView === "sent_hardware" && isQc
+        ? "with_hardware"
+        : null;
+  const sentTotal = sentStatus === "pending" ? sentToIm : sentStatus === "with_hardware" ? sentToHardware : 0;
+  const rowsPages = Math.max(1, Math.ceil(sentTotal / PAGE_SIZE));
+  const requestedRowsPage = Number(one(sp.rows));
+  const rowsPage = Math.min(
+    rowsPages,
+    Number.isSafeInteger(requestedRowsPage) && requestedRowsPage > 0 ? requestedRowsPage : 1,
+  );
+  const [shownEvents, sentEvents] = await Promise.all([
+    // Only this page of my events, newest recorded first.
+    store.events({
+      ...mine,
+      byRecorded: true,
+      newestFirst: true,
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    }),
+    sentStatus
+      ? store.events({
+          ...mine,
+          actions: ["check_out"],
+          statuses: [sentStatus],
+          byRecorded: true,
+          newestFirst: true,
+          limit: PAGE_SIZE,
+          offset: (rowsPage - 1) * PAGE_SIZE,
+        })
+      : Promise.resolve([]),
+  ]);
+  const sentEventsFor = (status: string) => (sentStatus === status ? sentEvents : []);
 
   // A rig with me is waiting for QC when no result was recorded since it reached me.
   const waitingForQc = (item: (typeof items)[number]) => {
@@ -415,7 +449,8 @@ export default async function MyDashboardPage({
       label: "Sent to IM",
       value: numberText(sentToIm),
       view: "sent_im",
-      rows: sentRows(sentToImEvents),
+      rows: sentRows(sentEventsFor("pending")),
+      total: sentToIm,
       rowsTitle: "Rigs I sent to an IM",
       whenLabel: "Sent at",
     },
@@ -423,7 +458,8 @@ export default async function MyDashboardPage({
       label: "Sent to hardware team",
       value: numberText(sentToHardware),
       view: "sent_hardware",
-      rows: sentRows(sentToHardwareEvents),
+      rows: sentRows(sentEventsFor("with_hardware")),
+      total: sentToHardware,
       rowsTitle: "Rigs I sent to the hardware team",
       whenLabel: "Sent at",
     },
@@ -466,7 +502,8 @@ export default async function MyDashboardPage({
       label: "Repaired and sent to IM",
       value: numberText(sentToIm),
       view: "sent_im",
-      rows: sentRows(sentToImEvents),
+      rows: sentRows(sentEventsFor("pending")),
+      total: sentToIm,
       rowsTitle: "Rigs I repaired and sent to an IM",
       whenLabel: "Sent at",
     },
@@ -503,14 +540,18 @@ export default async function MyDashboardPage({
   const withMeTitle = isQc || isHardware ? "Rigs currently with me" : "Items currently with me";
 
   // The card the breakdown is open on, from ?view=.
-  const requestedView = one(sp.view);
   const openMetric = metrics.find((m) => m.view && m.view === requestedView);
   const openRows = openMetric?.rows ?? [];
   const showQcColumn = isQc || isHardware;
 
   // Keeps the breakdown open while paging through the activity list below.
+  const rowsParam = openMetric?.total !== undefined && rowsPage > 1 ? `&rows=${rowsPage}` : "";
   const pageHref = (n: number) =>
-    openMetric?.view ? `/dashboard/my?view=${openMetric.view}&page=${n}` : `/dashboard/my?page=${n}`;
+    openMetric?.view ? `/dashboard/my?view=${openMetric.view}${rowsParam}&page=${n}` : `/dashboard/my?page=${n}`;
+  // Pages of the open breakdown, keeping the activity list's page.
+  const rowsHref = (n: number) =>
+    `/dashboard/my?view=${openMetric?.view ?? ""}&rows=${n}${page > 1 ? `&page=${page}` : ""}`;
+  const openTotal = openMetric?.total ?? openRows.length;
 
   return (
     <div className={styles.root}>
@@ -711,11 +752,33 @@ export default async function MyDashboardPage({
                     <tr>
                       <th scope="row">Total</th>
                       <td colSpan={showQcColumn ? 8 : 7}>
-                        <strong>{numberText(openRows.length)}</strong>
+                        <strong>{numberText(openTotal)}</strong>
                       </td>
                     </tr>
                   </tfoot>
                 </table>
+              </div>
+            )}
+
+            {openMetric.total !== undefined && rowsPages > 1 && (
+              <div className={styles.actions} style={{ marginTop: 16, flexWrap: "wrap" }}>
+                {rowsPage > 1 && (
+                  <Link href={rowsHref(rowsPage - 1)} className={styles.btn}>
+                    ← Previous
+                  </Link>
+                )}
+
+                <span className={styles.muted}>
+                  Showing {numberText((rowsPage - 1) * PAGE_SIZE + 1)}–
+                  {numberText((rowsPage - 1) * PAGE_SIZE + openRows.length)} of {numberText(openTotal)} · Page{" "}
+                  {rowsPage} of {numberText(rowsPages)}
+                </span>
+
+                {rowsPage < rowsPages && (
+                  <Link href={rowsHref(rowsPage + 1)} className={styles.btn}>
+                    Next →
+                  </Link>
+                )}
               </div>
             )}
           </section>
