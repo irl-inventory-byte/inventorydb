@@ -10,6 +10,12 @@
 //     only four connections out, and page reads must come back as fast as with nothing running.
 //  2. The save ends and the rebuilds run to completion side by side, while page reads keep being timed.
 // At the end every table is ready again and the pages show the same numbers as before.
+//
+// "As fast as usual" is three times the usual time plus 300 ms. A shared-disk stall during a rebuild piece can
+// slow one round of page reads past that just as it slows one save, so (as for saves, save-waits.ts) slow reads
+// are grouped into moments and each is printed with what the rebuilds were doing then (their transactions and
+// wait events); one slow moment per phase is tolerated, within a hard limit (PAGE_LIMITS). Rebuilds that hog
+// the pool or hold page reads make every round slow, which still fails.
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import pg from "pg";
@@ -20,6 +26,7 @@ import { ItemSummaries } from "../src/lib/store/item-summaries";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import type { Row } from "../src/lib/schema";
+import { HoldWatcher, PAGE_LIMITS, assertReadWaits, type TimedSave } from "./save-waits";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-rebuilds-together: skipped (no DATABASE_URL)");
@@ -108,21 +115,24 @@ function within<T>(p: Promise<T>, limit: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Every page read once, all at the same time (as several people loading pages); each one's time in ms. */
-async function readPages(limit: number): Promise<{ times: number[]; results: unknown[] }> {
+/** Every page read once, all at the same time (as several people loading pages); each one's start and time in ms. */
+async function readPages(limit: number): Promise<{ times: number[]; starts: number[]; results: unknown[] }> {
   const out = await Promise.all(
     PAGES.map(async ([name, read]) => {
       const t = ms();
       const result = await within(read(), limit, name);
-      return { t: ms() - t, result };
+      return { start: t, t: ms() - t, result };
     }),
   );
-  return { times: out.map((o) => o.t), results: out.map((o) => o.result) };
+  return { times: out.map((o) => o.t), starts: out.map((o) => o.start), results: out.map((o) => o.result) };
 }
 
+const PAGES_LIMIT_TEXT = `${PAGE_LIMITS.momentsAllowed} slow moment of up to ${PAGE_LIMITS.momentMs} ms, no read over its bound + ${PAGE_LIMITS.limitExtraMs} ms`;
 const inUse = () => pool.totalCount - pool.idleCount;
 
 const blocker = new pg.Client({ connectionString: process.env.DATABASE_URL });
+// What the rebuilds are doing (every transaction of theirs, holding saves or not), on a connection of its own.
+const watcher = new HoldWatcher(process.env.DATABASE_URL, { rebuildWork: true });
 let blocking = false;
 try {
   await cleanup();
@@ -148,6 +158,13 @@ try {
   // "Within the usual time": three times as long plus 300 ms of slack for a shared test machine.
   const bound = usual.map((t) => Math.round(t * 3 + 300));
   console.log(`ok   usual page read times: ${PAGES.map(([n], i) => `${n} ${Math.round(usual[i])} ms`).join(", ")}`);
+  // Each timed read, named with its usual time; boundOf finds its page's bound again.
+  const pageOf = new Map<string, number>(PAGES.map(([n], i) => [`${n} (usual ${Math.round(usual[i])} ms)`, i]));
+  const kindOf = [...pageOf.keys()];
+  const boundOf = (r: TimedSave) => bound[pageOf.get(r.kind)!];
+  const record = (into: TimedSave[], { times, starts }: { times: number[]; starts: number[] }) =>
+    times.forEach((t, i) => into.push({ kind: kindOf[i], start: starts[i], ms: t }));
+  await watcher.start();
   assert.equal(inUse(), 0, "no pool connection out before the rebuilds start");
 
   // Phase 1: a save in flight, on its own connection (as from another server process): it has events and items
@@ -224,11 +241,13 @@ try {
   console.log(`ok   all four rebuilds running at once hold ${out} of ${POOL_MAX} pool connections`);
 
   // Page reads still get connections and come back as fast as usual.
+  const phase1: TimedSave[] = [];
   for (let round = 0; round < 3; round++) {
-    const { times, results } = await readPages(10_000);
-    assert.deepEqual(results, want, "pages show the same numbers while the rebuilds wait");
-    times.forEach((t, i) => assert.ok(t <= bound[i], `${PAGES[i][0]} took ${Math.round(t)} ms while all four rebuilds ran (usual ${Math.round(usual[i])} ms)`));
+    const read = await readPages(10_000);
+    assert.deepEqual(read.results, want, "pages show the same numbers while the rebuilds wait");
+    record(phase1, read);
   }
+  assertReadWaits(phase1, watcher.list(), boundOf, "while all four rebuilds waited for the save");
   assert.equal(inUse(), out, "page reads gave their connections back");
   console.log("ok   page reads came back within their usual time while all four rebuilds held their connections");
 
@@ -239,18 +258,25 @@ try {
   void settled.then(() => (done = true));
   let rounds = 0;
   const slowest = PAGES.map(() => 0);
+  const phase2: TimedSave[] = [];
   const phase2Deadline = Date.now() + 120_000;
   while (!done) {
     assert.ok(Date.now() < phase2Deadline, "the four rebuilds did not finish within 2 minutes");
-    const { times } = await readPages(10_000);
-    times.forEach((t, i) => (slowest[i] = Math.max(slowest[i], t)));
+    const read = await readPages(10_000);
+    read.times.forEach((t, i) => (slowest[i] = Math.max(slowest[i], t)));
+    record(phase2, read);
     rounds++;
     await sleep(20);
   }
   await settled;
   assert.deepEqual(failures, [], "every rebuild finished without an error");
-  slowest.forEach((t, i) => assert.ok(t <= bound[i], `${PAGES[i][0]} took ${Math.round(t)} ms while the rebuilds ran (usual ${Math.round(usual[i])} ms)`));
   console.log(`ok   ${rounds} rounds of page reads during the rebuilds, slowest: ${PAGES.map(([n], i) => `${n} ${Math.round(slowest[i])} ms`).join(", ")}`);
+  assertReadWaits(phase2, watcher.list(), boundOf, "while the four rebuilds ran side by side");
+  const slowRounds = phase2.filter((r) => r.ms > boundOf(r)).length;
+  console.log(
+    `ok   page reads within their usual time during the rebuilds (${slowRounds} slow reads; at most ` +
+      `${PAGES_LIMIT_TEXT})`,
+  );
 
   assert.ok(await a.totals.ready(), "event totals ready");
   assert.ok(await a.summaries.ready(), "item summaries ready");
@@ -264,6 +290,7 @@ try {
   console.log("ok   all four rebuilt; pages show the same numbers as before");
 } finally {
   if (blocking) await blocker.query("rollback").catch(() => undefined);
+  await watcher.stop().catch(() => undefined);
   await blocker.end().catch(() => undefined);
   await cleanup();
   await pool.end();

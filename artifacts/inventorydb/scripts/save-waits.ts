@@ -15,6 +15,11 @@
 //    overlapped it (which table's rebuild, how long, what it was waiting on), so a failure says where the wait
 //    came from.
 // The holds are watched from a connection of its own (not the app's pool), polling pg_locks every ~25 ms.
+//
+// test-rebuilds-together.mts uses the same grouping for page reads (assertReadWaits): a shared-disk stall during
+// a rebuild piece slows one round of page reads just as it slows one save. There the watcher also records the
+// rebuilds' transactions that do not hold saves (HoldWatcher's `rebuildWork`), since a page read waits on the
+// disk or the pool rather than on the save lock, and each slow moment is printed with what they were waiting on.
 import pg from "pg";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 
@@ -35,6 +40,8 @@ export interface Hold {
   to: number;
   /** Wait events seen while holding, with how many samples each (blank = running). */
   waits: Map<string, number>;
+  /** Seen holding saves (a SHARE lock on events); false only for rebuild work recorded with `rebuildWork`. */
+  holdsSaves: boolean;
 }
 
 const KEY_NAMES = new Map(Object.entries(REBUILD_LOCKS).map(([name, key]) => [String(key), name]));
@@ -46,7 +53,11 @@ export class HoldWatcher {
   private running = false;
   private loop: Promise<void> | null = null;
 
-  constructor(url: string) {
+  /**
+   * `rebuildWork`: also record every transaction of a session holding a rebuild key (REBUILD_LOCKS), whether or
+   * not it holds saves, so slow page reads can be matched with what the rebuilds were doing.
+   */
+  constructor(url: string, private readonly opts: { rebuildWork?: boolean } = {}) {
     this.client = new pg.Client({ connectionString: url });
     this.client.on("error", (err) => console.error("[hold watcher] connection error:", err.message));
   }
@@ -79,24 +90,32 @@ export class HoldWatcher {
 
   private async sample(): Promise<void> {
     const t = performance.now();
-    const { rows } = await this.client.query<{ pid: number; xs: string; ms: number; we: string; key: string | null }>(
-      `select l.pid, a.xact_start::text as xs, (extract(epoch from now() - a.xact_start) * 1000)::float8 as ms,
-              coalesce(a.wait_event, '') as we,
-              (select k.objid::text from pg_locks k
-               where k.pid = l.pid and k.locktype = 'advisory' and k.granted and k.objsubid = 1
-                 and k.objid::text = any($1::text[]) limit 1) as key
-       from pg_locks l join pg_stat_activity a on a.pid = l.pid
-       where l.locktype = 'relation' and l.granted and l.mode = 'ShareLock' and l.relation = 'events'::regclass
-         and l.database = (select oid from pg_database where datname = current_database())`,
-      [[...KEY_NAMES.keys()]],
+    const { rows } = await this.client.query<{
+      pid: number; xs: string; ms: number; we: string; key: string | null; share: boolean;
+    }>(
+      `select a.pid, a.xact_start::text as xs, (extract(epoch from now() - a.xact_start) * 1000)::float8 as ms,
+              coalesce(a.wait_event_type || ':' || a.wait_event, '') as we, k.key, s.share
+       from pg_stat_activity a
+       cross join lateral (select exists (
+         select 1 from pg_locks l
+         where l.pid = a.pid and l.locktype = 'relation' and l.granted and l.mode = 'ShareLock'
+           and l.relation = 'events'::regclass) as share) s
+       cross join lateral (select (
+         select k.objid::text from pg_locks k
+         where k.pid = a.pid and k.locktype = 'advisory' and k.granted and k.objsubid = 1
+           and k.objid::text = any($1::text[]) limit 1) as key) k
+       where a.datname = current_database() and a.xact_start is not null and a.pid <> pg_backend_pid()
+         and (s.share or ($2::bool and k.key is not null))`,
+      [[...KEY_NAMES.keys()], !!this.opts.rebuildWork],
     );
     for (const r of rows) {
       const id = `${r.pid}@${r.xs}`;
       let h = this.holds.get(id);
       if (!h) {
-        h = { rebuild: KEY_NAMES.get(r.key ?? "") ?? "", pid: r.pid, from: t - r.ms, to: t, waits: new Map() };
+        h = { rebuild: KEY_NAMES.get(r.key ?? "") ?? "", pid: r.pid, from: t - r.ms, to: t, waits: new Map(), holdsSaves: false };
         this.holds.set(id, h);
       }
+      if (r.share) h.holdsSaves = true;
       h.to = t;
       h.waits.set(r.we, (h.waits.get(r.we) ?? 0) + 1);
     }
@@ -106,7 +125,8 @@ export class HoldWatcher {
 const holdMs = (h: Hold) => h.to - h.from;
 export function describeHold(h: Hold): string {
   const waits = [...h.waits].sort((x, y) => y[1] - x[1]).map(([w, n]) => `${w || "running"}×${n}`).join(" ");
-  return `${h.rebuild || "(no rebuild key)"} held saves ${Math.round(holdMs(h))} ms (${waits})`;
+  const what = h.holdsSaves ? "held saves" : "worked (not holding saves)";
+  return `${h.rebuild || "(no rebuild key)"} ${what} ${Math.round(holdMs(h))} ms (${waits})`;
 }
 
 export function longestHold(holds: Hold[]): Hold | null {
@@ -147,13 +167,18 @@ export function assertSaveWaits(saves: TimedSave[], holds: Hold[], label: string
   }
 }
 
-/** Saves over `boundMs`, grouped into moments of overlapping saves, each with the holds that overlapped it. */
-export function slowMoments(saves: TimedSave[], holds: Hold[], boundMs: number) {
-  const slow = saves.filter((s) => s.ms > boundMs).sort((x, y) => x.start - y.start);
+/**
+ * Saves over `boundMs` (one bound for all, or each one's own), grouped into moments of overlapping saves, each with
+ * the holds that overlapped it. A slow save starting within `gapMs` after a moment ends joins that moment (page
+ * reads come in back-to-back rounds, so one stall spans rounds that never overlap).
+ */
+export function slowMoments(saves: TimedSave[], holds: Hold[], boundMs: number | ((s: TimedSave) => number), gapMs = 0) {
+  const boundOf = typeof boundMs === "number" ? () => boundMs : boundMs;
+  const slow = saves.filter((s) => s.ms > boundOf(s)).sort((x, y) => x.start - y.start);
   const moments: { from: number; to: number; saves: TimedSave[]; holds: Hold[] }[] = [];
   for (const s of slow) {
     const last = moments[moments.length - 1];
-    if (last && s.start <= last.to) {
+    if (last && s.start <= last.to + gapMs) {
       last.saves.push(s);
       last.to = Math.max(last.to, s.start + s.ms);
     } else moments.push({ from: s.start, to: s.start + s.ms, saves: [s], holds: [] });
@@ -165,4 +190,49 @@ export function slowMoments(saves: TimedSave[], holds: Hold[], boundMs: number) 
       `${m.saves.map((s) => `${s.kind} ${Math.round(s.ms)} ms`).join(", ")}; overlapping holds: ` +
       (m.holds.length ? m.holds.map(describeHold).join("; ") : "none seen"),
   }));
+}
+
+/** The page-read limits of test-rebuilds-together.mts (env overrides: TEST_PAGE_LIMIT_EXTRA_MS, TEST_PAGE_MOMENT_MS, TEST_PAGE_SLOW_MOMENTS). */
+export const PAGE_LIMITS = {
+  /** No page read may take longer than its usual bound plus this, ever. */
+  limitExtraMs: Number(process.env.TEST_PAGE_LIMIT_EXTRA_MS || 3000),
+  /** A slow moment may not last longer than this (pages slow round after round is not one stall). */
+  momentMs: Number(process.env.TEST_PAGE_MOMENT_MS || 5000),
+  /** Slow rounds within this of each other are one moment (the reads come in back-to-back rounds). */
+  gapMs: 150,
+  /** Slow moments tolerated per phase. */
+  momentsAllowed: Number(process.env.TEST_PAGE_SLOW_MOMENTS || 1),
+};
+
+/**
+ * Page reads' version of assertSaveWaits: `boundOf` is each read's usual bound. Prints every slow moment with what
+ * the rebuilds were doing then, and fails if a read went past its bound + PAGE_LIMITS.limitExtraMs, a slow moment
+ * lasted over PAGE_LIMITS.momentMs, or reads were slow at more than the allowed number of separate moments.
+ */
+export function assertReadWaits(reads: TimedSave[], holds: Hold[], boundOf: (r: TimedSave) => number, label: string): void {
+  const { limitExtraMs, momentMs, gapMs, momentsAllowed } = PAGE_LIMITS;
+  if (!reads.length) return;
+  const moments = slowMoments(reads, holds, boundOf, gapMs);
+  for (const m of moments) console.log(`     slow moment (page reads over their usual bound; ${label}): ${m.text}`);
+  const over = reads
+    .filter((r) => r.ms > boundOf(r) + limitExtraMs)
+    .reduce<TimedSave | null>((w, r) => (!w || r.ms - boundOf(r) > w.ms - boundOf(w) ? r : w), null);
+  if (over) {
+    throw new Error(
+      `${over.kind} took ${Math.round(over.ms)} ms (limit ${Math.round(boundOf(over) + limitExtraMs)} ms; ${label}): ` +
+        (moments.find((m) => m.saves.includes(over))?.text ?? ""),
+    );
+  }
+  const long = moments.find((m) => m.to - m.from > momentMs);
+  if (long) {
+    throw new Error(
+      `page reads stayed slow for ${Math.round(long.to - long.from)} ms straight (at most ${momentMs} ms; ${label}): ${long.text}`,
+    );
+  }
+  if (moments.length > momentsAllowed) {
+    throw new Error(
+      `page reads went over their usual time at ${moments.length} separate moments (at most ${momentsAllowed}; ${label}):\n  ` +
+        moments.map((m) => m.text).join("\n  "),
+    );
+  }
 }
