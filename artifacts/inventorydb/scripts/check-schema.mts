@@ -1,7 +1,9 @@
 // Checks that db/schema.sql can be re-applied safely, the way every merge (scripts/post-merge.sh) and
 // `npm run db:schema` (scripts/apply-schema.mts) re-apply it to databases that already have the tables:
 //   1. on an empty scratch database, applied twice (the second run must change nothing and not fail);
-//   2. on a scratch database built from the previous committed schema.sql, applied once (an upgrade).
+//   2. on scratch databases built from each of the last few distinct committed versions of schema.sql, applied
+//      once (an upgrade). The published database and older task forks can be several versions behind, and a
+//      change may depend on an intermediate version's columns or indexes, so one version back is not enough.
 // Those applies are one multi-statement query, i.e. one transaction (like apply-schema.mts), so "create index
 // concurrently" or a non-idempotent statement ("create table" without "if not exists", an "add column" that
 // already exists) fails here.
@@ -10,9 +12,10 @@
 // rolls back the whole file instead of leaving a half-upgraded database). The psql upgrade database is then applied
 // once more (the next merge must also succeed on the upgraded database).
 // The scratch databases live next to DATABASE_URL's database and are dropped afterwards (skipped without one).
-// Compare against a specific version with SCHEMA_BASE_REF=<git ref> (default: the newest commit whose schema.sql
-// differs from the current file).
-import { execFileSync } from "node:child_process";
+// Versions: the newest SCHEMA_BASE_DEPTH (default 4) distinct earlier versions of schema.sql in git history, plus
+// SCHEMA_BASE_REF=<git ref> when given (e.g. the commit the published app was built from), checked first.
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -31,23 +34,46 @@ function git(args: string[], cwd = dirname(file)): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
-/** The previous committed schema.sql: the newest version in history that differs from the current file. */
-function previousSchema(): { ref: string; sql: string } {
+/**
+ * Earlier committed versions of schema.sql to upgrade from: SCHEMA_BASE_REF (if set) first, then the newest
+ * SCHEMA_BASE_DEPTH distinct versions in history that differ from the current file (newest first).
+ */
+function previousSchemas(): { ref: string; sql: string }[] {
   const top = git(["rev-parse", "--show-toplevel"]).trim();
   const path = relative(top, file);
+  const depthEnv = process.env.SCHEMA_BASE_DEPTH;
+  const depth = depthEnv === undefined || depthEnv === "" ? 4 : Number(depthEnv);
+  if (!Number.isInteger(depth) || depth < 0) throw new Error(`SCHEMA_BASE_DEPTH must be a whole number >= 0, got "${depthEnv}"`);
+  const out: { ref: string; sql: string }[] = [];
+  const seen = new Set<string>([current]);
   const explicit = process.env.SCHEMA_BASE_REF;
-  if (explicit) return { ref: explicit, sql: git(["show", `${explicit}:${path}`], top) };
-  const commits = git(["rev-list", "--max-count=50", "HEAD", "--", path], top).split("\n").filter(Boolean);
+  if (explicit) {
+    const sql = git(["show", `${explicit}:${path}`], top);
+    if (sql !== current) {
+      out.push({ ref: explicit, sql });
+      seen.add(sql);
+    } else {
+      console.log(`check-schema: SCHEMA_BASE_REF ${explicit} has the same schema.sql as now; nothing to upgrade from it`);
+    }
+  }
+  if (depth === 0) return out;
+  const commits = git(["rev-list", "--max-count=200", "HEAD", "--", path], top).split("\n").filter(Boolean);
+  let found = 0;
   for (const c of commits) {
+    if (found >= depth) break;
     let sql: string;
     try {
       sql = git(["show", `${c}:${path}`], top);
     } catch {
       continue; // file deleted/absent in that commit
     }
-    if (sql !== current) return { ref: c.slice(0, 12), sql };
+    if (seen.has(sql)) continue;
+    seen.add(sql);
+    out.push({ ref: c.slice(0, 12), sql });
+    found++;
   }
-  throw new Error(`no earlier committed version of ${path} differs from the current file`);
+  if (!out.length) throw new Error(`no earlier committed version of ${path} differs from the current file`);
+  return out;
 }
 
 function urlFor(db: string): string {
@@ -76,15 +102,16 @@ async function apply(db: string, sql: string, label: string): Promise<void> {
 }
 
 /** Applies sql exactly like scripts/post-merge.sh: psql -1 -q -v ON_ERROR_STOP=1 -c "set ..." -f <file>. */
-function applyWithPsql(db: string, sql: string, label: string): void {
+const execFileAsync = promisify(execFile);
+async function applyWithPsql(db: string, sql: string, label: string): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "schema-check-"));
   const path = join(dir, "schema.sql");
   try {
     writeFileSync(path, sql);
-    execFileSync(
+    await execFileAsync(
       "psql",
       [urlFor(db), "-1", "-q", "-v", "ON_ERROR_STOP=1", "-c", "set client_min_messages = warning", "-f", path],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     );
   } catch (err) {
     const e = err as Error & { stderr?: string; code?: string };
@@ -100,13 +127,17 @@ const admin = new pg.Client({ connectionString: process.env.DATABASE_URL });
 await admin.connect();
 const tag = `${Date.now().toString(36)}_${process.pid}`;
 const emptyDb = `schema_check_empty_${tag}`;
-const upgradeDb = `schema_check_upgrade_${tag}`;
 const psqlEmptyDb = `schema_check_psql_empty_${tag}`;
-const psqlUpgradeDb = `schema_check_psql_upgrade_${tag}`;
-const scratch = [emptyDb, upgradeDb, psqlEmptyDb, psqlUpgradeDb];
+const scratch: string[] = [];
 const failures: string[] = [];
+async function createScratch(db: string): Promise<string> {
+  scratch.push(db); // registered before creating, so the finally block always drops it
+  await admin.query(`create database "${db}"`);
+  return db;
+}
 try {
-  for (const db of scratch) await admin.query(`create database "${db}"`);
+  await createScratch(emptyDb);
+  await createScratch(psqlEmptyDb);
 
   for (const run of [1, 2]) {
     try {
@@ -117,38 +148,52 @@ try {
     }
   }
 
-  let prev: { ref: string; sql: string } | null = null;
+  let prevs: { ref: string; sql: string }[] = [];
   try {
-    prev = previousSchema();
+    prevs = previousSchemas();
   } catch (err) {
-    failures.push(`could not read the previous committed schema.sql from git: ${(err as Error).message}`);
+    failures.push(`could not read earlier committed versions of schema.sql from git: ${(err as Error).message}`);
   }
-  if (prev) {
+  // Each upgrade check gets its own pair of scratch databases; they run in parallel to keep the test command quick.
+  // The databases are created one by one first (one admin connection), then the checks run concurrently.
+  const upgradeDbs: { pgDb: string; psqlDb: string }[] = [];
+  for (let i = 0; i < prevs.length; i++) {
+    upgradeDbs.push({
+      pgDb: await createScratch(`schema_check_upgrade_${i}_${tag}`),
+      psqlDb: await createScratch(`schema_check_psql_upgrade_${i}_${tag}`),
+    });
+  }
+  const upgradeChecks = prevs.map(async (prev, i) => {
+    const { pgDb, psqlDb } = upgradeDbs[i];
     try {
-      await apply(upgradeDb, prev.sql, `building the previous schema (${prev.ref})`);
-      await apply(upgradeDb, current, `upgrading a database built from the previous schema (${prev.ref})`);
+      await apply(pgDb, prev.sql, `building schema version ${prev.ref}`);
+      await apply(pgDb, current, `upgrading a database built from schema version ${prev.ref}`);
     } catch (err) {
       failures.push((err as Error).message);
     }
-  }
+    // The same upgrade, applied the way post-merge.sh does it (psql -1 -f), then once more
+    // (the next merge must also succeed on the upgraded database).
+    try {
+      await applyWithPsql(psqlDb, prev.sql, `building schema version ${prev.ref}`);
+      await applyWithPsql(psqlDb, current, `upgrading a database built from schema version ${prev.ref}`);
+      await applyWithPsql(psqlDb, current, `re-applying to the database upgraded from ${prev.ref}`);
+    } catch (err) {
+      failures.push((err as Error).message);
+    }
+  });
 
-  // The same two checks, applied the way post-merge.sh does it (statement by statement, autocommit).
+  // The empty-database check, applied the way post-merge.sh does it (psql -1 -f).
   for (const run of [1, 2]) {
     try {
-      applyWithPsql(psqlEmptyDb, current, `empty database, apply #${run}`);
+      await applyWithPsql(psqlEmptyDb, current, `empty database, apply #${run}`);
     } catch (err) {
       failures.push((err as Error).message);
       break;
     }
   }
-  if (prev) {
-    try {
-      applyWithPsql(psqlUpgradeDb, prev.sql, `building the previous schema (${prev.ref})`);
-      applyWithPsql(psqlUpgradeDb, current, `upgrading a database built from the previous schema (${prev.ref})`);
-      applyWithPsql(psqlUpgradeDb, current, `re-applying to the upgraded database (${prev.ref})`);
-    } catch (err) {
-      failures.push((err as Error).message);
-    }
+  const settled = await Promise.allSettled(upgradeChecks);
+  for (const r of settled) {
+    if (r.status === "rejected") failures.push(`setting up an upgrade check: ${(r.reason as Error).message}`);
   }
 
   if (failures.length) {
@@ -162,8 +207,8 @@ try {
     process.exitCode = 1;
   } else {
     console.log(
-      `check-schema: db/schema.sql applies twice to an empty database and upgrades the previous schema (${prev!.ref}),` +
-        " both as one query and with psql -1 -f (as post-merge.sh does)",
+      `check-schema: db/schema.sql applies twice to an empty database and upgrades ${prevs.length} earlier version(s)` +
+        ` (${prevs.map((p) => p.ref).join(", ")}), both as one query and with psql -1 -f (as post-merge.sh does)`,
     );
   }
 } finally {
