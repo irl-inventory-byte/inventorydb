@@ -5,7 +5,8 @@
 // Test rows use ids starting with TF- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { FO_COLS, FoCheckouts, foTypesSync } from "../src/lib/store/fo-checkouts";
+import { FO_COLS, FoCheckouts, foTypesSync, lockItems } from "../src/lib/store/fo-checkouts";
+import { refreshSpans } from "../src/lib/store/fo-spans";
 import { typeSql } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
 
@@ -60,6 +61,27 @@ async function same(label: string) {
        (select * from want except all select * from have) union all (select * from have except all select * from want)) d`,
   );
   assert.equal(days.rows[0].bad, 0, `${label}: fo_use_days differs from fo_checkouts in ${days.rows[0].bad} rows`);
+  // prev_d and fo_use_spans kept by the saves equal the same worked out afresh for the whole items.
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    const ids = (await c.query("select item_id from fo_use_days where item_id like 'TF-%' union select item_id from fo_use_spans where item_id like 'TF-%'")).rows.map((r) => r.item_id);
+    await lockItems(c, ids);
+    const snap = `select 'd' as k, day || '|' || item_id || '|' || to_id || '|' || to_person || '|' || hub || '|' || from_hub || '|' || coalesce(prev_d::text, '-') as v
+        from fo_use_days where item_id like 'TF-%' and uses <> 0
+      union all select 's', concat_ws('|', item_id, lvl, start, item_type, uses, secs, open_n, open_s, pairs, gaps::text)
+        from fo_use_spans where item_id like 'TF-%'`;
+    await c.query(`create temp table kept on commit drop as ${snap}`);
+    await refreshSpans(c, ids.map((item_id) => ({ item_id, day: "" })));
+    const sp = await c.query(
+      `(select 'kept' as w, * from kept except all select 'kept', * from (${snap}) x)
+       union all (select 'fresh', * from (${snap}) x except all select 'fresh', * from kept) order by 3, 1 limit 6`,
+    );
+    assert.equal(sp.rowCount, 0, `${label}: prev_d / fo_use_spans differ from a fresh rebuild: ${JSON.stringify(sp.rows)}`);
+  } finally {
+    await c.query("rollback").catch(() => undefined);
+    c.release();
+  }
   console.log(`ok   ${label}`);
 }
 
@@ -165,6 +187,38 @@ try {
   }
   console.log("ok   reads match the events");
 
+  // FOs using an item again months apart, and a check-out moved by more than a year (both its old and new
+  // days, and the year after each, change).
+  await a.append("items", [item("TF-I10")]);
+  const far = ev("TF-I10", "check_out", "2025-12-01T09:00:00+05:30");
+  await a.append("events", [
+    far, ev("TF-I10", "receive", "2025-12-02T09:00:00+05:30"),
+    ev("TF-I10", "check_out", "2026-02-01T09:00:00+05:30", { to_id: "TF-P2" }), ev("TF-I10", "receive", "2026-02-03T09:00:00+05:30"),
+    ev("TF-I10", "check_out", "2026-03-01T09:00:00+05:30"), ev("TF-I10", "receive", "2026-03-05T09:00:00+05:30"),
+    ev("TF-I10", "check_out", "2026-11-15T09:00:00+05:30"), ev("TF-I10", "receive", "2026-11-16T09:00:00+05:30"),
+  ]);
+  await same("FOs using an item again months apart");
+  await a.upsert("events", [{ ...far, occurred_at: "2027-01-10T09:00:00+05:30" }]);
+  await same("a check-out moved by more than a year");
+  await a.upsert("events", [{ ...far, occurred_at: "2025-11-20T09:00:00+05:30" }]);
+  await same("and back");
+
+  // Item types and whole days over up to a year: the spans give the same answers as the day rows.
+  assert.ok(await a.fo.spansReady(), "spans ready");
+  const spanFilters = [
+    ["2026-11-11", "2026-11-19"], ["2026-11-12", "2026-11-13"], ["2026-11-01", "2026-12-01"],
+    ["2026-01-01", "2026-12-31"], ["2025-11-18", "2026-11-19"], ["2026-11-14", "2026-11-17"], ["2026-11-17", "2027-01-05"],
+    ["2025-11-20", "2026-11-21"], ["2026-02-01", "2026-03-02"], ["2026-02-02", "2026-11-16"], ["2025-12-01", "2026-03-01"],
+  ].map(([f, t]) => ({ since: `${f}T00:00:00+05:30`, until: `${t}T00:00:00+05:30`, itemTypes: ["sd_card", "rig", "mobile"] }));
+  const daysOnly = Object.assign(Object.create(Object.getPrototypeOf(a.fo)), a.fo, { spansUsable: async () => false });
+  const viaDays = Object.assign(Object.create(Object.getPrototypeOf(a)), a, { fo: daysOnly }) as PostgresBackend;
+  for (const f of spanFilters) {
+    const fromSpans = sortRows((await a.foUse(f, now)).filter((r) => r.item_id.startsWith("TF-")));
+    const fromDays = sortRows((await viaDays.foUse(f, now)).filter((r) => r.item_id.startsWith("TF-")));
+    assert.deepEqual(fromSpans, fromDays, `foUse from spans ${JSON.stringify(f)}`);
+  }
+  console.log("ok   span reads match the day rows");
+
   // An item's type changes / its items row is deleted: field usage by type follows.
   await a.upsert("items", [item("TF-I4", "rig")]);
   await same("item type changed");
@@ -223,10 +277,12 @@ try {
   const seen = new Set<number>();
   for (let k = 0; k < 40; k++) {
     const save = k % 2 ? a.deleteRow("events", ret.event_id) : a.append("events", [ret]);
-    const reads = Array.from({ length: 6 }, () => b.foUse(day, now));
+    const reads = Array.from({ length: 6 }, (_, j) =>
+      j % 2 ? b.foUse(day, now) : b.foUse({ since: day.since, until: day.until, itemTypes: ["sd_card"] }, now),
+    );
     const [, ...got] = await Promise.all([save, ...reads]);
     for (const r of got) {
-      const ms = r[0]?.ms;
+      const ms = r.find((x) => x.item_id === "TF-I9")?.ms;
       assert.ok(ms === open || ms === closed, `read during a save gave ${ms} ms (want ${open} or ${closed})`);
       seen.add(ms);
     }

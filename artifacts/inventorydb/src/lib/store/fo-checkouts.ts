@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { typeSql } from "./event-totals";
+import { refreshSpans } from "./fo-spans";
 
 /**
  * Every FO check-out (an event with action check_out and status_after with_fo), with the time the item next
@@ -95,7 +96,8 @@ export async function foTypesSync(db: PoolClient, itemIds: string[]): Promise<vo
      stale as (
        select w.id, w.t from want w
        cross join lateral (select f.item_type from fo_use_days f where f.item_id = w.id limit 1) f
-       where f.item_type <> w.t)
+       where f.item_type <> w.t),
+     spans as (update fo_use_spans u set item_type = s.t from stale s where u.item_id = s.id and u.item_type <> s.t)
      update fo_use_days f set item_type = s.t from stale s where f.item_id = s.id and f.item_type <> s.t`,
     [ids],
   );
@@ -144,13 +146,13 @@ export async function refreshFo(db: PoolClient, changes: FoChange[]): Promise<vo
   const items = res.rows.map((r) => r.item_id);
   const los = res.rows.map((r) => r.lo);
   await lockItems(db, items);
-  const gone = await db.query<{ event_id: string }>(
+  const gone = await db.query<{ event_id: string; item_id: string; occurred_at: string; before: boolean }>(
     `with gone as (
        delete from fo_checkouts f using unnest($1::text[], $2::text[]) as ch(item_id, lo)
        where f.item_id = ch.item_id and (f.occurred_at >= ch.lo or f.next_at is null or f.next_at >= ch.lo)
-       returning f.*),
+       returning f.*, f.occurred_at < ch.lo as before),
      ${DAYS_CTE("days", "gone", -1)}
-     select event_id from gone where (select count(*) from days) >= 0`,
+     select event_id, item_id, occurred_at, before from gone where (select count(*) from days) >= 0`,
     [items, los],
   );
   await db.query(
@@ -161,6 +163,13 @@ export async function refreshFo(db: PoolClient, changes: FoChange[]): Promise<vo
     [items, los, gone.rows.map((r) => r.event_id)],
   );
   await db.query("delete from fo_use_days where item_id = any($1) and uses = 0", [items]);
+  // Day rows changed only at the changed times and at check-outs whose next movement changed: the item's
+  // last one before a changed time, which is either between the changed times or before the first one (then
+  // among the rows taken away from before it). The spans follow over those days.
+  await refreshSpans(db, [
+    ...changes.map((c) => ({ item_id: String(c.item_id ?? ""), day: String(c.occurred_at ?? "") })),
+    ...gone.rows.filter((r) => r.before).map((r) => ({ item_id: r.item_id, day: r.occurred_at })),
+  ]);
 }
 
 /**
@@ -219,6 +228,31 @@ export class FoCheckouts {
     return ok;
   }
 
+  /** Whether fo_use_spans (and prev_d) match the day rows, so long field usage ranges can be read from them. */
+  async spansReady(): Promise<boolean> {
+    const res = await this.pool.query<{ ok: boolean }>(
+      "select gen = built_gen and days_v2 and spans_gen = gen as ok from fo_checkouts_state where id = 1",
+    );
+    return res.rows[0]?.ok === true;
+  }
+
+  /**
+   * Called before a read from fo_use_spans (after usable() said the day rows can be used): when the spans are
+   * not set up for this gen yet (e.g. just after an update added them), they are filled in the background and
+   * false is returned (read the day rows meanwhile).
+   */
+  async spansUsable(): Promise<boolean> {
+    let ok = false;
+    try {
+      ok = await this.spansReady();
+    } catch (err) {
+      this.lastError = String(err instanceof Error ? err.message : err);
+      return false;
+    }
+    if (!ok) void this.rebuild().catch(() => undefined);
+    return ok;
+  }
+
   async status(): Promise<FoStatus> {
     let ready = false;
     let builtAt = "";
@@ -259,9 +293,17 @@ export class FoCheckouts {
     try {
       await lock.query("select pg_advisory_lock($1)", [REBUILD_LOCK]);
       try {
-        const st = await this.pool.query<{ ok: boolean }>("select gen = built_gen and days_v2 as ok from fo_checkouts_state where id = 1");
-        if (st.rows[0]?.ok && this.skipIfReady) return;
+        const st = await this.pool.query<{ ok: boolean; spans: boolean; gen: number }>(
+          "select gen = built_gen and days_v2 as ok, spans_gen = gen as spans, gen from fo_checkouts_state where id = 1",
+        );
+        if (st.rows[0]?.ok && this.skipIfReady) {
+          // The day rows are fine: only the spans may need filling (once, after the update that added them).
+          if (!st.rows[0].spans) await this.buildSpans(Number(st.rows[0].gen));
+          return;
+        }
         await this.pool.query("insert into fo_checkouts_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
+        // The day rows are written afresh (prev_d empty) until buildSpans runs: read them, not the spans, meanwhile.
+        await this.pool.query("update fo_checkouts_state set spans_gen = 0 where id = 1");
         const gen = Number((await this.pool.query<{ gen: number }>("select gen from fo_checkouts_state where id = 1")).rows[0].gen);
         const range = await this.pool.query<{ lo: string | null; hi: string | null }>(
           "select min(occurred_at) as lo, max(occurred_at) as hi from events",
@@ -292,6 +334,7 @@ export class FoCheckouts {
           "update fo_checkouts_state set built_gen = $1, built_at = $2, days_v2 = true where id = 1 and gen = $1",
           [gen, new Date().toISOString()],
         );
+        if (res.rowCount) await this.buildSpans(gen);
         this.lastError = res.rowCount ? "" : "Events were changed outside the app during the rebuild; it will run again.";
         console.log(`[fo checkouts] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${res.rowCount ? "" : " (stale again)"}`);
       } finally {
@@ -305,6 +348,47 @@ export class FoCheckouts {
       lock.release();
       this.skipIfReady = true;
     }
+  }
+
+  /**
+   * Fill prev_d and fo_use_spans of every item from its day rows, a few items at a time, each piece holding
+   * those items' locks (as saves do), so saves of other items carry on and later saves keep them up to date.
+   * Marks the spans ready for `gen` unless the events were changed behind the app's back meanwhile.
+   */
+  private async buildSpans(gen: number): Promise<void> {
+    const started = Date.now();
+    const ids = (
+      await this.pool.query<{ item_id: string }>(
+        "select item_id from fo_use_days union select item_id from fo_use_spans order by 1",
+      )
+    ).rows.map((r) => r.item_id);
+    this.progress = { startedAt: new Date().toISOString(), done: 0, total: ids.length };
+    console.log(`[fo checkouts] filling field usage spans of ${ids.length} items`);
+    // Pieces sized by time (items have anything from a few to thousands of day rows): about 0.2 s each.
+    let size = 50;
+    for (let i = 0; i < ids.length; ) {
+      const piece = ids.slice(i, i + size);
+      const t0 = Date.now();
+      const client = await this.pool.connect();
+      try {
+        await client.query("begin");
+        await lockItems(client, piece);
+        await refreshSpans(client, piece.map((item_id) => ({ item_id, day: "" })));
+        await client.query("commit");
+      } catch (err) {
+        await client.query("rollback").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+      i += piece.length;
+      this.progress.done = i;
+      const ms = Date.now() - t0;
+      const want = Math.round((size * 200) / Math.max(ms, 1));
+      size = Math.max(5, Math.min(2000, size * 2, Math.max(Math.floor(size / 2), want)));
+    }
+    const res = await this.pool.query("update fo_checkouts_state set spans_gen = $1 where id = 1 and gen = $1", [gen]);
+    console.log(`[fo checkouts] spans filled in ${Math.round((Date.now() - started) / 1000)} s${res.rowCount ? "" : " (stale again)"}`);
   }
 
   /** Recompute the rows of check-outs whose occurred_at is in [from, to) (text bounds; null = open). */

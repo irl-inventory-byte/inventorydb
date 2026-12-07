@@ -236,6 +236,27 @@ alter table "fo_use_days" add column if not exists "open_s" double precision not
 -- Field usage reads a type's rows over a day range from this index alone (no visits to the table itself).
 create index if not exists fo_use_days_type_day_idx on "fo_use_days" (item_type, day)
   include (item_id, to_id, to_person, hub, from_hub, uses, secs, open_n, open_s);
+-- Field usage over long ranges (src/lib/store/fo-spans.ts): each day row's prev_d (day number of the same item +
+-- FO pair's previous day of use, within 366 days), and the item's day rows added up over aligned spans of
+-- 2^lvl days (day numbers since 1970-01-01), with how many FOs and how many days back each last used the item.
+alter table "fo_use_days" add column if not exists "prev_d" integer;
+create index if not exists fo_use_days_pair_idx on "fo_use_days"
+  (item_id, (case when to_id <> '' then to_id else to_person end), day);
+create table if not exists "fo_use_spans" (
+  "item_id" text not null,
+  "lvl" smallint not null,
+  "start" integer not null,
+  "item_type" text not null,
+  "uses" integer not null,
+  "secs" double precision not null,
+  "open_n" integer not null,
+  "open_s" double precision not null,
+  "pairs" integer not null,
+  "gaps" smallint[] not null,
+  primary key ("item_id", "lvl", "start")
+);
+create index if not exists fo_use_spans_type_idx on "fo_use_spans" (item_type, lvl, start)
+  include (item_id, uses, secs, open_n, open_s, pairs, gaps);
 create table if not exists "fo_checkouts_state" (
   "id" integer primary key,
   "gen" integer not null default 1,
@@ -244,6 +265,8 @@ create table if not exists "fo_checkouts_state" (
 );
 -- fo_use_days has its item_type / open_n / open_s filled (by a rebuild); until then field usage reads the events.
 alter table "fo_checkouts_state" add column if not exists "days_v2" boolean not null default false;
+-- fo_use_spans (and prev_d) match fo_use_days for this gen (set by a rebuild); until then field usage reads the days.
+alter table "fo_checkouts_state" add column if not exists "spans_gen" integer not null default 0;
 
 -- Per-item summaries of the events, kept by the app in the same transaction as every write to events, items or
 -- qc_checks (src/lib/store/item-summaries.ts, rig-board.ts), so pages need not look through each item's history:

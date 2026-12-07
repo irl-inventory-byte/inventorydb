@@ -15,6 +15,7 @@ import type {
 } from "./backend";
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
 import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
+import { spanPlan } from "./fo-spans";
 import { FoCheckouts, foTypesSync, lockEvents, lockItems, refreshFo, type FoChange } from "./fo-checkouts";
 
 import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
@@ -659,6 +660,20 @@ export class PostgresBackend implements TableBackend {
    */
   private async foUseDays(f: EventFilter, days: { from?: string; to?: string }, now: string): Promise<FoUseStats[]> {
     const { since: _s, until: _u, itemTypes, ...rest } = f;
+    // Only item types and days: from the few per-item span rows covering the range (fo-spans.ts), when set up.
+    const plan = itemTypes && Object.values(rest).every((v) => v === undefined) ? spanPlan(days.from, days.to) : null;
+    if (plan && itemTypes && (await this.fo.spansUsable())) {
+      // Spans in range order; each FO counted once, in the first span it used the item in (see fo-spans.ts).
+      // Open check-outs (at most one per item) run until now, never below 0, as for the day rows.
+      const sql = `
+        select u.item_id, sum(u.uses)::int as uses,
+          (sum(u.secs) + coalesce(sum(greatest(0, u.open_n * extract(epoch from $4::timestamptz) - u.open_s)) filter (where u.open_n <> 0), 0))::float8 as secs,
+          sum(u.pairs - width_bucket(u.start - $3, u.gaps))::int as fos
+        from unnest($1::int2[], $2::int[]) as p(lvl, start)
+        join fo_use_spans u on u.item_type = any($5) and u.lvl = p.lvl and u.start = p.start
+        group by u.item_id having sum(u.uses) > 0`;
+      return this.foRows(sql, [plan.lvls, plan.starts, plan.from, now, [...new Set(itemTypes)]]);
+    }
     const params: unknown[] = [];
     const where: string[] = [];
     // The item's type is kept on each row (the same typeSql of its items row; '' when there is none, which no
@@ -1058,6 +1073,7 @@ export class PostgresBackend implements TableBackend {
       await lockItems(client, [itemId]);
       await client.query("delete from fo_checkouts where item_id = $1", [itemId]);
       await client.query("delete from fo_use_days where item_id = $1", [itemId]);
+      await client.query("delete from fo_use_spans where item_id = $1", [itemId]);
       // Lost/broken investigation notes and proof photos belong to the item too ("delete totally").
       await client.query("delete from lost_notes where item_id = $1", [itemId]);
       await client.query("delete from lost_attachments where item_id = $1", [itemId]);
