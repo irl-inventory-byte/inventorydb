@@ -27,6 +27,10 @@ import type { Pool, PoolClient } from "pg";
  * totals, and every recount locks them (SHARE) the same way, so they queue instead of deadlocking. Recounts
  * (full rebuilds and the hourly repairs of checkRecent) also take one advisory lock, so only one recount runs
  * at a time across server processes: two overlapping recounts could otherwise add the same events twice.
+ *
+ * Self-checks: every 10 minutes the last two days (checkRecent), and once a day every copy over all of history
+ * (checkCopies: the all-time copies and every day of the per-day ones, against the hourly tables), so a wrong
+ * all-time or older per-day number is noticed and mended even when no recent hour was wrong.
  */
 
 type Db = Pool | PoolClient;
@@ -200,6 +204,9 @@ const PRUNE_PAGE = 20_000;
 export const FIX_CHUNK = 2_000;
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
 const FIRST_CHECK_AFTER_MS = 2 * 60_000;
+/** The check of every copy over all of history (checkCopies): once a day, the first time 30 minutes after start. */
+const COPIES_CHECK_EVERY_MS = 24 * 3600_000;
+const FIRST_COPIES_CHECK_AFTER_MS = 30 * 60_000;
 /** How often the copies' rows left at zero are removed (pruneZeroRows); the first time 5 minutes after start. */
 const PRUNE_EVERY_MS = 6 * 3600_000;
 const FIRST_PRUNE_AFTER_MS = 5 * 60_000;
@@ -212,6 +219,8 @@ export class EventTotals {
   private lastError = "";
   private lastRepair = "";
   private lastCheck = Date.now() - CHECK_EVERY_MS + FIRST_CHECK_AFTER_MS;
+  private lastCopiesCheck = Date.now() - COPIES_CHECK_EVERY_MS + FIRST_COPIES_CHECK_AFTER_MS;
+  /** The check running in this process (checkRecent or checkCopies): one at a time. */
   private checkRun: Promise<string[]> | null = null;
   private lastPrune = Date.now() - PRUNE_EVERY_MS + FIRST_PRUNE_AFTER_MS;
   private pruneRun: Promise<number> | null = null;
@@ -230,8 +239,8 @@ export class EventTotals {
    * Called before each count: when the totals are not ready, a rebuild starts in the background and ready is
    * false (count the events directly); when the copies are not filled yet, that starts in the
    * background and copies is false (add up the hourly rows). Every 10 minutes (the first time 2 minutes after
-   * the server starts) the last two days are checked, in small paced pieces (checkRecent); every 6 hours the
-   * copies' rows left at zero are removed (pruneZeroRows).
+   * the server starts) the last two days are checked, in small paced pieces (checkRecent); once a day, all of
+   * the copies (checkCopies); every 6 hours the copies' rows left at zero are removed (pruneZeroRows).
    */
   async usable(): Promise<TotalsUse> {
     let ok = false;
@@ -252,15 +261,31 @@ export class EventTotals {
       return { ready: false, copies: false };
     }
     if (!all && !this.rebuildRun) void this.fillCopies().catch(() => undefined);
-    if (Date.now() - this.lastCheck > CHECK_EVERY_MS && !this.checkRun) {
-      this.lastCheck = Date.now();
-      void this.checkRecent().catch((err) => console.error("[event totals] check failed:", err));
-    }
+    this.startDueCheck(all);
     if (all && Date.now() - this.lastPrune > PRUNE_EVERY_MS && !this.pruneRun && !this.rebuildRun) {
       this.lastPrune = Date.now();
       void this.pruneZeroRows().catch((err) => console.error("[event totals] removing zero rows failed:", err));
     }
     return { ready: true, copies: all };
+  }
+
+  /**
+   * Start the check that is due at `now`, if no check runs in this process (called by usable). An overdue daily
+   * check of the copies goes first: page loads more than 10 minutes apart would otherwise always start the
+   * two-day check instead and never the daily one; the two-day check then runs on a later call.
+   */
+  startDueCheck(copiesBuilt: boolean, now = Date.now()): { kind: "copies" | "recent"; run: Promise<string[]> } | null {
+    if (this.checkRun) return null;
+    let started: { kind: "copies" | "recent"; run: Promise<string[]> } | null = null;
+    if (copiesBuilt && now - this.lastCopiesCheck > COPIES_CHECK_EVERY_MS) {
+      this.lastCopiesCheck = now;
+      started = { kind: "copies", run: this.checkCopies() };
+    } else if (now - this.lastCheck > CHECK_EVERY_MS) {
+      this.lastCheck = now;
+      started = { kind: "recent", run: this.checkRecent() };
+    }
+    started?.run.catch((err) => console.error(`[event totals] ${started.kind === "copies" ? "check of the copies" : "check"} failed:`, err));
+    return started;
   }
 
   async status(): Promise<TotalsStatus> {
@@ -558,10 +583,30 @@ export class EventTotals {
    * recount lock taken, and those pieces are checked again under it before anything is recounted.
    */
   async checkRecent(): Promise<string[]> {
+    return this.oneCheck(() => this.checkNow());
+  }
+
+  /**
+   * Compare every copy with its hourly table over all of history: the all-time copies, and each day of the
+   * per-day ones (checkRecent only looks at the last two days of those). Paced like checkRecent: one day of
+   * history per statement, giving way to page loads, and nothing locked. The per-day copies are compared day by
+   * day in one statement each (a snapshot). The all-time copies cannot be split by day, so the hourly rows of
+   * older days are added up in this process, a day at a time, and the copy is read in one statement together
+   * with the hourly rows of yesterday and today (where saves land). An old receipt edited meanwhile can still
+   * make a false difference; so, as in checkRecent, only when something differs is the recount lock taken and
+   * the differences read again from one consistent comparison (copyDrift), and only the differing rows are
+   * mended (fixRows). Returns what was mended: the all-time copies' table names and the per-day copies' days.
+   */
+  async checkCopies(): Promise<string[]> {
+    return this.oneCheck(() => this.checkCopiesNow());
+  }
+
+  /** Run one check at a time in this process; none while a rebuild runs here (it refills everything anyway). */
+  private async oneCheck(fn: () => Promise<string[]>): Promise<string[]> {
     // A check already running may have read some hours before a change: wait for it, then check again.
     while (this.checkRun) await this.checkRun.catch(() => undefined);
     if (this.rebuildRun) return [];
-    const run = this.checkNow();
+    const run = fn();
     this.checkRun = run;
     try {
       return await run;
@@ -593,6 +638,91 @@ export class EventTotals {
       hours = await this.repair(lock, suspects, copiesSuspect, since.slice(0, 10));
     });
     return hours;
+  }
+
+  private async checkCopiesNow(): Promise<string[]> {
+    const st = await this.pool.query<{ copies_built: boolean }>("select copies_built from event_totals_state where id = 1");
+    if (!st.rows[0]?.copies_built) return []; // being filled from the hourly tables anyway
+    // Hours from `recent` on (yesterday and today, IST) are read together with the all-time copies; older ones a day at a time.
+    const recent = new Date(Date.now() + IST_MS - 86_400_000).toISOString().slice(0, 10);
+    // The first day anything is kept for (each min() reads one end of a primary key index).
+    const firsts = await this.pool.query<{ lo: string | null }>(
+      [...TOTAL_TABLES.map((t) => `select min(hour) as lo from ${t.table}`), ...DAY_TABLES.map((t) => `select min(day) from ${t.table}`)].join(
+        " union all ",
+      ),
+    );
+    let start = recent;
+    for (const { lo } of firsts.rows) {
+      const d = lo?.slice(0, 10);
+      if (d && /^\d{4}-\d{2}-\d{2}$/.test(d) && d < start) start = d;
+    }
+    // Text bounds: the first slice also holds any hour or day in an odd format sorting before `start`.
+    const slices: Slice[] = [["", start], ...daySlices(start)];
+    const days = new Set<string>();
+    // Per all-time copy: its groups' hourly rows before `recent`, added up (key: the group's values as JSON).
+    const older = TOTAL_TABLES.map(() => new Map<string, number>());
+    for (const slice of slices) {
+      await this.yieldToPages();
+      for (const d of await this.paced(() => this.differingDays(slice))) days.add(d);
+      if (slice[1] === null || slice[1] > recent) continue;
+      for (const [i, { table, cols }] of TOTAL_TABLES.entries()) {
+        await this.yieldToPages();
+        const res = await this.paced(() =>
+          this.pool.query<Record<string, string>>(
+            `select ${cols.join(", ")}, sum(n)::text as n from ${table} where hour >= $1 and hour < $2
+             group by ${cols.join(", ")}`,
+            slice,
+          ),
+        );
+        for (const r of res.rows) {
+          const key = JSON.stringify(cols.map((c) => r[c]));
+          older[i].set(key, (older[i].get(key) ?? 0) + Number(r.n));
+        }
+      }
+    }
+    let allSuspect = false;
+    for (const [i, { table, all, cols }] of TOTAL_TABLES.entries()) {
+      await this.yieldToPages();
+      // The copy minus the recent hourly rows, per group (one statement: a save landing now moves both alike).
+      const res = await this.paced(() =>
+        this.pool.query<Record<string, string>>(
+          `select ${cols.join(", ")}, sum(n)::text as n
+           from (select ${cols.join(", ")}, n from ${all}
+                 union all select ${cols.join(", ")}, -n from ${table} where hour >= $1) x
+           group by ${cols.join(", ")}`,
+          [recent],
+        ),
+      );
+      const left = new Map(older[i]);
+      for (const r of res.rows) {
+        const key = JSON.stringify(cols.map((c) => r[c]));
+        if (Number(r.n) !== (left.get(key) ?? 0)) allSuspect = true;
+        left.delete(key);
+      }
+      if ([...left.values()].some((n) => n !== 0)) allSuspect = true;
+    }
+    if (!days.size && !allSuspect) return [];
+    let mended: string[] = [];
+    // Skipped when a rebuild (or a repair) is running anywhere: it refills or mends the copies anyway.
+    await this.withRecountLock(false, async (lock) => {
+      const started = Date.now();
+      const drift = await this.copyDrift(lock, [...days].sort());
+      const off = new Set<string>();
+      for (const { table, rows } of drift) {
+        if (DAY_TABLES.some((t) => t.table === table)) for (const r of rows) off.add(r.day);
+        else if (rows.length) off.add(table);
+      }
+      if (!off.size) return; // a save moved things between the paced reads: nothing is actually wrong
+      await this.pool.query("update event_totals_state set copies_built = false where id = 1");
+      const held = await this.fixRows(drift, { copiesBuilt: true });
+      mended = [...off].sort();
+      this.lastRepair = `${new Date().toISOString()}: mended the copies of ${mended.join(", ")}`;
+      console.warn(
+        `[event totals] copies did not match the hourly totals: mended ${mended.join(", ")} ` +
+          `(took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${held} ms)`,
+      );
+    });
+    return mended;
   }
 
   /** Wait while page loads are queued for a database connection (at most a few seconds). */

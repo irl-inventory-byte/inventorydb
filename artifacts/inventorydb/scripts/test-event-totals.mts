@@ -185,6 +185,40 @@ try {
     Object.assign(COPY_PAGING, paging);
     await pool.query("delete from event_totals_all where action = 'TT-ONLY-action' and n = 0");
   }
+  // Only an all-time copy wrong: the two-day check does not look at it, the daily check of every copy mends it,
+  // also with saves landing while it reads.
+  assert.deepEqual(await a.totals.checkCopies(), [], "nothing for the full check of the copies to mend");
+  await pool.query("update event_totals_hubs_all set n = n + 2 where ctid = (select ctid from event_totals_hubs_all limit 1)");
+  assert.deepEqual(await a.totals.checkRecent(), [], "no hour to recount when only an all-time copy is wrong");
+  const [mendedAll] = await Promise.all([a.totals.checkCopies(), save(47), save(48)]);
+  assert.deepEqual(mendedAll, ["event_totals_hubs_all"], "the wrong all-time copy is mended");
+  assert.equal((await a.totals.usable()).copies, true, "copies usable again after mending");
+  await same("only an all-time copy wrong, mended by the full check");
+  // A per-day copy of a day older than the two-day window: mended by the full check too.
+  const OLD = new Date(Date.now() + IST - 10 * 86_400_000).toISOString().slice(0, 10);
+  await a.append("events", [ev("TT-OLD", "TT-I9", { occurred_at: `${OLD}T10:00:00+05:30`, recorded_at: `${OLD}T10:00:00+05:30` })]);
+  await pool.query("update event_totals_days_from set n = n + 1 where day = $1 and ctid = (select ctid from event_totals_days_from where day = $1 limit 1)", [OLD]);
+  await pool.query("update event_totals_all set n = n - 1 where ctid = (select ctid from event_totals_all limit 1)");
+  assert.deepEqual(await a.totals.checkRecent(), [], "the two-day check does not look at older days");
+  assert.deepEqual(await a.totals.checkCopies(), [OLD, "event_totals_all"].sort(), "the old day and the all-time copy are mended");
+  await same("old per-day copy and all-time copy mended");
+  assert.deepEqual(await a.totals.checkCopies(), [], "nothing left to mend");
+  // Scheduling: page loads more than 10 minutes apart, with both checks overdue: the daily check of the copies
+  // starts first (it is not starved by the two-day check) and mends an all-time-only error; the next load then
+  // starts the two-day check, and the copies check is not due again until a day later.
+  await pool.query("update event_totals_hubs_all set n = n + 3 where ctid = (select ctid from event_totals_hubs_all limit 1)");
+  const t0 = Date.now() + 25 * 3600_000;
+  const first = a.totals.startDueCheck(true, t0);
+  assert.equal(first?.kind, "copies", "an overdue daily check goes before the two-day check");
+  assert.equal(a.totals.startDueCheck(true, t0), null, "no second check while one runs");
+  assert.deepEqual(await first.run, ["event_totals_hubs_all"], "the scheduled daily check mends the all-time copy");
+  await same("all-time copy mended by the scheduled daily check");
+  const second = a.totals.startDueCheck(true, t0 + 11 * 60_000);
+  assert.equal(second?.kind, "recent", "the two-day check runs on the next page load");
+  await second.run;
+  const third = a.totals.startDueCheck(true, t0 + 22 * 60_000);
+  assert.equal(third?.kind, "recent", "the daily check is not due again within the day");
+  await third.run;
 
   // First use after the copies were added (or emptied): they are filled from the hourly tables, with saves
   // going on meanwhile, and counts use them only once filled.
