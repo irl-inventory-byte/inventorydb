@@ -5,6 +5,7 @@ import { Analytics } from "@vercel/analytics/next";
 import NavProgress from "./NavProgress";
 import ThemeToggle from "./ThemeToggle";
 import SoundToggle from "./SoundToggle";
+import HomeButton from "./HomeButton";
 import "./globals.css";
 
 // Runs synchronously before <body> paints anything, so the page never flashes the wrong theme then
@@ -52,6 +53,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           <NavProgress />
         </Suspense>
         {children}
+        <HomeButton />
         <ThemeToggle />
         <SoundToggle />
         <Analytics />

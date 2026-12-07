@@ -115,8 +115,8 @@ const WORK: Tile[] = [
   },
   {
     href: "/ic/transfer",
-    title: "Transfer to FO",
-    desc: "Send items from Bangalore stock to a field officer. Emails the receipt to them automatically.",
+    title: "Transfer FO to FO",
+    desc: "Move items from one field officer straight to another. Emails the receipt to both.",
     icon: "send",
     roles: IC_TRANSFER_ROLES,
   },
