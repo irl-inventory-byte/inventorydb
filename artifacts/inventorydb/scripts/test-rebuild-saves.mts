@@ -7,8 +7,9 @@
 //     table lock) and the event totals recount (event-totals.ts: a day per piece, holding saves with bounded
 //     lock waits, then the copies filled and pruned) — what happens after a fresh database or a layout change.
 // Each checks that a steady stream of saves (new handovers and note edits of old handovers, from several
-// "server processes" at once) keeps getting through between the pieces: no save waits longer than SAVE_BOUND_MS
-// (default 2000 ms, env TEST_SAVE_BOUND_MS overrides), however the pieces interleave. It also checks the
+// "server processes" at once) keeps getting through between the pieces, however the pieces interleave: no save
+// waits longer than 5 s, and saves over 2 s come in at most one separate moment per run, each printed with the
+// rebuild holds behind it (save-waits.ts: limits, env overrides, and why one slow moment is tolerated). It also checks the
 // rebuilds really overlapped (each finished pieces while all the others were still running) and that every
 // kept table is ready afterwards. After the all-four run, every kept table's contents are compared with a
 // from-scratch recount of the same events (kept-table-checks.ts, the per-table tests' checks): a save landing
@@ -25,6 +26,7 @@ import { ItemSummaries } from "../src/lib/store/item-summaries";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { FoCheckouts } from "../src/lib/store/fo-checkouts";
 import type { Row } from "../src/lib/schema";
+import { HoldWatcher, SAVE_LIMITS, assertSaveWaits, describeHold, longestHold } from "./save-waits";
 import {
   foMatchesEvents,
   receiptSideTablesInStep,
@@ -38,7 +40,6 @@ if (!process.env.DATABASE_URL) {
   console.log("test-rebuild-saves: skipped (no DATABASE_URL)");
   process.exit(0);
 }
-const SAVE_BOUND_MS = Number(process.env.TEST_SAVE_BOUND_MS || 2000);
 const ITEMS = 4000;
 const BATCHES = 20_000;
 const SAVERS = 3;
@@ -47,6 +48,8 @@ const pool = createPool(process.env.DATABASE_URL);
 // Two "server processes": the rebuilds are spread over both, saves come from both.
 const a = new PostgresBackend(pool);
 const b = new PostgresBackend(pool);
+/** Which rebuilds hold saves, and for how long (its own connection, outside the pool). */
+const watcher = new HoldWatcher(process.env.DATABASE_URL);
 
 const IST = 5.5 * 3600_000;
 const nowIst = () => `${new Date(Date.now() + IST).toISOString().slice(0, 19)}+05:30`;
@@ -173,10 +176,11 @@ async function assertAllReady(which: Rebuild[]) {
  * Runs `which` rebuilds at once (all forced; the kept tables are stale) with SAVERS saving throughout, then
  * checks: no rebuild or save failed, every rebuilt table is ready, the rebuilds overlapped (each finished at
  * least `minPieces` pieces while all of them were running, and at least 10 saves ran in that window), and no save
- * took over SAVE_BOUND_MS. Seeded with enough items (ITEMS) that the item summaries take more than a few pieces.
+ * waited too long (assertSaveWaits). Seeded with enough items (ITEMS) that the item summaries take more than a few pieces.
  */
 async function scenario(label: string, which: Rebuild[], minPieces: number) {
   await markAllStale();
+  watcher.reset();
   const runs = which.map((r) => ({ r, start: 0, end: 0, pieces: [] as number[] }));
   // A rebuild that reaches its minPieces-th piece pauses (between pieces: nothing held but its rebuild key) until
   // every other one has got that far or ended, so the overlap does not depend on which rebuild happens to be
@@ -240,16 +244,19 @@ async function scenario(label: string, which: Rebuild[], minPieces: number) {
   const ms = saves.map((s) => s.ms).sort((x, y) => x - y);
   const pct = (p: number) => Math.round(ms[Math.min(ms.length - 1, Math.floor((ms.length * p) / 100))]);
   const worst = saves.reduce((w, s) => (s.ms > w.ms ? s : w));
+  const holds = watcher.list();
+  const longest = longestHold(holds);
   console.log(
     `     ${runs.map((x) => `${x.r.name} ${Math.round(x.end - x.start)} ms`).join(", ")}; pieces while all ran: ${counts}; ` +
       `${saves.length} saves (${during.length} while all ran) in ${Math.round(performance.now() - t0)} ms: ` +
-      `median ${pct(50)} ms, p95 ${pct(95)} ms, max ${Math.round(worst.ms)} ms (${worst.kind})`,
+      `median ${pct(50)} ms, p95 ${pct(95)} ms, max ${Math.round(worst.ms)} ms (${worst.kind}); ` +
+      `longest hold: ${longest ? describeHold(longest) : "none seen"}`,
   );
-  assert.ok(
-    worst.ms <= SAVE_BOUND_MS,
-    `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms while ${label} rebuilt (bound ${SAVE_BOUND_MS} ms)`,
+  assertSaveWaits(saves, holds, `${label} rebuilt`);
+  console.log(
+    `ok   no save over ${SAVE_LIMITS.limitMs} ms, at most ${SAVE_LIMITS.momentsAllowed} slow moment(s) over ` +
+      `${SAVE_LIMITS.boundMs} ms, while ${label} rebuilt side by side`,
   );
-  console.log(`ok   no save over ${SAVE_BOUND_MS} ms while ${label} rebuilt side by side`);
 }
 
 /**
@@ -286,6 +293,7 @@ async function keptTablesMatchEvents(label: string) {
 }
 
 try {
+  await watcher.start();
   await cleanup();
   await seed();
   console.log(`ok   seeded ${BATCHES * 2} events in ${BATCHES} batches`);
@@ -296,6 +304,7 @@ try {
   for (const r of Object.values(REBUILDS)) r.setHook(null);
   await cleanup().catch((err) => console.error(`test-rebuild-saves: cleanup failed: ${err.message}`));
   await markAllStale().catch(() => undefined);
+  await watcher.stop();
   await pool.end();
 }
 console.log("test-rebuild-saves: all passed");

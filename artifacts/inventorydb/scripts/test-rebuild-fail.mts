@@ -10,10 +10,9 @@
 //     gets its lock and runs; when the other three have finished they are all ready, and the failed table is
 //     still not ready (the second start is part way through);
 //  3. the second start completes and the table is ready; no save failed; the cut-short run let go of everything
-//     (its lock key and any hold of saves) before the second start; no save waited longer than SAVE_LIMIT_MS
-//     (default 5000 ms, env TEST_SAVE_LIMIT_MS) at any point, and saves over SAVE_BOUND_MS (default 2000 ms, env
-//     TEST_SAVE_BOUND_MS) came in at most SLOW_MOMENTS_ALLOWED separate moments (default 1, env
-//     TEST_SLOW_MOMENTS), each printed with the rebuild holds behind it (save-waits.ts explains why: the shared
+//     (its lock key and any hold of saves) before the second start; no save waited longer than 5 s (env
+//     TEST_SAVE_LIMIT_MS) at any point, and saves over 2 s (env TEST_SAVE_BOUND_MS) came in at most one separate
+//     moment (env TEST_SLOW_MOMENTS), each printed with the rebuild holds behind it (save-waits.ts explains why: the shared
 //     test disk now and then stalls a rebuild piece that holds saves, pushing one save past 2 s);
 //  4. every page read (dashboard counts, receipts, field usage, newest event per item) shows the same numbers
 //     from the rebuilt tables as straight from the events: nothing wrong was left marked ready.
@@ -28,7 +27,7 @@ import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { FoCheckouts } from "../src/lib/store/fo-checkouts";
 import { summaryFor } from "../src/lib/store/item-summaries";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
-import { HoldWatcher, describeHold, longestHold, slowMoments, type TimedSave } from "./save-waits";
+import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
 import type { EventFilter, LatestOptions } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 
@@ -36,9 +35,6 @@ if (!process.env.DATABASE_URL) {
   console.log("test-rebuild-fail: skipped (no DATABASE_URL)");
   process.exit(0);
 }
-const SAVE_BOUND_MS = Number(process.env.TEST_SAVE_BOUND_MS || 2000);
-const SAVE_LIMIT_MS = Number(process.env.TEST_SAVE_LIMIT_MS || 5000);
-const SLOW_MOMENTS_ALLOWED = Number(process.env.TEST_SLOW_MOMENTS || 1);
 const ITEMS = 4000;
 const BATCHES = 20_000;
 const SAVERS = 3;
@@ -320,19 +316,8 @@ async function scenario(failing: Kind) {
       `${Math.round(performance.now() - t0)} ms, median ${Math.round(ms[Math.floor(ms.length / 2)])} ms, ` +
       `max ${Math.round(worst.ms)} ms (${worst.kind}); longest hold: ${longest ? describeHold(longest) : "none seen"}`,
   );
-  const moments = slowMoments(saves, holds, SAVE_BOUND_MS);
-  for (const m of moments) console.log(`     slow moment (over ${SAVE_BOUND_MS} ms): ${m.text}`);
   assert.ok(saves.length >= 10, `saves kept coming while ${label} was cut short and run again: ${saves.length}`);
-  assert.ok(
-    worst.ms <= SAVE_LIMIT_MS,
-    `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms (limit ${SAVE_LIMIT_MS} ms; ${label} cut short): ` +
-      (moments.find((m) => m.saves.includes(worst))?.text ?? ""),
-  );
-  assert.ok(
-    moments.length <= SLOW_MOMENTS_ALLOWED,
-    `saves went over ${SAVE_BOUND_MS} ms at ${moments.length} separate moments (at most ${SLOW_MOMENTS_ALLOWED}; ` +
-      `${label} cut short):\n  ${moments.map((m) => m.text).join("\n  ")}`,
-  );
+  assertSaveWaits(saves, holds, `${label} cut short`);
 
   // Nothing wrong marked ready: the rebuilt tables show what the events show.
   const now = nowIst();

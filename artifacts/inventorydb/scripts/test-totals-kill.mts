@@ -12,7 +12,8 @@
 //  2. meanwhile the dashboard counts equal the events (all-time, per day, per person, per hub);
 //  3. a fresh backend (another pool, as after a restart) runs the fill / repair again and it completes: copies
 //     built, equal to the hourly rows, and the hourly rows equal to the events;
-//  4. no save failed or waited longer than SAVE_BOUND_MS (default 2000 ms, env TEST_SAVE_BOUND_MS overrides), and
+//  4. no save failed or waited longer than 5 s, saves over 2 s came in at most one separate moment (each printed
+//     with the recount holds behind it; save-waits.ts: limits, env overrides, and why one is tolerated), and
 //     the dashboard counts equal the events at the end.
 //
 // Seeds ~6,000 events over the last 10 days, written straight to the tables. Test rows use ids starting with TC-
@@ -28,12 +29,12 @@ import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import type { CountDim, EventFilter } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 import { totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
+import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-totals-kill: skipped (no DATABASE_URL)");
   process.exit(0);
 }
-const SAVE_BOUND_MS = Number(process.env.TEST_SAVE_BOUND_MS || 2000);
 const ITEMS = 600;
 const BATCHES = 3000;
 const SAVERS = 3;
@@ -44,6 +45,8 @@ const KEY = REBUILD_LOCKS.eventTotals;
 
 // The fresh "server process" (as after a restart): saves, page reads, the second runs and the test's own queries.
 const pool = createPool(process.env.DATABASE_URL);
+/** Which recounts hold saves, and for how long (its own connection, outside both pools: never killed). */
+const watcher = new HoldWatcher(process.env.DATABASE_URL);
 const a = new PostgresBackend(pool);
 // Pages are read through backends that never start background work of their own (a read normally may).
 const quiet = (db: PostgresBackend) =>
@@ -133,7 +136,7 @@ async function editOld(k: number) {
 
 /** Saves running alongside, which the test can pause (to compare pages with events at one moment). */
 function startSaves() {
-  const times: { kind: string; ms: number }[] = [];
+  const times: TimedSave[] = [];
   const errors: string[] = [];
   let stop = false;
   let paused = false;
@@ -154,7 +157,7 @@ function startSaves() {
       } finally {
         inFlight--;
       }
-      times.push({ kind, ms: performance.now() - start });
+      times.push({ kind, start, ms: performance.now() - start });
       await sleep(20);
     }
   });
@@ -315,6 +318,7 @@ async function scenario(opts: {
   pagesRightAfterKill?: boolean;
 }) {
   const { label } = opts;
+  watcher.reset();
   const saves = startSaves();
   const t0 = performance.now();
   const chunk = FIX_CHUNK.rows;
@@ -362,13 +366,15 @@ async function scenario(opts: {
   assert.deepEqual(saves.errors, [], `saves failed (${label})`);
   const ms = saves.times.map((s) => s.ms).sort((x, y) => x - y);
   const worst = saves.times.reduce((w, s) => (s.ms > w.ms ? s : w));
+  const holds = watcher.list();
+  const longest = longestHold(holds);
   console.log(
     `     ${label}: killed during "${proc.state.killed?.query}" after ${opts.afterCommits} committed writes; ` +
       `${saves.times.length} saves in ${Math.round(performance.now() - t0)} ms, median ${Math.round(ms[Math.floor(ms.length / 2)])} ms, ` +
-      `max ${Math.round(worst.ms)} ms (${worst.kind})`,
+      `max ${Math.round(worst.ms)} ms (${worst.kind}); longest hold: ${longest ? describeHold(longest) : "none seen"}`,
   );
   assert.ok(saves.times.length >= 10, `saves kept coming (${label}): ${saves.times.length}`);
-  assert.ok(worst.ms <= SAVE_BOUND_MS, `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms (bound ${SAVE_BOUND_MS} ms; ${label})`);
+  assertSaveWaits(saves.times, holds, label);
 }
 
 /** Part way: what is left differs by less than before, and only in groups that differed, by the same amounts. */
@@ -390,6 +396,7 @@ async function breakCopies(limit?: number) {
 }
 
 try {
+  await watcher.start();
   await cleanup();
   await seed();
   console.log(`ok   seeded ${BATCHES * 2} events in ${BATCHES} batches over 10 days`);
@@ -451,6 +458,7 @@ try {
 } finally {
   await cleanup().catch((err) => console.error(`test-totals-kill: cleanup failed: ${err.message}`));
   await EventTotals.markStale(pool).catch(() => undefined);
+  await watcher.stop();
   await pool.end();
 }
 console.log("test-totals-kill: all passed");

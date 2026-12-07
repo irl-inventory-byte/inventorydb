@@ -1,4 +1,5 @@
-// Shared by the DB tests that time saves while kept-table rebuilds run (test-rebuild-fail.mts).
+// Shared by the DB tests that time saves while kept-table rebuilds run (test-rebuild-fail.mts,
+// test-rebuild-kill.mts, test-rebuild-saves.mts, test-totals-kill.mts).
 //
 // Why a plain "no save over 2 s" check is not enough: measured on the shared test database, saves during
 // rebuilds usually take ~40–70 ms (median) and at most ~0.7–1.5 s. The slow ones are a save queued behind a
@@ -110,6 +111,40 @@ export function describeHold(h: Hold): string {
 
 export function longestHold(holds: Hold[]): Hold | null {
   return holds.reduce<Hold | null>((w, h) => (!w || holdMs(h) > holdMs(w) ? h : w), null);
+}
+
+/** The save-time limits every rebuild test uses (env overrides: TEST_SAVE_BOUND_MS, TEST_SAVE_LIMIT_MS, TEST_SLOW_MOMENTS). */
+export const SAVE_LIMITS = {
+  /** Saves over this are "slow"; overlapping slow saves are one slow moment. */
+  boundMs: Number(process.env.TEST_SAVE_BOUND_MS || 2000),
+  /** No save may take longer than this, ever. */
+  limitMs: Number(process.env.TEST_SAVE_LIMIT_MS || 5000),
+  /** Slow moments tolerated per scenario. */
+  momentsAllowed: Number(process.env.TEST_SLOW_MOMENTS || 1),
+};
+
+/**
+ * Prints every slow moment (with the rebuild holds behind it) and fails if a save went past the hard limit or
+ * saves were slow at more than the allowed number of separate moments. `label` names the scenario in messages.
+ */
+export function assertSaveWaits(saves: TimedSave[], holds: Hold[], label: string): void {
+  const { boundMs, limitMs, momentsAllowed } = SAVE_LIMITS;
+  if (!saves.length) return;
+  const worst = saves.reduce((w, s) => (s.ms > w.ms ? s : w));
+  const moments = slowMoments(saves, holds, boundMs);
+  for (const m of moments) console.log(`     slow moment (over ${boundMs} ms; ${label}): ${m.text}`);
+  if (worst.ms > limitMs) {
+    throw new Error(
+      `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms (limit ${limitMs} ms; ${label}): ` +
+        (moments.find((m) => m.saves.includes(worst))?.text ?? ""),
+    );
+  }
+  if (moments.length > momentsAllowed) {
+    throw new Error(
+      `saves went over ${boundMs} ms at ${moments.length} separate moments (at most ${momentsAllowed}; ${label}):\n  ` +
+        moments.map((m) => m.text).join("\n  "),
+    );
+  }
 }
 
 /** Saves over `boundMs`, grouped into moments of overlapping saves, each with the holds that overlapped it. */

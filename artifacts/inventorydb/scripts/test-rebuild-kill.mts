@@ -11,8 +11,9 @@
 //     side copies an interrupted rebuild leaves behind are indeed there;
 //  2. a fresh backend (another pool, as after a restart) starts it again while the others still run; when they
 //     have finished they are ready, and the killed table is still not ready (its second start is part way);
-//  3. the second start completes and the table is ready; no save failed or waited longer than SAVE_BOUND_MS
-//     (default 2000 ms, env TEST_SAVE_BOUND_MS overrides) at any point, the kill included;
+//  3. the second start completes and the table is ready; no save failed; no save waited longer than 5 s at any
+//     point, the kill included, and saves over 2 s came in at most one separate moment, each printed with the
+//     rebuild holds behind it (save-waits.ts: limits, env overrides, and why one slow moment is tolerated);
 //  4. every page read (dashboard counts, receipts, field usage, newest event per item, rig leaderboard) shows the
 //     same numbers from the rebuilt tables as straight from the events: nothing wrong was left marked ready.
 //
@@ -27,6 +28,7 @@ import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { FoCheckouts, NEXT } from "../src/lib/store/fo-checkouts";
 import { summaryFor } from "../src/lib/store/item-summaries";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
+import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
 import type { EventFilter, LatestOptions } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 
@@ -34,7 +36,6 @@ if (!process.env.DATABASE_URL) {
   console.log("test-rebuild-kill: skipped (no DATABASE_URL)");
   process.exit(0);
 }
-const SAVE_BOUND_MS = Number(process.env.TEST_SAVE_BOUND_MS || 2000);
 const ITEMS = 4000;
 const BATCHES = 20_000;
 const SAVERS = 3;
@@ -57,6 +58,8 @@ poolA.on("connect", (client) => {
 // The fresh one (as after a restart): the second start of the killed rebuild, the other saves, page reads, and
 // the test's own queries.
 const pool = createPool(process.env.DATABASE_URL);
+/** Which rebuilds hold saves, and for how long (its own connection, outside both pools: never killed). */
+const watcher = new HoldWatcher(process.env.DATABASE_URL);
 const a = new PostgresBackend(poolA);
 const b = new PostgresBackend(pool);
 // Pages are read through a third that never starts a rebuild of its own (a stale read normally starts one).
@@ -225,10 +228,6 @@ async function readPages(now: string): Promise<Record<string, unknown>> {
   };
 }
 
-interface Save {
-  kind: "new" | "edit";
-  ms: number;
-}
 
 /** Waits until `cond` holds (polled), failing after WAIT_MS. */
 async function until(cond: () => boolean, what: string) {
@@ -251,6 +250,7 @@ async function scenario(killed: Kind) {
   const label = NAMES[killed];
   await markAllStale();
   const others = KINDS.filter((k) => k !== killed);
+  watcher.reset();
   const pieces: Record<Kind, number> = { totals: 0, summaries: 0, receipts: 0, fieldUsage: 0 };
   const ended = new Set<Kind>();
   let kill: Promise<{ query: string }> | null = null;
@@ -287,7 +287,7 @@ async function scenario(killed: Kind) {
     atOthersDone = { others: o, killedReady: await kept(b, killed).ready() };
   };
 
-  const saves: Save[] = [];
+  const saves: TimedSave[] = [];
   const errors: string[] = [];
   let stop = false;
   const t0 = performance.now();
@@ -301,7 +301,7 @@ async function scenario(killed: Kind) {
       } catch (err) {
         errors.push(`${kind}: ${msg(err)}`);
       }
-      saves.push({ kind, ms: performance.now() - start });
+      saves.push({ kind, start, ms: performance.now() - start });
       await sleep(20);
     }
   });
@@ -378,13 +378,15 @@ async function scenario(killed: Kind) {
 
   const ms = saves.map((s) => s.ms).sort((x, y) => x - y);
   const worst = saves.reduce((w, s) => (s.ms > w.ms ? s : w));
+  const holds = watcher.list();
+  const longest = longestHold(holds);
   console.log(
     `     ${label} killed during "${ak.query}" after ${KILL_AFTER} pieces, started again: ${saves.length} saves in ` +
       `${Math.round(performance.now() - t0)} ms, median ${Math.round(ms[Math.floor(ms.length / 2)])} ms, ` +
-      `max ${Math.round(worst.ms)} ms (${worst.kind})`,
+      `max ${Math.round(worst.ms)} ms (${worst.kind}); longest hold: ${longest ? describeHold(longest) : "none seen"}`,
   );
   assert.ok(saves.length >= 10, `saves kept coming while ${label} was killed and run again: ${saves.length}`);
-  assert.ok(worst.ms <= SAVE_BOUND_MS, `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms (bound ${SAVE_BOUND_MS} ms; ${label} killed)`);
+  assertSaveWaits(saves, holds, `${label} killed`);
 
   // Nothing wrong marked ready: the rebuilt tables show what the events show.
   const now = nowIst();
@@ -432,6 +434,7 @@ async function otherDatabaseIgnored() {
 }
 
 try {
+  await watcher.start();
   await otherDatabaseIgnored();
   await cleanup();
   await seed();
@@ -442,6 +445,7 @@ try {
   await cleanup().catch((err) => console.error(`test-rebuild-kill: cleanup failed: ${err.message}`));
   await markAllStale().catch(() => undefined);
   await poolA.end().catch(() => undefined);
+  await watcher.stop();
   await pool.end();
 }
 console.log("test-rebuild-kill: all passed");
