@@ -74,6 +74,11 @@ async function slack(connectors: ReplitConnectors, path: string, body: Record<st
   return json;
 }
 
+/** Posts one plain message to SLACK_CHANNEL (used for one-off alerts such as receipt emails stopping). */
+export async function postSlackText(text: string): Promise<void> {
+  await slack(new ReplitConnectors(), "/chat.postMessage", { channel: SLACK_CHANNEL.replace(/^#/, ""), text, mrkdwn: true, unfurl_links: false });
+}
+
 /** Builds the report and posts it. Returns how many messages were sent. */
 export async function postAttentionToSlack(now = new Date()): Promise<number> {
   const store = getStore();
