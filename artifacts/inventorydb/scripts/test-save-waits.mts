@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { SAVE_LIMITS, assertSaveWaits, checkLimits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
+import { PAGE_LIMITS, SAVE_LIMITS, assertSaveWaits, checkLimits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
 
 const save = (kind: string, start: number, ms: number): TimedSave => ({ kind, start, ms });
 const hold = (rebuild: string, from: number, to: number, waits: [string, number][] = [["DataFileWrite", 3]]): Hold => ({
@@ -35,6 +35,7 @@ const fast = Array.from({ length: 50 }, (_, i) => save("check-out", i * 100, 40 
 
 function defaultLimits() {
   assert.deepEqual(SAVE_LIMITS, { boundMs: 2000, limitMs: 5000, momentsAllowed: 1 });
+  assert.deepEqual(PAGE_LIMITS, { limitExtraMs: 3000, momentMs: 5000, gapMs: 150, momentsAllowed: 1 });
 
   // Nothing slow (or nothing at all): passes, prints nothing.
   assert.deepEqual(run(fast, []), { printed: [], error: null });
@@ -97,6 +98,7 @@ function defaultLimits() {
 function overriddenLimits() {
   // TEST_SAVE_BOUND_MS=1000, TEST_SAVE_LIMIT_MS=3000, TEST_SLOW_MOMENTS=2
   assert.deepEqual(SAVE_LIMITS, { boundMs: 1000, limitMs: 3000, momentsAllowed: 2 });
+  assert.deepEqual(PAGE_LIMITS, { limitExtraMs: 2000, momentMs: 4000, gapMs: 150, momentsAllowed: 0 });
 
   // The bound: 1.5 s saves are slow now; two separate moments are allowed, a third fails.
   const two = run([...fast, save("a", 0, 1500), save("b", 5000, 1500)], []);
@@ -167,7 +169,7 @@ else if (mode === "override") overriddenLimits();
 else if (mode === "zero") zeroMoments();
 else if (mode?.startsWith("bad-")) {
   // Importing save-waits.ts must already have stopped this process; getting here means a bad value got through.
-  console.error(`bad limit accepted: ${JSON.stringify(SAVE_LIMITS)}`);
+  console.error(`bad limit accepted: ${JSON.stringify({ SAVE_LIMITS, PAGE_LIMITS })}`);
   process.exit(0);
 } else {
   limitParsing();
@@ -176,9 +178,19 @@ else if (mode?.startsWith("bad-")) {
   delete base.TEST_SAVE_BOUND_MS;
   delete base.TEST_SAVE_LIMIT_MS;
   delete base.TEST_SLOW_MOMENTS;
+  delete base.TEST_PAGE_LIMIT_EXTRA_MS;
+  delete base.TEST_PAGE_MOMENT_MS;
+  delete base.TEST_PAGE_SLOW_MOMENTS;
   const setups: Record<string, Record<string, string>> = {
     default: {},
-    override: { TEST_SAVE_BOUND_MS: "1000", TEST_SAVE_LIMIT_MS: "3000", TEST_SLOW_MOMENTS: "2" },
+    override: {
+      TEST_SAVE_BOUND_MS: "1000",
+      TEST_SAVE_LIMIT_MS: "3000",
+      TEST_SLOW_MOMENTS: "2",
+      TEST_PAGE_LIMIT_EXTRA_MS: " 2000 ",
+      TEST_PAGE_MOMENT_MS: "4000",
+      TEST_PAGE_SLOW_MOMENTS: "0",
+    },
     zero: { TEST_SLOW_MOMENTS: "0" },
   };
   for (const [name, env] of Object.entries(setups)) {
@@ -191,21 +203,27 @@ else if (mode?.startsWith("bad-")) {
       process.exit(1);
     }
   }
-  // A typo in any limit stops a test run that uses SAVE_LIMITS, naming the variable and the value, instead of
-  // turning into NaN (which every save-time comparison would let through).
-  const bad: [string, string][] = [
-    ["TEST_SAVE_BOUND_MS", "2s"],
-    ["TEST_SAVE_LIMIT_MS", "5s"],
-    ["TEST_SAVE_LIMIT_MS", "-5000"],
-    ["TEST_SLOW_MOMENTS", "one"],
+  // A typo in any limit stops a test run that uses SAVE_LIMITS or PAGE_LIMITS, naming the variable and the
+  // value, instead of turning into NaN (which every save-time or page-load comparison would let through).
+  const bad: [string, string, string][] = [
+    ["TEST_SAVE_BOUND_MS", "2s", "save-time limit"],
+    ["TEST_SAVE_LIMIT_MS", "5s", "save-time limit"],
+    ["TEST_SAVE_LIMIT_MS", "-5000", "save-time limit"],
+    ["TEST_SLOW_MOMENTS", "one", "save-time limit"],
+    ["TEST_PAGE_LIMIT_EXTRA_MS", "3s", "page-load limit"],
+    ["TEST_PAGE_LIMIT_EXTRA_MS", "-1", "page-load limit"],
+    ["TEST_PAGE_MOMENT_MS", "5 sec", "page-load limit"],
+    ["TEST_PAGE_MOMENT_MS", "Infinity", "page-load limit"],
+    ["TEST_PAGE_SLOW_MOMENTS", "one", "page-load limit"],
+    ["TEST_PAGE_SLOW_MOMENTS", "1.5", "page-load limit"],
   ];
-  for (const [name, value] of bad) {
+  for (const [name, value, kind] of bad) {
     const r = spawnSync(process.execPath, [...process.execArgv, self], {
       env: { ...base, [name]: value, SAVE_WAITS_TEST_MODE: `bad-${name}` },
       encoding: "utf8",
     });
     const out = `${r.stdout}${r.stderr}`;
-    if (r.status === 0 || !out.includes(`${name}=${JSON.stringify(value)} is not a valid save-time limit`)) {
+    if (r.status === 0 || !out.includes(`${name}=${JSON.stringify(value)} is not a valid ${kind}`)) {
       console.error(`save-wait check tests failed: ${name}=${value} was not refused (exit ${r.status}):\n${out}`);
       process.exit(1);
     }

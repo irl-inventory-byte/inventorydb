@@ -21,6 +21,7 @@
 // rebuilds' transactions that do not hold saves (HoldWatcher's `rebuildWork`), since a page read waits on the
 // disk or the pool rather than on the save lock, and each slow moment is printed with what they were waiting on.
 import pg from "pg";
+import { readEnvNumber } from "../src/lib/env-number";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 
 export interface TimedSave {
@@ -227,16 +228,24 @@ export function slowMoments(saves: TimedSave[], holds: Hold[], boundMs: number |
   }));
 }
 
+/**
+ * Reads one page-load limit from the environment, refusing typos (a NaN limit would make every page-load check
+ * pass however slow pages got) with a message naming the variable and the value.
+ */
+function readPageLimit(name: string, fallback: number, whole = false): number {
+  return readEnvNumber(name, process.env[name], fallback, { min: 0, whole, what: "page-load limit" });
+}
+
 /** The page-read limits of test-rebuilds-together.mts (env overrides: TEST_PAGE_LIMIT_EXTRA_MS, TEST_PAGE_MOMENT_MS, TEST_PAGE_SLOW_MOMENTS). */
 export const PAGE_LIMITS = {
   /** No page read may take longer than its usual bound plus this, ever. */
-  limitExtraMs: Number(process.env.TEST_PAGE_LIMIT_EXTRA_MS || 3000),
+  limitExtraMs: readPageLimit("TEST_PAGE_LIMIT_EXTRA_MS", 3000),
   /** A slow moment may not last longer than this (pages slow round after round is not one stall). */
-  momentMs: Number(process.env.TEST_PAGE_MOMENT_MS || 5000),
+  momentMs: readPageLimit("TEST_PAGE_MOMENT_MS", 5000),
   /** Slow rounds within this of each other are one moment (the reads come in back-to-back rounds). */
   gapMs: 150,
   /** Slow moments tolerated per phase. */
-  momentsAllowed: Number(process.env.TEST_PAGE_SLOW_MOMENTS || 1),
+  momentsAllowed: readPageLimit("TEST_PAGE_SLOW_MOMENTS", 1, true),
 };
 
 /**
