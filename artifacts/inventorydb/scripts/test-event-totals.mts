@@ -31,8 +31,18 @@ const ev = (id: string, item: string, extra: Partial<Row> = {}): Row => ({
 });
 const item = (id: string, type: string): Row => ({ item_id: id, item_type: type, status: "in_stock", current_hub: "TT-HUB" });
 
-/** Both totals tables equal the events of [HOUR, NEXT), per group of every column they keep. */
-async function same(label: string) {
+// The same hour a day earlier, for edits that move events between days.
+const PREV = new Date(Date.parse(`${HOUR}:00:00+05:30`) - 86_400_000 + IST).toISOString().slice(0, 13);
+const hourAfter = (h: string) => new Date(Date.parse(`${h}:00:00+05:30`) + 3600_000 + IST).toISOString().slice(0, 13);
+
+/** Both totals tables equal the events of each hour (default: HOUR), per group of every column they keep. */
+async function same(label: string, hours: string[] = [HOUR]) {
+  for (const h of hours) await sameHour(label, h, hourAfter(h));
+  await copiesSame(label);
+  console.log(`ok   ${label}`);
+}
+
+async function sameHour(label: string, HOUR: string, NEXT: string) {
   for (const { table, cols } of TOTAL_TABLES) {
     const src: Record<string, string> = {
       item_type: `(case when i.item_id is null then '' else ${typeSql("i")} end)`,
@@ -47,10 +57,8 @@ async function same(label: string) {
        select count(*)::int as bad from r full join t using (${list}) where coalesce(r.n, 0) <> coalesce(t.n, 0)`,
       [`${HOUR}:00:00+05:30`, `${NEXT}:00:00+05:30`, HOUR],
     );
-    assert.equal(res.rows[0].bad, 0, `${label}: ${table} differs from the events in ${res.rows[0].bad} groups`);
+    assert.equal(res.rows[0].bad, 0, `${label}: ${table} differs from the events of ${HOUR} in ${res.rows[0].bad} groups`);
   }
-  await copiesSame(label);
-  console.log(`ok   ${label}`);
 }
 
 /** Each copy equals its hourly table added up: over all time, or per day. */
@@ -365,9 +373,77 @@ try {
     assert.ok(rest >= Math.max(5, took) - 2, `statement ${i} started ${rest.toFixed(1)} ms after one that took ${took.toFixed(1)} ms`);
   }
   console.log(`ok   the check reads in ${probe.runs.length} paced statements, one at a time, and waits for pages`);
+
+  // The deadlock retry itself (PostgresBackend.tx): two saves that lock the same two rows in opposite orders
+  // really deadlock; Postgres rolls one back and it is run again, so both succeed.
+  const tx = (b as unknown as { tx<T>(fn: (c: import("pg").PoolClient) => Promise<T>): Promise<T> }).tx.bind(b);
+  await a.append("events", [ev("TT-D1", "TT-DI"), ev("TT-D2", "TT-DI")]);
+  const retriesBefore = b.deadlockRetries;
+  let firstDone = 0;
+  let release!: () => void;
+  const bothFirst = new Promise<void>((r) => (release = r));
+  const runs = { ab: 0, ba: 0 };
+  const crossed = (first: string, second: string, key: "ab" | "ba") =>
+    tx(async (client) => {
+      runs[key]++;
+      await client.query("update events set note = $2 where event_id = $1", [first, key]);
+      if (++firstDone === 2) release();
+      await bothFirst; // already settled on a re-run
+      await client.query("update events set note = $2 where event_id = $1", [second, key]);
+    });
+  const crossedResults = await Promise.allSettled([crossed("TT-D1", "TT-D2", "ab"), crossed("TT-D2", "TT-D1", "ba")]);
+  assert.deepEqual(crossedResults.map((r) => r.status), ["fulfilled", "fulfilled"], "both deadlocked saves succeed");
+  assert.equal(runs.ab + runs.ba, 3, "exactly one of the deadlocked saves ran again");
+  assert.equal(b.deadlockRetries - retriesBefore, 1, "the retry is counted");
+  // A deadlock every time gives up after 5 tries; any other error is not retried.
+  let tries = 0;
+  const always = Object.assign(new Error("deadlock detected"), { code: "40P01" });
+  await assert.rejects(tx(async () => { tries++; throw always; }), /deadlock detected/);
+  assert.equal(tries, 5, "a save that keeps deadlocking is tried 5 times, then the error is shown");
+  tries = 0;
+  await assert.rejects(tx(async () => { tries++; throw Object.assign(new Error("other"), { code: "23505" }); }), /other/);
+  assert.equal(tries, 1, "other errors are not retried");
+  console.log("ok   a deadlocked save runs again; gives up after 5 tries; other errors not retried");
+
+  // A burst of simultaneous receipt edits of the same events: different people, hubs, recorders and days
+  // (each edit moves events between two days and touches several at once, in different orders, so their
+  // totals rows and per-day / all-time copies are updated in clashing orders). None may fail.
+  const people = [["TT-P1", "Asha"], ["TT-P2", "Ravi"], ["TT-P3", "Meena"], ["TT-P4", "Kiran"]];
+  const hubs = ["TT-HUB", "TT-HUB2", "TT-HUB3"];
+  const burstItems = ["TT-C1", "TT-C2", "TT-C3"];
+  await a.append("items", burstItems.map((id, i) => item(id, ["rig", "mobile", "power_bank"][i])));
+  const burstEvent = (n: number, k: number): Row => {
+    const [toId, toPerson] = people[(n + k) % people.length];
+    const [fromId, fromPerson] = people[(n + 2 * k + 1) % people.length];
+    const day = (n + k) % 2 ? PREV : HOUR;
+    return ev(`TT-C${n}`, burstItems[n % burstItems.length], {
+      batch_id: `TT-CB${n % 3}`, occurred_at: `${day}:${String((n * 7 + k) % 60).padStart(2, "0")}:00+05:30`,
+      hub: hubs[(n + k) % hubs.length], from_hub: hubs[(n + k + 1) % hubs.length],
+      to_id: toId, to_person: toPerson, from_id: fromId, from_person: fromPerson,
+      recorded_by: `TT-U${k % 5}@Example.com`, action: k % 3 ? "check_out" : "check_in",
+      status_after: k % 3 ? "with_fo" : "in_stock",
+    });
+  };
+  const burstIds = Array.from({ length: 8 }, (_, n) => n);
+  await a.append("events", burstIds.map((n) => burstEvent(n, 0)));
+  await same("burst events saved", [HOUR, PREV]);
+  const burstBefore = a.deadlockRetries;
+  const edits = Array.from({ length: 48 }, (_, k) => {
+    // 3–5 of the 8 events per edit, starting at a different one and going either way round.
+    const size = 3 + (k % 3);
+    const pick = Array.from({ length: size }, (_, j) => (k + (k % 2 ? -j : j) * 3 + 64) % 8);
+    return a.upsert("events", [...new Set(pick)].map((n) => burstEvent(n, k + 1)));
+  });
+  const editResults = await Promise.allSettled(edits);
+  const editFailed = editResults.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+  assert.equal(editFailed.length, 0, `simultaneous edits failed: ${editFailed.map((f) => f.reason).join("; ")}`);
+  console.log(`     ${edits.length} simultaneous edits, ${a.deadlockRetries - burstBefore} deadlock(s) retried`);
+  await same("simultaneous receipt edits", [HOUR, PREV]);
+  const burstAll = await a.countEvents({}, []);
+  assert.equal(burstAll[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the burst");
 } finally {
   await cleanup();
-  await same("cleaned up");
+  await same("cleaned up", [HOUR, PREV]);
   await pool.end();
 }
 console.log("test-event-totals: all passed");

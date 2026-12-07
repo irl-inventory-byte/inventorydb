@@ -31,7 +31,8 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 ## Coarser copies of the hourly totals
 - Hourly totals only shrink ~7x; per-day rows barely help when they keep both sender and receiver, but per-day rows with one person column shrink ~15x and all-time rows ~60x. That cut the cold rig dashboard at 15M events from ~3.7 s to ~1.2 s.
 - Copies updated by the same deltas inherit any error in the hourly rows they're adjusted from: a repair must refill them from the corrected rows, not just subtract the old ones.
-- Coarse shared rows make concurrent edits deadlock (an edit's -1 then +1 touch them in opposite orders); saves retry on deadlock. Keep the retry if more copies are added.
+- Coarse shared rows make concurrent edits deadlock (an edit's -1 then +1 touch them in opposite orders); saves retry on deadlock. Keep the retry if more copies are added. A burst of ~48 clashing edits hits only 0–1 deadlocks, so the event-totals test forces a real one with two crossed row locks to cover the retry.
+- A fresh task fork's dev database can lack the newest tables ("relation ... does not exist" in tests): apply db/schema.sql first, as the post-merge script does.
 - The 8-connection pool queues everything behind parallel 1–3 s reads, so a fast query can look slow in logs; the startup self-check of raw events is delayed so it doesn't compete with the first page loads.
 - Background checks over raw events should run as many short statements that give way to page loads, not one long scan: with only 8 connections, one long read is enough to make pages queue.
 - Time page loads on a production build: `next dev` dashboard loads take 3–4 s at 15M events even with no background work, while a production build takes ~0.3 s, so dev timings hide what you are trying to measure.

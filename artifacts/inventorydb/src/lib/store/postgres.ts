@@ -188,6 +188,8 @@ export class PostgresBackend implements TableBackend {
   readonly receiptHeads: ReceiptHeads;
   /** Each item's newest events and the rig leaderboard, kept per item (see item-summaries.ts). */
   readonly summaries: ItemSummaries;
+  /** Saves run again after a deadlock since this process started (see tx). */
+  deadlockRetries = 0;
 
   constructor(private pool: Pool) {
     this.totals = new EventTotals(pool);
@@ -212,6 +214,7 @@ export class PostgresBackend implements TableBackend {
       } catch (err) {
         const deadlock = (err as { code?: string } | null)?.code === "40P01";
         if (!deadlock || attempt >= 5) throw err;
+        this.deadlockRetries++;
         await new Promise((r) => setTimeout(r, 20 * attempt + Math.random() * 50));
       }
     }
