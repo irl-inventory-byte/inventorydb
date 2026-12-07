@@ -650,6 +650,29 @@ try {
   const burstAll = await a.countEvents({}, []);
   assert.equal(burstAll[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the burst");
 
+  // Item type changes while other saves add events of the same items (a handover's second step upserts its items;
+  // a row without item_type changes a rig to an SD card). A type change takes the item's events off one type's
+  // totals and adds them to the other's; an event added in between was counted twice or under the old type
+  // (seen as 2 wrong groups in test-rebuild-saves) until both took the item's lock before counting.
+  {
+    const typeItems = Array.from({ length: 4 }, (_, k) => `TT-T${k}`);
+    await a.append("items", typeItems.map((id) => item(id, "rig")));
+    let stop = false;
+    const adders = Array.from({ length: 3 }, async (_, s) => {
+      for (let k = s; k < 150; k += 3) {
+        await a.append("events", [ev(`TT-TE${k}`, typeItems[k % typeItems.length], { batch_id: `TT-TB${k}`, occurred_at: at(k % 60) })]);
+      }
+    });
+    const flippers = Array.from({ length: 2 }, async (_, s) => {
+      for (let k = s; !stop; k += 2) {
+        await b.upsert("items", [item(typeItems[k % typeItems.length], k % 4 < 2 ? "mobile" : "rig")]);
+      }
+    });
+    await Promise.all(adders).finally(() => (stop = true));
+    await Promise.all(flippers);
+    await same("item types changed while events of the same items were saved");
+  }
+
   // A note-only edit of a past handover leaves the totals rows and field usage alone, so a check-out of
   // another item counted in the same totals rows does not wait for it. The edit is paused just before its
   // last step (the receipt rows), still inside its transaction; before, it already held those rows there.

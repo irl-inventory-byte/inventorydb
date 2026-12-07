@@ -16,7 +16,7 @@ import type {
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
 import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotalsChange, hourStart, itemTypeOf, totalsOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
 import { spanPlan } from "./fo-spans";
-import { FoCheckouts, LIVE, NEXT, eventFoCols, foChanges, foDeleteItem, foTypesSync, lockEvents, nextCovers, refreshFo, type FoChange } from "./fo-checkouts";
+import { FoCheckouts, LIVE, NEXT, eventFoCols, foChanges, foDeleteItem, foTypesSync, lockEvents, lockItems, nextCovers, refreshFo, type FoChange } from "./fo-checkouts";
 
 import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
 import { readBoard } from "./rig-board";
@@ -261,6 +261,12 @@ export class PostgresBackend implements TableBackend {
    */
   private async itemWrite(client: PoolClient, itemIds: string[], newType: (id: string) => string, write: () => Promise<void>) {
     const ids = [...new Set(itemIds.map((id) => id.trim()).filter(Boolean))];
+    // The items' locks first (the per-item locks event saves take before counting their events), so no save of
+    // these items' events runs between reading the old types and the commit. Without them, an event added by
+    // another save meanwhile was missed by the take-away below but seen by the add-back (or counted by that save
+    // under the old type after the change): counted twice, or in the wrong type's group (caught by
+    // test-rebuild-saves under constant saving). An item not stored yet is locked the same way (an advisory key).
+    await lockItems(client, ids);
     const res = await client.query<{ item_id: string; t: string }>(
       `select item_id, ${typeSql("i")} as t from items i where i.item_id = any($1)`,
       [ids],
@@ -326,6 +332,16 @@ export class PostgresBackend implements TableBackend {
         // (seconds at 5 lakh events a day), while other saves wait for those rows and item locks.
         const moved = onConflict === "update" ? await this.movedEvents(client, tab, rows) : ids;
         const old = moved.length && onConflict === "update" ? await eventFoCols(client, moved) : [];
+        // The items of the counted events, old and new, are locked (in one sorted call, before any totals row) before
+        // the events are counted: a change of an item's type (itemWrite) moves all of the item's events between the
+        // totals' item-type groups, and must not run between this save's counting and its commit (see itemWrite).
+        if (moved.length) {
+          const movedSet = new Set(moved);
+          await lockItems(client, [
+            ...old.map((o) => String(o.item_id ?? "")),
+            ...rows.filter((r) => movedSet.has(String(r.event_id ?? ""))).map((r) => String(r.item_id ?? "").trim()),
+          ]);
+        }
         const before = onConflict === "update" ? await eventKeys(client, ids) : [];
         const totalsBefore = moved.length && onConflict === "update" ? await totalsOf(client, "e.event_id = any($1)", [moved]) : [];
         // Receipts: the batches the events were in (an edit could move one) and are in now.
@@ -1149,6 +1165,8 @@ export class PostgresBackend implements TableBackend {
       await this.tx(async (client) => {
         await lockEvents(client, [trimmed]);
         const old = await this.eventPlaces(client, [trimmed]);
+        // Its item's lock before taking it off the totals (as every event save, see write).
+        await lockItems(client, old.map((o) => String(o.item_id ?? "")));
         const before = await eventKeys(client, [trimmed]);
         const totalsBefore = await totalsOf(client, "e.event_id = $1", [trimmed]);
         const batches = await batchesOf(client, "e.event_id = $1", [trimmed]);
@@ -1179,6 +1197,8 @@ export class PostgresBackend implements TableBackend {
     return this.tx(async (client) => {
       const found = await client.query("select 1 from items where item_id = $1", [itemId]);
       if (!found.rowCount) throw new Error("Item not found. Nothing was deleted.");
+      // Before reading its events' totals: no save of this item's events runs until the delete commits.
+      await lockItems(client, [itemId]);
       const totalsBefore = await totalsOf(client, "e.item_id = $1", [itemId]);
       const batches = await batchesOf(client, "e.item_id = $1", [itemId]);
       const ev = await client.query("delete from events where item_id = $1", [itemId]);
