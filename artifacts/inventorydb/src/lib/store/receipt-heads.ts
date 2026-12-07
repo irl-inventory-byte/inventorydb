@@ -152,6 +152,10 @@ export class ReceiptHeads {
   private skipIfReady = true;
   /** Tests only: awaited after each rebuild piece (so a test can see the rebuilds overlap). */
   afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
+  /**
+   * Tests only: awaited at these steps of a rebuild ("groups": inside the recount of the groups, after the old rows are deleted), so a test can make one fail there.
+   */
+  atStep: ((step: string) => Promise<void>) | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -267,6 +271,7 @@ export class ReceiptHeads {
       await client.query("lock table events, items in share mode");
       await client.query("set local work_mem = '64MB'");
       await client.query("delete from receipt_groups");
+      if (this.atStep) await this.atStep("groups");
       await client.query(`insert into receipt_groups (${keys}, n) select ${keys}, count(*)::int from receipt_heads group by ${keys}`);
       await client.query("commit");
     } catch (err) {

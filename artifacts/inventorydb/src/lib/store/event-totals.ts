@@ -260,6 +260,10 @@ export class EventTotals {
   private skipIfReady = true;
   /** Tests only: awaited after each rebuild piece (so a test can see the rebuilds overlap). */
   afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
+  /**
+   * Tests only: awaited at these steps of a rebuild (also of a fill or prune on its own) ("copies chunk": after each chunk but the last of a fill of the copies; "prune chunk": after each chunk of zero rows removed), so a test can make one fail there.
+   */
+  atStep: ((step: string) => Promise<void>) | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -546,6 +550,7 @@ export class EventTotals {
             gone = del.rowCount ?? 0;
           });
           removed += gone;
+          if (this.atStep) await this.atStep("prune chunk");
           const ms = Date.now() - t;
           sizer.took(ms);
           step = sizer.size();
@@ -1131,6 +1136,7 @@ export class EventTotals {
       sizer.took(ms);
       longest = Math.max(longest, ms);
       if (last) return longest;
+      if (opts.copiesBuilt && this.atStep) await this.atStep("copies chunk");
     }
   }
 

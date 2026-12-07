@@ -294,6 +294,10 @@ export class FoCheckouts {
   private skipIfReady = true;
   /** Tests only: awaited after each rebuild piece (so a read can run mid-rebuild). */
   afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
+  /**
+   * Tests only: awaited at these steps of a rebuild ("swap": inside the swap's transaction, before it commits; "spans": before the spans are filled; "spans piece": after each piece of them), so a test can make one fail there.
+   */
+  atStep: ((step: string) => Promise<void>) | null = null;
 
   constructor(private pool: Pool) {}
 
@@ -482,6 +486,7 @@ export class FoCheckouts {
    * Marks the spans ready for `gen` unless the events were changed behind the app's back meanwhile.
    */
   private async buildSpans(client: PoolClient, gen: number): Promise<void> {
+    if (this.atStep) await this.atStep("spans");
     const started = Date.now();
     const ids = (
       await this.pool.query<{ item_id: string }>(
@@ -506,6 +511,7 @@ export class FoCheckouts {
       }
       i += piece.length;
       this.progress.done = i;
+      if (this.atStep) await this.atStep("spans piece");
       const ms = Date.now() - t0;
       const want = Math.round((size * 200) / Math.max(ms, 1));
       size = Math.max(5, Math.min(2000, size * 2, Math.max(Math.floor(size / 2), want)));
@@ -582,6 +588,7 @@ export class FoCheckouts {
       await client.query(`lock table ${LIVE.checkouts}, ${LIVE.days}, ${NEXT.checkouts}, ${NEXT.days} in access exclusive mode`);
       await swapTable(client, LIVE.checkouts, NEXT.checkouts);
       await swapTable(client, LIVE.days, NEXT.days);
+      if (this.atStep) await this.atStep("swap");
       await client.query(
         // The new day rows have no prev_d yet: span reads stay off until buildSpans has filled them.
         "update fo_checkouts_state set built_gen = $1, built_at = $2, days_v2 = true, spans_gen = 0, next_gen = 0, next_from = null where id = 1",
