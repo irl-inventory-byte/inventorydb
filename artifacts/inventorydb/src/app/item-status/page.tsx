@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { ITEM_STATUS_ROLES, allowedTypes, itemType, storeForAll } from "@/lib/access";
+import { ITEM_STATUS_ROLES, allowedTypes, itemType, storeForAll, typeParam } from "@/lib/access";
 import { requireRole } from "@/lib/authz";
-import { STATUS_LABELS } from "@/lib/labels";
+import { STATUS_LABELS, one } from "@/lib/labels";
 import { REPORT_TYPE_LABEL } from "@/lib/monthly-report";
 import { STATUSES } from "@/lib/schema";
 import { formatIst } from "@/lib/time";
@@ -10,13 +10,18 @@ import styles from "../admin/admin.module.css";
 const num = (n: number) => n.toLocaleString("en-IN");
 
 /**
- * ITEM STATUS (Admin, IM, Internal): how many items sit in each last status, all items together and
- * split by type, with Excel downloads of every item's last status (all types, or one type).
+ * ITEM STATUS (Admin, IM, Internal): how many items sit in each last status. The type buttons switch
+ * the summary on screen (All items, SD cards, Rigs, …); the separate Download button gets the Excel
+ * of every item's last status for the view picked.
  */
-export default async function ItemStatusPage() {
+export default async function ItemStatusPage({ searchParams }: PageProps<"/item-status">) {
   const user = await requireRole(...ITEM_STATUS_ROLES);
-  const types = allowedTypes(user.role);
-  const items = await storeForAll(user.role).list("items");
+  const sp = await searchParams;
+  const view = typeParam(one(sp.type), user.role);
+  const allTypes = allowedTypes(user.role);
+  const types = view ? [view] : allTypes;
+  const [allItems, hubs] = await Promise.all([storeForAll(user.role).list("items"), storeForAll(user.role).list("hubs")]);
+  const items = view ? allItems.filter((i) => itemType(i) === view) : allItems;
 
   // count[status][type]
   const count = new Map<string, Map<string, number>>();
@@ -31,6 +36,17 @@ export default async function ItemStatusPage() {
   // Known statuses in their usual order, then any unexpected ones; skip statuses nobody is in.
   const statuses = [...STATUSES, ...[...count.keys()].filter((s) => !(STATUSES as readonly string[]).includes(s))]
     .filter((s) => count.has(s));
+  // Same counts per current city (the hub's city, or its name when blank).
+  const hubCity = new Map(hubs.map((h) => [h.hub_id, (h.city ?? "").trim() || h.name.trim()]));
+  const byCity = new Map<string, { total: number; by: Map<string, number> }>();
+  for (const i of items) {
+    const c = hubCity.get(i.current_hub) || i.current_hub || "No hub";
+    const row = byCity.get(c) ?? { total: 0, by: new Map<string, number>() };
+    row.total++;
+    row.by.set(i.status, (row.by.get(i.status) ?? 0) + 1);
+    byCity.set(c, row);
+  }
+  const cityRows = [...byCity.entries()].sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]));
   const rowTotal = (s: string) => [...(count.get(s)?.values() ?? [])].reduce((a, b) => a + b, 0);
 
   const link: React.CSSProperties = {
@@ -54,32 +70,38 @@ export default async function ItemStatusPage() {
         Last status of every item as of {formatIst(new Date().toISOString())}. {num(items.length)} items in all.
       </p>
 
-      <section>
-        <h2 style={{ fontSize: "1.05rem" }}>Download in Excel</h2>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          {/* Plain links (not next/link): the browser downloads the file. */}
-          <a href="/api/inventory-status" download style={{ ...link, background: "var(--btn-bg)", color: "var(--btn-text)", borderColor: "transparent" }}>
-            ⬇ All items ({num(items.length)})
-          </a>
-          {types.map((t) => (
-            <a key={t} href={`/api/inventory-status?type=${t}`} download style={link}>
-              ⬇ {REPORT_TYPE_LABEL[t] ?? t} ({num(typeTotal.get(t) ?? 0)})
-            </a>
-          ))}
-        </div>
-        <p className={styles.muted} style={{ marginTop: 8 }}>
-          The All items file has a Summary sheet, an All items sheet, and one sheet for each type. Each row shows the
-          item&apos;s last status, hub, city, who holds it, its last movement (from, to, date, recorded by) and details.
-        </p>
-      </section>
+      {/* View switch: shows the summary on this page (no download). */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+        {[{ key: "", label: "All items", n: allItems.length }, ...allTypes.map((t) => ({ key: t, label: REPORT_TYPE_LABEL[t] ?? t, n: allItems.filter((i) => itemType(i) === t).length }))].map((b) => (
+          <Link
+            key={b.key || "all"}
+            href={b.key ? `/item-status?type=${b.key}` : "/item-status"}
+            style={b.key === view ? { ...link, background: "var(--btn-bg)", color: "var(--btn-text)", borderColor: "transparent" } : link}
+          >
+            {b.label} ({num(b.n)})
+          </Link>
+        ))}
+      </div>
+
+      {/* Separate download of what is shown. Plain link (not next/link): the browser downloads the file. */}
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <a href={view ? `/api/inventory-status?type=${view}` : "/api/inventory-status"} download style={{ ...link, borderStyle: "dashed" }}>
+          ⬇ Download {view ? REPORT_TYPE_LABEL[view] ?? view : "all items"} in Excel
+        </a>
+        <span className={styles.muted}>
+          {view
+            ? "Summary sheet and one row per item with its last status, hub, holder and last movement."
+            : "Summary, All items, and one sheet per type, with each item's last status, hub, holder and last movement."}
+        </span>
+      </div>
 
       <section style={{ overflowX: "auto" }}>
-        <h2 style={{ fontSize: "1.05rem" }}>Items by last status</h2>
+        <h2 style={{ fontSize: "1.05rem" }}>{view ? `${REPORT_TYPE_LABEL[view] ?? view} by last status` : "Items by last status"}</h2>
         <table className={styles.table}>
           <thead>
             <tr>
               <th>Last status</th>
-              <th style={{ textAlign: "right" }}>All items</th>
+              {!view && <th style={{ textAlign: "right" }}>All items</th>}
               {types.map((t) => (
                 <th key={t} style={{ textAlign: "right" }}>{REPORT_TYPE_LABEL[t] ?? t}</th>
               ))}
@@ -89,7 +111,7 @@ export default async function ItemStatusPage() {
             {statuses.map((s) => (
               <tr key={s}>
                 <td>{STATUS_LABELS[s as keyof typeof STATUS_LABELS] ?? s}</td>
-                <td style={{ textAlign: "right", fontWeight: 600 }}>{num(rowTotal(s))}</td>
+                {!view && <td style={{ textAlign: "right", fontWeight: 600 }}>{num(rowTotal(s))}</td>}
                 {types.map((t) => (
                   <td key={t} style={{ textAlign: "right" }}>{num(count.get(s)?.get(t) ?? 0)}</td>
                 ))}
@@ -97,11 +119,37 @@ export default async function ItemStatusPage() {
             ))}
             <tr style={{ fontWeight: 700 }}>
               <td>Total</td>
-              <td style={{ textAlign: "right" }}>{num(items.length)}</td>
+              {!view && <td style={{ textAlign: "right" }}>{num(items.length)}</td>}
               {types.map((t) => (
                 <td key={t} style={{ textAlign: "right" }}>{num(typeTotal.get(t) ?? 0)}</td>
               ))}
             </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section style={{ overflowX: "auto" }}>
+        <h2 style={{ fontSize: "1.05rem" }}>By current city</h2>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>City</th>
+              <th style={{ textAlign: "right" }}>Items</th>
+              {statuses.map((s) => (
+                <th key={s} style={{ textAlign: "right" }}>{STATUS_LABELS[s as keyof typeof STATUS_LABELS] ?? s}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {cityRows.map(([c, row]) => (
+              <tr key={c}>
+                <td>{c}</td>
+                <td style={{ textAlign: "right", fontWeight: 600 }}>{num(row.total)}</td>
+                {statuses.map((s) => (
+                  <td key={s} style={{ textAlign: "right" }}>{row.by.get(s) ? num(row.by.get(s)!) : "–"}</td>
+                ))}
+              </tr>
+            ))}
           </tbody>
         </table>
       </section>
