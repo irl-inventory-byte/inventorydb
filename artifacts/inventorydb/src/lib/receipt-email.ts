@@ -172,15 +172,42 @@ function escapeHtml(value: string) {
     .replace(/"/g, "&quot;");
 }
 
+/**
+ * A mistake in the email settings (missing SMTP_USER / SMTP_PASS, a mistyped SMTP_PORT). Unlike a dropped
+ * connection it will fail the same way every time until someone fixes the setting, so it is not retried
+ * and is shown to admins on the home page (see receipt-email-alert.ts).
+ */
+export class EmailSettingsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EmailSettingsError";
+  }
+}
+
+/**
+ * True for an error caused by the email settings rather than a passing hiccup: our own settings checks,
+ * and the mail server refusing the SMTP_USER / SMTP_PASS sign-in (nodemailer's EAUTH: a wrong or revoked
+ * app password fails identically on every try).
+ */
+export function isEmailSettingsError(error: unknown): boolean {
+  if (error instanceof EmailSettingsError) return true;
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EAUTH";
+}
+
 function transport() {
   const user = process.env.SMTP_USER;
   const pass = (process.env.SMTP_PASS ?? "").replace(/\s+/g, "");
   if (!user || !pass) {
-    throw new Error("Receipt email needs SMTP_USER and SMTP_PASS in Vercel settings.");
+    throw new EmailSettingsError("Receipt email needs SMTP_USER and SMTP_PASS in Vercel settings.");
   }
 
   // A typo here would otherwise become NaN and fail later as a confusing connection error.
-  const port = readEnvNumber("SMTP_PORT", process.env.SMTP_PORT, 465, { min: 1, max: 65535, whole: true, what: "email port" });
+  let port: number;
+  try {
+    port = readEnvNumber("SMTP_PORT", process.env.SMTP_PORT, 465, { min: 1, max: 65535, whole: true, what: "email port" });
+  } catch (error) {
+    throw new EmailSettingsError(error instanceof Error ? error.message : String(error));
+  }
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST || "smtp.gmail.com",
     port,

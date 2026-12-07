@@ -7,8 +7,9 @@ import { signOut } from "@/auth";
 import { isDatabaseMoveOwner, requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
 import type { Role } from "@/lib/schema";
-import { istTimestamp } from "@/lib/time";
+import { formatIst, istTimestamp } from "@/lib/time";
 import { TRAVEL_DESK_EMAILS, TRAVEL_ROLES } from "@/lib/travel";
+import { readEmailSettingsProblem, type EmailSettingsProblem } from "@/lib/receipt-email-alert";
 import styles from "./dashboard/dashboard.module.css";
 import { Icon, type IconName } from "./dashboard/icons";
 
@@ -269,6 +270,17 @@ export default async function Home({
 
   const workTiles = WORK;
 
+  // Admins see when receipt emails can't go out because of a settings mistake (only in the server log
+  // otherwise, since a handover still saves when its email fails). A read problem just hides the notice.
+  let emailProblem: EmailSettingsProblem | null = null;
+  if (user.role === "admin") {
+    try {
+      emailProblem = await readEmailSettingsProblem();
+    } catch (e) {
+      console.error("[home] Could not read the receipt email notice:", e);
+    }
+  }
+
   return (
     <div className={styles.root}>
       <GeoCapture />
@@ -338,6 +350,18 @@ export default async function Home({
             Your login has no valid role
             {user.roleRaw ? ` (the users tab says “${user.roleRaw}”)` : ""}. Ask an admin to set your role on
             Manage users, then sign out and sign in again.
+          </p>
+        )}
+
+        {emailProblem && (
+          <p className={styles.banner} role="alert" style={{ borderColor: "#dc2626" }}>
+            <strong>Receipt emails are not being sent.</strong> {emailProblem.message}
+            <br />
+            Last failed {formatIst(emailProblem.lastAt)} IST
+            {emailProblem.batchId ? ` (batch ${emailProblem.batchId})` : ""}
+            {emailProblem.since !== emailProblem.lastAt ? `, failing since ${formatIst(emailProblem.since)} IST` : ""}.
+            Handovers still save normally. Fix the setting, then open{" "}
+            <a href="/api/receipt-test">the receipt test</a> to send one; this notice clears once an email goes out.
           </p>
         )}
 

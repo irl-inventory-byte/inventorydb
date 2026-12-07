@@ -15,6 +15,7 @@ import type { Role } from "./schema";
 import { LOGO_HEIGHT, LOGO_PATHS, LOGO_WIDTH } from "./receipt-logo";
 import { formatPrice, summarizeBatch, type BatchSummary } from "./receipt";
 import { sendReceiptEmail, type ReceiptEmailResult } from "./receipt-email";
+import { clearEmailSettingsProblem, noteEmailSettingsProblem } from "./receipt-email-alert";
 import { createAcknowledgment } from "./acknowledgment";
 import { getStore } from "./store";
 import { formatIst } from "./time";
@@ -27,16 +28,35 @@ import { formatIst } from "./time";
  * one — both just silently produced "no email, no error shown anywhere but a console.error log". One
  * retry after a short pause turns most of those transient cases into a successful send instead.
  */
-async function sendReceiptEmailWithRetry(
+//
+// A settings mistake (missing SMTP_USER / SMTP_PASS, a mistyped SMTP_PORT, a refused sign-in) is not
+// transient: it is not retried, and is stored for the admin notice on the home page instead. The next
+// email that does go out clears that notice.
+export async function sendReceiptEmailWithRetry(
   options: Parameters<typeof sendReceiptEmail>[0],
+  send: typeof sendReceiptEmail = sendReceiptEmail,
+  pauseMs = 1500,
 ): Promise<ReceiptEmailResult> {
+  const batchId = options.summary.batchId;
+  let result: ReceiptEmailResult;
   try {
-    return await sendReceiptEmail(options);
+    result = await send(options);
   } catch (error) {
+    if (await noteEmailSettingsProblem(error, batchId)) {
+      console.error(`[receipt-archive] Email for batch ${batchId} not sent: email settings problem (not retried):`, error);
+      throw error;
+    }
     console.error("[receipt-archive] Email send failed, retrying once:", error);
-    await new Promise((r) => setTimeout(r, 1500));
-    return sendReceiptEmail(options);
+    await new Promise((r) => setTimeout(r, pauseMs));
+    try {
+      result = await send(options);
+    } catch (retryError) {
+      await noteEmailSettingsProblem(retryError, batchId);
+      throw retryError;
+    }
   }
+  if (result.sentTo.length > 0) await clearEmailSettingsProblem();
+  return result;
 }
 
 /**
