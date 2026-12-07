@@ -14,7 +14,8 @@
 // Both are then repeated exactly the way scripts/post-merge.sh applies the file: psql -1 -v ON_ERROR_STOP=1 -f, i.e.
 // through psql's own statement splitting and meta-command handling, as one transaction (a failure part-way through
 // rolls back the whole file instead of leaving a half-upgraded database). The psql upgrade database is then applied
-// once more (the next merge must also succeed on the upgraded database).
+// once more (the next merge must also succeed on the upgraded database). post-merge.sh's psql settings (lock and
+// statement timeouts) must match PSQL_SETTINGS, and a re-apply while a save holds "events" must time out quickly.
 // The scratch databases live next to DATABASE_URL's database and are dropped afterwards (skipped without one).
 // Versions: the newest SCHEMA_BASE_DEPTH (default 4) distinct earlier versions of schema.sql in git history, plus
 // SCHEMA_BASE_REF=<git ref> when given (e.g. the commit the published app was built from), checked first.
@@ -251,7 +252,17 @@ async function apply(db: string, sql: string, label: string): Promise<void> {
   }
 }
 
-/** Applies sql exactly like scripts/post-merge.sh: psql -1 -q -v ON_ERROR_STOP=1 -c "set ..." -f <file>. */
+// The settings post-merge.sh passes to psql before the file (one "-c" each, in this order). The lock and statement
+// caps make a merge whose schema change would block saves on a busy table fail fast and roll back instead of holding
+// the lock for the whole one-transaction apply. Checked against post-merge.sh below so the two can't drift apart.
+const PSQL_SETTINGS = [
+  "set client_min_messages = warning",
+  "set lock_timeout = '3s'",
+  "set statement_timeout = '60s'",
+];
+const LOCK_TIMEOUT_MS = 3000;
+
+/** Applies sql exactly like scripts/post-merge.sh: psql -1 -q -v ON_ERROR_STOP=1 -c "set ..." ... -f <file>. */
 const execFileAsync = promisify(execFile);
 async function applyWithPsql(db: string, sql: string, label: string): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "schema-check-"));
@@ -260,7 +271,7 @@ async function applyWithPsql(db: string, sql: string, label: string): Promise<vo
     writeFileSync(path, sql);
     await execFileAsync(
       "psql",
-      [urlFor(db), "-1", "-q", "-v", "ON_ERROR_STOP=1", "-c", "set client_min_messages = warning", "-f", path],
+      [urlFor(db), "-1", "-q", "-v", "ON_ERROR_STOP=1", ...PSQL_SETTINGS.flatMap((c) => ["-c", c]), "-f", path],
       { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     );
   } catch (err) {
@@ -535,6 +546,53 @@ try {
     if (r.status === "rejected") failures.push(`setting up an upgrade check: ${(r.reason as Error).message}`);
   }
 
+  // post-merge.sh must pass the same settings (each as its own -c "<setting>", in this order).
+  try {
+    const postMerge = readFileSync(fileURLToPath(new URL("../../../scripts/post-merge.sh", import.meta.url)), "utf8");
+    let at = postMerge.search(/^psql /m);
+    if (at < 0) throw new Error("no psql call found");
+    for (const c of PSQL_SETTINGS) {
+      const next = postMerge.indexOf(`-c "${c}"`, at);
+      if (next < 0) throw new Error(`its psql call is missing -c "${c}" (or has it out of order)`);
+      at = next;
+    }
+  } catch (err) {
+    failures.push(`scripts/post-merge.sh no longer applies schema.sql with check-schema's psql settings: ${(err as Error).message}`);
+  }
+
+  // A merge must not wait on a busy table: while another session holds a lock like a save's (row exclusive on
+  // "events"), re-applying the file must give up after lock_timeout and roll back, not queue saves behind it.
+  if (!failures.length) {
+    const holder = new pg.Client({ connectionString: urlFor(psqlEmptyDb) });
+    await holder.connect();
+    try {
+      await holder.query(`begin; lock table "events" in row exclusive mode`);
+      const started = Date.now();
+      let error: string | null = null;
+      try {
+        await applyWithPsql(psqlEmptyDb, current, "re-applying while a save holds events");
+      } catch (err) {
+        error = (err as Error).message;
+      }
+      const took = Date.now() - started;
+      if (!error) {
+        // The file's "create index if not exists ... on events" lines need a lock that conflicts with a save's, so
+        // the apply should have waited and timed out; finishing means no statement touched events any more.
+        failures.push(
+          "re-applying while a save holds events did not hit lock_timeout; if schema.sql no longer locks events," +
+            " point this check at a table it does lock",
+        );
+      } else if (!/lock timeout/i.test(error)) {
+        failures.push(`re-applying while a save holds events failed for another reason: ${error}`);
+      } else if (took > LOCK_TIMEOUT_MS + 10_000) {
+        failures.push(`re-applying while a save holds events only gave up after ${took} ms (lock_timeout not applied?)`);
+      }
+    } finally {
+      await holder.query("rollback").catch(() => {});
+      await holder.end().catch(() => {});
+    }
+  }
+
   if (failures.length) {
     console.error("check-schema: db/schema.sql would break existing databases:");
     for (const f of failures) console.error(`  - ${f}`);
@@ -551,7 +609,9 @@ try {
     console.log(
       `check-schema: db/schema.sql applies twice to an empty database and upgrades ${prevs.length} earlier version(s)` +
         ` holding ${seededRows} copied rows from ${seededTables} tables` +
-        ` (${prevs.map((p) => p.ref).join(", ")}) keeping their known rows intact, both as one query and with psql -1 -f (as post-merge.sh does)`,
+        ` (${prevs.map((p) => p.ref).join(", ")}) keeping their known rows intact, both as one query and with` +
+        " psql -1 -f (as post-merge.sh does, with its lock/statement timeouts); a merge gives up instead of waiting" +
+        " on a busy events table",
     );
   }
 } finally {
