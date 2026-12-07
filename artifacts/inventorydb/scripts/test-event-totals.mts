@@ -220,6 +220,53 @@ try {
   assert.equal(third?.kind, "recent", "the daily check is not due again within the day");
   await third.run;
 
+  // The rule while a repair mends the copies: pages keep counting from them during the (long, at millions of events)
+  // comparison, showing the numbers they showed before the check; counts switch to the hourly rows only while the
+  // differences are applied, then back. A pool stand-in logs every statement in order and, at the first and last
+  // comparison piece, reads whether counts would use the copies (as a page load would at that moment).
+  {
+    const log: string[] = [];
+    const seenDuring: boolean[] = [];
+    const copiesUsedNow = async () =>
+      (await pool.query("select copies_built from event_totals_state where id = 1")).rows[0].copies_built === true;
+    const logged = (run: (...args: unknown[]) => Promise<unknown>) => async (...args: unknown[]) => {
+      const text = typeof args[0] === "string" ? args[0].replace(/\s+/g, " ").trim().toLowerCase() : "";
+      if (/copy_drift/.test(text) && !/^(create|drop)/.test(text)) seenDuring.push(await copiesUsedNow());
+      log.push(text);
+      return run(...args);
+    };
+    const wrap = <T extends object>(target: T, onConnect?: boolean): T =>
+      new Proxy(target, {
+        get(t, p) {
+          const v = Reflect.get(t, p);
+          if (p === "query") return logged((v as (...a: unknown[]) => Promise<unknown>).bind(t));
+          if (p === "connect" && onConnect) return async () => wrap(await (v as () => Promise<object>).call(t));
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const mender = new EventTotals(wrap(pool, true));
+    await pool.query("update event_totals set n = n + 2 where hour = $1 and ctid = (select ctid from event_totals where hour = $1 limit 1)", [HOUR]);
+    await pool.query("update event_totals_hubs_all set n = n + 1 where ctid = (select ctid from event_totals_hubs_all limit 1)");
+    await pool.query("update event_totals_days_to set n = n + 1 where day = $1 and ctid = (select ctid from event_totals_days_to where day = $1 limit 1)", [HOUR.slice(0, 10)]);
+    assert.equal((await a.totals.usable()).copies, true, "copies in use before the repair");
+    assert.deepEqual(await mender.checkRecent(), [HOUR], "the wrong hour is recounted");
+    assert.ok(seenDuring.length > 0, "the repair compared the whole copies");
+    assert.ok(seenDuring.every(Boolean), "pages kept counting from the copies while they were compared");
+    const off = log.findIndex((q) => q.includes("set copies_built = false"));
+    const on = log.findIndex((q) => q.includes("set copies_built = true"));
+    const lastCompare = log.findLastIndex((q) => /copy_drift/.test(q) || q.includes("coalesce(a.n, 0) - coalesce(h.n, 0)"));
+    assert.ok(off > lastCompare, "copies switched off only after every comparison finished");
+    assert.ok(on > off, "copies switched back on after the differences were applied");
+    const between = log.slice(off + 1, on).filter((q) => !/^(begin|commit|rollback|lock table events, items)/.test(q));
+    assert.ok(
+      between.every((q) => /json_to_recordset/.test(q)),
+      `only the differences are written while the copies are off: ${between.filter((q) => !/json_to_recordset/.test(q)).join(" | ")}`,
+    );
+    assert.equal((await a.totals.usable()).copies, true, "copies in use again after the repair");
+    await same("copies mended; pages used them during the comparison");
+    console.log(`ok   copies used during the repair's comparison (${seenDuring.length} pieces), off only for ${between.length} write(s)`);
+  }
+
   // First use after the copies were added (or emptied): they are filled from the hourly tables, with saves
   // going on meanwhile, and counts use them only once filled.
   await pool.query("update event_totals_state set copies_built = false where id = 1");

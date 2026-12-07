@@ -18,6 +18,12 @@ import type { Pool, PoolClient } from "pg";
  * `copies_built` in the state row says the copies have been made equal to the hourly tables (on first use, after
  * each full rebuild, and again once a repair of the regular check has finished); until then counts add up the hourly rows.
  *
+ * Correctness rule while a repair mends the copies: pages keep counting from the copies during the comparison (minutes
+ * at millions of events, under page load), so they show the same numbers as before the check found them off; counts
+ * switch to adding up the hourly rows (exact, ~5x slower) only while the differences are being written (a few
+ * short transactions), then back to the mended copies. Measured at ~15M events: dashboards ~0.55 s during the
+ * comparison instead of ~2.5 s for its whole ~3.5 min.
+ *
  * `event_totals_state` says whether the totals can be trusted: anything that writes events behind the app's
  * back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes for that gen, pages count the
  * events directly (correct, just slow). A rebuild goes one day of history at a time; each day briefly holds
@@ -992,7 +998,11 @@ export class EventTotals {
    * without holding saves (hourDrift), and only the differences are applied, holding saves for those few rows.
    * Then the affected days' per-day rows and the all-time copies are compared with the corrected hourly rows
    * the same way (copyDrift; the all-time ones in paced pieces of one snapshot) and mended. Saves wait a few milliseconds, never for an hour's events or the whole
-   * history; counts add up the hourly rows until the copies are mended.
+   * history.
+   *
+   * Pages keep using the copies while they are compared (they show the numbers they showed before the check: the hour
+   * fixes change only the hourly rows); copies_built is set false only once the differences are known, for the
+   * short time they are being applied (fixRows), so dashboards add up the hourly rows for seconds, not minutes.
    */
   private async repair(lock: PoolClient, suspects: string[], copiesSuspect: boolean, sinceDay: string): Promise<string[]> {
     const found = new Set<string>();
@@ -1011,12 +1021,14 @@ export class EventTotals {
     if (copiesOff) {
       const started = Date.now();
       let longestHold = 0;
-      await this.pool.query("update event_totals_state set copies_built = false where id = 1");
       if (hours.length) {
         const off = await this.hourDrift(hours);
         longestHold = Math.max(longestHold, await this.fixRows(off, { hours }));
       }
+      // Compared while pages still count from the copies (see the class comment).
       const drift = await this.copyDrift(lock, [...days].sort());
+      // Counts stop using the copies only while the differences are applied (fixRows marks them usable again).
+      if (drift.some((d) => d.rows.length)) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
       longestHold = Math.max(longestHold, await this.fixRows(drift, { copiesBuilt: true }));
       console.log(
         `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
