@@ -30,6 +30,7 @@ import {
   HoldWatcher,
   PAGE_BOUND_SLACK_MS,
   PAGE_LIMITS,
+  PAGE_PHASE1_ROUNDS,
   PAGE_PHASE_MAX_MS,
   PAGE_READ_TIMEOUT_MS,
   assertReadWaits,
@@ -250,7 +251,7 @@ try {
 
   // Page reads still get connections and come back as fast as usual.
   const phase1: TimedSave[] = [];
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; round < PAGE_PHASE1_ROUNDS; round++) {
     const read = await readPages(PAGE_READ_TIMEOUT_MS);
     assert.deepEqual(read.results, want, "pages show the same numbers while the rebuilds wait");
     record(phase1, read);

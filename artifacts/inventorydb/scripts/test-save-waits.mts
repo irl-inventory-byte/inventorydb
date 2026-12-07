@@ -212,13 +212,17 @@ function limitParsing() {
   }
   // Page-load limits under which one of assertReadWaits' checks could never fire are refused too.
   const page = (limitExtraMs: number, momentMs: number, momentsAllowed: number) => ({ limitExtraMs, momentMs, momentsAllowed });
-  for (const ok of [page(3000, 5000, 1), page(9699, 129_999, 1), page(0, 301, 1), page(3000, 0, 0), page(3000, 300, 0)]) {
+  for (const ok of [page(3000, 5000, 1), page(9699, 29_999, 1), page(0, 301, 1), page(3000, 0, 0), page(3000, 300, 0)]) {
     assert.deepEqual(checkPageLimits(ok), ok);
   }
   for (const [limits, start] of [
     [page(9700, 5000, 1), "TEST_PAGE_LIMIT_EXTRA_MS=9700 must be below 9700"],
     [page(20_000, 5000, 1), "TEST_PAGE_LIMIT_EXTRA_MS=20000 must be below 9700"],
-    [page(3000, 130_000, 1), "TEST_PAGE_MOMENT_MS=130000 must be below 130000"],
+    // Phase 1 times only PAGE_PHASE1_ROUNDS rounds, so a moment limit it cannot reach is refused even though
+    // phase 2 (two minutes) could reach it.
+    [page(3000, 30_000, 1), "TEST_PAGE_MOMENT_MS=30000 must be below 30000: no slow moment in phase 1"],
+    [page(3000, 100_000, 1), "TEST_PAGE_MOMENT_MS=100000 must be below 30000: no slow moment in phase 1"],
+    [page(3000, 130_000, 1), "TEST_PAGE_MOMENT_MS=130000 must be below 30000"],
     [page(3000, 300, 1), "TEST_PAGE_MOMENT_MS=300 must be above 300 with TEST_PAGE_SLOW_MOMENTS=1"],
     [page(3000, 0, 2), "TEST_PAGE_MOMENT_MS=0 must be above 300 with TEST_PAGE_SLOW_MOMENTS=2"],
   ] as const) {
@@ -395,7 +399,8 @@ else if (mode?.startsWith("bad-")) {
   // Page-load limits that leave a page-load check unable to fire stop the run the same way, naming the variables.
   const contradictoryPages: [Record<string, string>, string][] = [
     [{ TEST_PAGE_LIMIT_EXTRA_MS: "10000" }, "TEST_PAGE_LIMIT_EXTRA_MS=10000 must be below 9700"],
-    [{ TEST_PAGE_MOMENT_MS: "600000" }, "TEST_PAGE_MOMENT_MS=600000 must be below 130000"],
+    [{ TEST_PAGE_MOMENT_MS: "600000" }, "TEST_PAGE_MOMENT_MS=600000 must be below 30000"],
+    [{ TEST_PAGE_MOMENT_MS: "40000" }, "TEST_PAGE_MOMENT_MS=40000 must be below 30000: no slow moment in phase 1"],
     [{ TEST_PAGE_MOMENT_MS: "200" }, "TEST_PAGE_MOMENT_MS=200 must be above 300 with TEST_PAGE_SLOW_MOMENTS=1"],
     [{ TEST_PAGE_MOMENT_MS: "0", TEST_PAGE_SLOW_MOMENTS: "3" }, "TEST_PAGE_MOMENT_MS=0 must be above 300 with TEST_PAGE_SLOW_MOMENTS=3"],
   ];
