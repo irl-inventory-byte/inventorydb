@@ -152,15 +152,31 @@ export function readLimit(name: string, raw: string | undefined, fallback: numbe
   return n;
 }
 
+/**
+ * Refuses limits that contradict each other. With the "slow" bound at or above the hard limit, any save slow
+ * enough to count as a slow moment has already failed the hard limit, so the slow-moment check could never
+ * catch anything and would silently do nothing.
+ */
+export function checkLimits<T extends { boundMs: number; limitMs: number }>(limits: T): T {
+  if (limits.boundMs >= limits.limitMs) {
+    throw new Error(
+      `TEST_SAVE_BOUND_MS=${limits.boundMs} must be below TEST_SAVE_LIMIT_MS=${limits.limitMs}: a save over the ` +
+        `slow bound would already be over the hard limit, so the slow-moment check could never catch anything ` +
+        `(lower TEST_SAVE_BOUND_MS or raise TEST_SAVE_LIMIT_MS; defaults are 2000 and 5000)`,
+    );
+  }
+  return limits;
+}
+
 /** The save-time limits every rebuild test uses (env overrides: TEST_SAVE_BOUND_MS, TEST_SAVE_LIMIT_MS, TEST_SLOW_MOMENTS). */
-export const SAVE_LIMITS = {
+export const SAVE_LIMITS = checkLimits({
   /** Saves over this are "slow"; overlapping slow saves are one slow moment. */
   boundMs: readLimit("TEST_SAVE_BOUND_MS", process.env.TEST_SAVE_BOUND_MS, 2000),
   /** No save may take longer than this, ever. */
   limitMs: readLimit("TEST_SAVE_LIMIT_MS", process.env.TEST_SAVE_LIMIT_MS, 5000),
   /** Slow moments tolerated per scenario. */
   momentsAllowed: readLimit("TEST_SLOW_MOMENTS", process.env.TEST_SLOW_MOMENTS, 1, true),
-};
+});
 
 /**
  * Prints every slow moment (with the rebuild holds behind it) and fails if a save went past the hard limit or

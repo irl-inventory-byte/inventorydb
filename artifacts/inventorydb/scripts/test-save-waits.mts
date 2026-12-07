@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { SAVE_LIMITS, assertSaveWaits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
+import { SAVE_LIMITS, assertSaveWaits, checkLimits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
 
 const save = (kind: string, start: number, ms: number): TimedSave => ({ kind, start, ms });
 const hold = (rebuild: string, from: number, to: number, waits: [string, number][] = [["DataFileWrite", 3]]): Hold => ({
@@ -149,7 +149,16 @@ function limitParsing() {
       `${name}=${raw} must be refused`,
     );
   }
-  console.log("ok   save-wait check: limit values parsed, typos refused");
+  // A slow bound at or above the hard limit would make the slow-moment check unable to catch anything.
+  assert.deepEqual(checkLimits({ boundMs: 4999, limitMs: 5000 }), { boundMs: 4999, limitMs: 5000 });
+  for (const [boundMs, limitMs] of [[5000, 5000], [6000, 5000], [2000, 1500], [0, 0]]) {
+    assert.throws(
+      () => checkLimits({ boundMs, limitMs }),
+      (err: Error) => err.message.startsWith(`TEST_SAVE_BOUND_MS=${boundMs} must be below TEST_SAVE_LIMIT_MS=${limitMs}`),
+      `bound ${boundMs} with limit ${limitMs} must be refused`,
+    );
+  }
+  console.log("ok   save-wait check: limit values parsed, typos and contradictory limits refused");
 }
 
 const mode = process.env.SAVE_WAITS_TEST_MODE;
@@ -202,5 +211,24 @@ else if (mode?.startsWith("bad-")) {
     }
   }
   console.log("ok   save-wait check: a typo in a limit stops the run with a clear message");
+  // A slow bound at or above the hard limit (set directly, or by lowering the limit under the default bound)
+  // stops the run naming both values, instead of leaving a slow-moment check that can never fail.
+  const contradictory: [Record<string, string>, string][] = [
+    [{ TEST_SAVE_BOUND_MS: "6000" }, "TEST_SAVE_BOUND_MS=6000 must be below TEST_SAVE_LIMIT_MS=5000"],
+    [{ TEST_SAVE_BOUND_MS: "5000" }, "TEST_SAVE_BOUND_MS=5000 must be below TEST_SAVE_LIMIT_MS=5000"],
+    [{ TEST_SAVE_LIMIT_MS: "1500" }, "TEST_SAVE_BOUND_MS=2000 must be below TEST_SAVE_LIMIT_MS=1500"],
+  ];
+  for (const [env, expected] of contradictory) {
+    const r = spawnSync(process.execPath, [...process.execArgv, self], {
+      env: { ...base, ...env, SAVE_WAITS_TEST_MODE: "bad-contradictory" },
+      encoding: "utf8",
+    });
+    const out = `${r.stdout}${r.stderr}`;
+    if (r.status === 0 || !out.includes(expected)) {
+      console.error(`save-wait check tests failed: ${JSON.stringify(env)} was not refused (exit ${r.status}):\n${out}`);
+      process.exit(1);
+    }
+  }
+  console.log("ok   save-wait check: a slow bound at or above the hard limit stops the run with a clear message");
   console.log("save-wait check tests passed");
 }
