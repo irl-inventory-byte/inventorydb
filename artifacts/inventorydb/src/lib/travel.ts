@@ -19,7 +19,7 @@ export function canEditTravelDesk(user: { email?: string | null }): boolean {
   return TRAVEL_DESK_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
 }
 
-/** Only this login may import bookings from the Travel Desk sheet (Excel upload or paste). */
+/** Only this login may upload the Travel Desk Excel file; the rest of the team can still add bookings and paste rows. */
 export const TRAVEL_IMPORT_EMAIL = "mjoshi@ailabs.instawork.com";
 
 export function canImportTravelSheet(user: { email?: string | null }): boolean {

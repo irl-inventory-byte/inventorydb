@@ -272,21 +272,22 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
         </form>
       </details>
 
-{canImportTravelSheet(user) && (
-            <details className={styles.box} open={saved === "import"}>
+      <details className={styles.box} open={saved === "import"}>
         <summary>Import from the Travel Desk sheet</summary>
         <p className={styles.muted}>
-          Upload the whole Travel Desk workbook as an Excel file (its Travel Log tab is read), or in the Google Sheet
+          {canImportTravelSheet(user) ? "Upload the whole Travel Desk workbook as an Excel file (its Travel Log tab is read), or in" : "In"} the Google Sheet
           select everything from the SL NO header row down (columns SL NO to ANDROID), copy, and paste it here.
           Importing again later adds new rows and updates rows that were edited in the sheet.
         </p>
         <form action={importTravelSheet} className={styles.form}>
+          {canImportTravelSheet(user) && (
+            <label className={styles.wide}>
+              Excel file (.xlsx)
+              <input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+            </label>
+          )}
           <label className={styles.wide}>
-            Excel file (.xlsx)
-            <input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
-          </label>
-          <label className={styles.wide}>
-            Or paste sheet rows
+            {canImportTravelSheet(user) ? "Or paste sheet rows" : "Sheet rows"}
             <textarea name="sheet" rows={8} className={styles.paste} />
           </label>
           <div>
@@ -294,7 +295,6 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
           </div>
         </form>
       </details>
-      )}
       </>)}
 
       <h2>Bookings ({shownBookings.length})</h2>

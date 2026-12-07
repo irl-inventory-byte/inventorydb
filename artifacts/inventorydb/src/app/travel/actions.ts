@@ -132,11 +132,11 @@ export async function deleteTravelRow(fd: FormData) {
  */
 export async function importTravelSheet(fd: FormData) {
   const user = await travelUser();
-  if (!canImportTravelSheet(user)) fail("Only Mihir Joshi can import bookings from the sheet.");
   // Either an uploaded Excel copy of the sheet (its Travel Log tab) or rows pasted from Google Sheets.
   const file = fd.get("file");
   let text = field(fd, "sheet");
   if (file instanceof File && file.size > 0) {
+    if (!canImportTravelSheet(user)) fail("Only Mihir Joshi can upload the Excel file. Paste the sheet rows instead.");
     let fromFile: string | null = null;
     try {
       fromFile = travelLogText(readXlsx(Buffer.from(await file.arrayBuffer())));
