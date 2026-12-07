@@ -5,10 +5,10 @@
 // Those applies are one multi-statement query, i.e. one transaction (like apply-schema.mts), so "create index
 // concurrently" or a non-idempotent statement ("create table" without "if not exists", an "add column" that
 // already exists) fails here.
-// Both are then repeated exactly the way scripts/post-merge.sh applies the file: psql -v ON_ERROR_STOP=1 -f, i.e.
-// statement by statement in autocommit, so a statement that only works inside a transaction block ("lock table",
-// "declare cursor", "set local" reliance, ...) or that fails halfway through the file is caught too. The psql
-// upgrade database is then applied once more (the next merge must also succeed on the upgraded database).
+// Both are then repeated exactly the way scripts/post-merge.sh applies the file: psql -1 -v ON_ERROR_STOP=1 -f, i.e.
+// through psql's own statement splitting and meta-command handling, as one transaction (a failure part-way through
+// rolls back the whole file instead of leaving a half-upgraded database). The psql upgrade database is then applied
+// once more (the next merge must also succeed on the upgraded database).
 // The scratch databases live next to DATABASE_URL's database and are dropped afterwards (skipped without one).
 // Compare against a specific version with SCHEMA_BASE_REF=<git ref> (default: the newest commit whose schema.sql
 // differs from the current file).
@@ -75,7 +75,7 @@ async function apply(db: string, sql: string, label: string): Promise<void> {
   }
 }
 
-/** Applies sql exactly like scripts/post-merge.sh: psql -q -v ON_ERROR_STOP=1 -c "set ..." -f <file>. */
+/** Applies sql exactly like scripts/post-merge.sh: psql -1 -q -v ON_ERROR_STOP=1 -c "set ..." -f <file>. */
 function applyWithPsql(db: string, sql: string, label: string): void {
   const dir = mkdtempSync(join(tmpdir(), "schema-check-"));
   const path = join(dir, "schema.sql");
@@ -83,14 +83,14 @@ function applyWithPsql(db: string, sql: string, label: string): void {
     writeFileSync(path, sql);
     execFileSync(
       "psql",
-      [urlFor(db), "-q", "-v", "ON_ERROR_STOP=1", "-c", "set client_min_messages = warning", "-f", path],
+      [urlFor(db), "-1", "-q", "-v", "ON_ERROR_STOP=1", "-c", "set client_min_messages = warning", "-f", path],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
     );
   } catch (err) {
     const e = err as Error & { stderr?: string; code?: string };
     if (e.code === "ENOENT") throw new Error(`${label}: psql is not installed (post-merge.sh needs it too)`);
     const msg = (e.stderr || e.message).trim().replaceAll(path, "schema.sql");
-    throw new Error(`${label} (psql -f, statement by statement): ${msg}`);
+    throw new Error(`${label} (psql -1 -f, as post-merge.sh): ${msg}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -155,15 +155,15 @@ try {
     console.error("check-schema: db/schema.sql would break existing databases:");
     for (const f of failures) console.error(`  - ${f}`);
     console.error(
-      "Every statement must be safe to re-run both inside one transaction and one by one (post-merge.sh uses psql -f):\n" +
+      "Every statement must be safe to re-run inside one transaction (tests and post-merge.sh's psql -1 -f both use one):\n" +
         "use \"if not exists\" / \"or replace\" / \"drop ... if exists\", guard data changes, never use\n" +
-        "\"create index concurrently\", and don't rely on a surrounding transaction (\"lock table\", \"set local\", cursors).",
+        "\"create index concurrently\", and never \"commit\" part-way through the file.",
     );
     process.exitCode = 1;
   } else {
     console.log(
       `check-schema: db/schema.sql applies twice to an empty database and upgrades the previous schema (${prev!.ref}),` +
-        " both in one transaction and statement by statement with psql -f (as post-merge.sh does)",
+        " both as one query and with psql -1 -f (as post-merge.sh does)",
     );
   }
 } finally {
