@@ -18,9 +18,12 @@ export interface FromFoOption {
  */
 export default function FromFoPicker({
   fos,
+  cities: allCities,
   defaultCity,
   defaultFrom,
 }: {
+  /** Every active city (from the hubs list). */
+  cities: string[];
   fos: FromFoOption[];
   defaultCity: string;
   defaultFrom: string;
@@ -28,7 +31,7 @@ export default function FromFoPicker({
   const router = useRouter();
   const city = defaultCity;
 
-  const cities = useMemo(() => [...new Set(fos.map((f) => f.city))].sort((a, b) => a.localeCompare(b)), [fos]);
+  const cities = allCities;
   const filtered = useMemo(() => fos.filter((f) => f.city === city), [fos, city]);
 
   const go = (params: Record<string, string>) =>

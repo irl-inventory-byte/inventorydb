@@ -32,11 +32,14 @@ export interface OverdueItem {
  */
 export default function FoToFoFields({
   fos,
+  cities: allCities,
   overdueItems,
   lockedCity,
   excludeId,
   receipts,
 }: {
+  /** Every active city (from the hubs list). */
+  cities: string[];
   fos: { id: string; name: string; city: string }[];
   overdueItems?: OverdueItem[];
   lockedCity?: string;
@@ -51,7 +54,7 @@ export default function FoToFoFields({
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const taRef = useRef<HTMLTextAreaElement>(null);
 
-  const cities = [...new Set(fos.map((f) => f.city))].sort((a, b) => a.localeCompare(b));
+  const cities = allCities;
   const fosInCity = fos.filter((f) => f.city === city && f.id !== excludeId);
 
   const toggleItem = (id: string, on: boolean) => {

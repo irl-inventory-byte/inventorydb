@@ -12,7 +12,7 @@ import FromFoPicker from "./FromFoPicker";
 import FoToFoFields, { type OverdueItem } from "./FoToFoFields";
 
 const HOUR = 60 * 60 * 1000;
-const RECEIPTS_SHOWN = 20;
+const RECEIPTS_SHOWN = 1; // only the latest receipt
 
 const ACTION_WORDS: Record<string, string> = {
   send: "Sent",
@@ -21,7 +21,7 @@ const ACTION_WORDS: Record<string, string> = {
 };
 
 /** Items held by this FO now, oldest first: date they got it, type, asset tag, city, hours held. */
-function heldItems(items: Item[], personId: string, hubs: Hub[]): OverdueItem[] {
+function heldItems(items: Item[], personId: string, hubs: Hub[], foCity: string): OverdueItem[] {
   const now = Date.now();
   const cityOf = new Map(hubs.map((h) => [h.hub_id, (h.city ?? "").trim() || h.name]));
   return items
@@ -39,7 +39,7 @@ function heldItems(items: Item[], personId: string, hubs: Hub[]): OverdueItem[] 
         id: i.item_id,
         type: ITEM_TYPE_LABELS[i.item_type as keyof typeof ITEM_TYPE_LABELS] ?? i.item_type ?? "SD card",
         tag: tag || i.item_id,
-        city: cityOf.get(i.hub) ?? i.hub,
+        city: (i.hub && cityOf.get(i.hub)) || i.hub || foCity,
         since: formatIst(i.updated_at),
         held: howLong(hours),
         hoursAgo: hours,
@@ -65,7 +65,12 @@ export default async function IcTransferPage({
     store.list("items"),
   ]);
 
-  const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
+  // A hub's city (falling back to its name), e.g. "Rig_team_BLR" → "Bangalore".
+  const hubName = new Map(hubs.map((h) => [h.hub_id, (h.city ?? "").trim() || h.name]));
+  // Every active city, for both city dropdowns (even cities with no FO yet).
+  const activeCities = [
+    ...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city ?? "").trim() || h.name)),
+  ].sort((a, b) => a.localeCompare(b));
 
   // Who's actually recording this transfer — the signed-in person's real name when they're linked to
   // a People row, falling back to their login email (e.g. an Admin with no People link).
@@ -86,10 +91,12 @@ export default async function IcTransferPage({
   const fromPerson = fromId ? people.find((p) => p.person_id === fromId && p.role === "fo") : undefined;
   // The city picked at the top fixes the "Send to" city too, even before an FO is chosen.
   const fromCity = fromPerson ? (hubName.get(fromPerson.hub) ?? fromPerson.hub) : fromCityFilter;
+  // An FO whose hub was switched off keeps their city in the list.
+  if (fromCity && !activeCities.includes(fromCity)) activeCities.push(fromCity);
 
   // Every item this FO holds now, oldest first, with how long they've had it (48h+ shows red).
   const overdueItems: OverdueItem[] | undefined = fromPerson
-    ? heldItems(items, fromPerson.person_id, hubs)
+    ? heldItems(items, fromPerson.person_id, hubs, fromCity ?? "")
     : undefined;
 
   // This FO's latest receipts (anything they sent or received), newest first.
@@ -98,7 +105,7 @@ export default async function IcTransferPage({
     : undefined;
   const receiptList = receipts && (
     <div className={styles.field}>
-      <label className={styles.label}>Receipts of this FO</label>
+      <label className={styles.label}>Latest receipt of this FO</label>
       <div className={styles.control} style={{ overflowX: "auto" }}>
         {receipts.rows.length === 0 ? (
           <p className={styles.hint}>No receipts for this FO yet.</p>
@@ -140,7 +147,7 @@ export default async function IcTransferPage({
             </table>
             {receipts.total > receipts.rows.length && (
               <p className={styles.hint}>
-                Showing the latest {receipts.rows.length} of {receipts.total}.{" "}
+                This FO has {receipts.total} receipts.{" "}
                 <Link href={`/handover/receipts?${new URLSearchParams({ q: fromPerson!.name })}`}>See all on Receipts</Link>
               </p>
             )}
@@ -172,10 +179,10 @@ export default async function IcTransferPage({
       <div className={styles.field}>
         <label className={styles.label}>From (field officer)</label>
         <div className={styles.control}>
-          <FromFoPicker fos={fos} defaultCity={fromCity} defaultFrom={fromPerson ? fromId : ""} />
+          <FromFoPicker fos={fos} cities={activeCities} defaultCity={fromCity} defaultFrom={fromPerson ? fromId : ""} />
           <p className={styles.hint}>
             {fromPerson
-              ? `Showing ${fromPerson.name}'s items below (red: held more than 48 hours), then their receipts.`
+              ? `Showing ${fromPerson.name}'s items below (red: held more than 48 hours), then their latest receipt.`
               : "Pick a city and FO to see their overdue items below — or skip this and type/scan item IDs directly."}
           </p>
         </div>
@@ -184,6 +191,7 @@ export default async function IcTransferPage({
       <form action={transferFoToFo} className={styles.form}>
         <FoToFoFields
           fos={fos}
+          cities={activeCities}
           overdueItems={overdueItems}
           lockedCity={fromCity || undefined}
           excludeId={fromPerson?.person_id}
