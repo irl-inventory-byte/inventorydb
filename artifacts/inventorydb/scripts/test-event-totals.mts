@@ -3,13 +3,22 @@
 // and that an hourly repair and a rebuild running at the same time (two server processes) count each event once.
 // The copies (all-time, per day) must always equal their hourly tables added up.
 // The regular check (checkRecent) reads in paced pieces, one statement at a time, and waits while pages queue.
+// Item type changes racing saves of the same items also leave receipts and the item summaries / rig leaderboard
+// equal to the events.
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import { holdingSaves } from "../src/lib/store/hold-saves";
 import { COPY_PAGING, DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
-import { foMatchesEvents, totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
+import {
+  foMatchesEvents,
+  receiptSideTablesInStep,
+  receiptsMatchEvents,
+  summariesMatchEvents,
+  totalsCopiesMatch,
+  totalsMatchEvents,
+} from "./kept-table-checks.js";
 import type { Pool } from "pg";
 
 if (!process.env.DATABASE_URL) {
@@ -672,6 +681,85 @@ try {
     await Promise.all(adders).finally(() => (stop = true));
     await Promise.all(flippers);
     await same("item types changed while events of the same items were saved");
+  }
+
+  // The same race for receipts (split by item type, refreshBatches) and the item summaries / rig leaderboard
+  // (summaries.typesChanged): types flip between rig, mobile and SD card (a row without item_type) while other
+  // saves add handovers of several of the same items, edit them and delete some. A later recount of an item (a
+  // person edit, a delete) would hide a wrong leaderboard, so each round ends with a last type change of every
+  // flipping item (to a non-rig type, then to its final type) that only races new handovers and edits that
+  // recount nothing: a note change, or a move to another receipt (neither takes the totals / field usage item
+  // locks). Three rounds, each ending with different final types.
+  {
+    const raceItems = Array.from({ length: 6 }, (_, k) => `TT-R${k}`);
+    const raceBatches = new Set<string>();
+    const types = ["mobile", "", "rig"];
+    for (let round = 0; round < 3; round++) {
+      await a.upsert("items", raceItems.map((id) => item(id, "rig")));
+      let adding = true; // first phase: everything at once
+      let flipping = true; // second phase: the last type changes
+      // Handovers of the second phase are the newest (minute 59, like saves happening now): a back-dated one
+      // recounts its rigs' leaderboard and would hide a wrong one.
+      const handover = (k: number) => {
+        const batch = `TT-RB${round}-${k}`;
+        raceBatches.add(batch);
+        return [0, 1, 2].map((j) => ev(`TT-RE${round}-${k}-${j}`, raceItems[(k + j * 2) % raceItems.length], {
+          batch_id: batch, occurred_at: at(k < 60 ? (k + j) % 59 : 59), to_id: `TT-P${1 + (k % 3)}`, to_person: `Person ${k % 3}`,
+        }));
+      };
+      const adders = Array.from({ length: 2 }, async (_, s) => {
+        for (let k = s; k < 60; k += 2) await a.append("events", handover(k));
+      });
+      const lateAdder = (async () => {
+        for (let k = 60; flipping; k++) await a.append("events", handover(k));
+      })();
+      const editors = Array.from({ length: 2 }, async (_, s) => {
+        for (let k = s; flipping; k += 2) {
+          const n = (await pool.query<{ event_id: string }>(
+            "select event_id from events where event_id like $1 order by event_id", [`TT-RE${round}-%`],
+          )).rows.map((r) => r.event_id);
+          if (!n.length) continue;
+          const id = n[(k * 7) % n.length];
+          const [, kk, jj] = /^TT-RE\d+-(\d+)-(\d+)$/.exec(id)!.map(Number);
+          const base = handover(kk)[jj];
+          const kind = adding ? k % 4 : k % 2;
+          if (kind === 0) await b.upsert("events", [{ ...base, note: `edit ${k}` }]);
+          else if (kind === 1) await b.upsert("events", [{ ...base, batch_id: `TT-RB${round}-${(kk + 1) % 60}`, note: `moved ${k}` }]);
+          else if (kind === 2) await b.upsert("events", [{ ...base, to_id: `TT-P${1 + (k % 2)}`, hub: k % 2 ? "TT-HUB2" : "TT-HUB" }]);
+          else await b.deleteRow("events", id);
+        }
+      });
+      const flippers = Array.from({ length: 2 }, async (_, s) => {
+        for (let k = s; adding; k += 2) {
+          const id = raceItems[k % raceItems.length];
+          // Two items stay rigs (so the leaderboard is never empty) but are still saved; the others flip.
+          await b.upsert("items", [item(id, k % raceItems.length < 2 ? "rig" : types[(k + round) % 3])]);
+        }
+      });
+      await Promise.all(adders).finally(() => (adding = false));
+      await Promise.all(flippers);
+      // The last type changes, one item at a time in two flippers, while new handovers and edits go on.
+      const finalType = (k: number) => types[(k + round) % 3];
+      await Promise.all([[2, 4], [3, 5]].map(async (ks) => {
+        for (const k of ks) {
+          await b.upsert("items", [item(raceItems[k], "mobile")]);
+          await b.upsert("items", [item(raceItems[k], finalType(k))]);
+        }
+      })).finally(() => (flipping = false));
+      await Promise.all([lateAdder, ...editors]);
+      const label = `round ${round + 1}: item types changed while handovers of the same items were saved, edited and deleted`;
+      await same(label);
+      const boardRows = await summariesMatchEvents(a, pool, label, "TT-", [["TT-P1"], ["TT-P2", "TT-P3"]]);
+      assert.ok(boardRows > 0, `${label}: leaderboard rows to compare`);
+      await receiptSideTablesInStep(pool, label);
+      for (const itemTypes of [undefined, ["rig"], ["mobile"], ["sd_card"], ["rig", "mobile"]]) {
+        const scope = `${label} ${JSON.stringify(itemTypes)}`;
+        const page = await receiptsMatchEvents(a, `${scope} receipts`, { itemTypes, pool: {}, batchIds: [...raceBatches], limit: 100_000, offset: 0 });
+        if (itemTypes?.length === 1) assert.ok(page.total > 0, `${scope}: receipts to compare`);
+        await receiptsMatchEvents(a, `${scope} receipts (search)`, { itemTypes, pool: {}, text: "tt-r", limit: 100_000, offset: 0 });
+      }
+      console.log(`ok   ${label}: receipts and item summaries (${boardRows} leaderboard rows) equal the events`);
+    }
   }
 
   // A note-only edit of a past handover leaves the totals rows and field usage alone, so a check-out of
