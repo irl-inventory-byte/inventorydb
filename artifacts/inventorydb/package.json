@@ -21,6 +21,7 @@
     "check:sheets": "node --env-file=.env.local --import tsx scripts/check-sheets.mts"
   },
   "dependencies": {
+    "@replit/connectors-sdk": "^0.7.0",
     "@vercel/analytics": "^2.0.1",
     "barcode-detector": "^3.2.2",
     "googleapis": "^182.0.0",
