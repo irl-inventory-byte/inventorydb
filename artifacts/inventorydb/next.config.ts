@@ -12,6 +12,10 @@ const nextConfig: NextConfig = {
     staleTimes: {
       dynamic: 0,
     },
+    // Travel Desk imports upload the whole Excel workbook (~0.6 MB today); the default limit is 1 MB.
+    serverActions: {
+      bodySizeLimit: "10mb",
+    },
   },
 };
 

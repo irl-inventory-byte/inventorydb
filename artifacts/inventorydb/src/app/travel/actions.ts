@@ -7,7 +7,8 @@ import { displayName } from "@/lib/actors";
 import { getStore } from "@/lib/store";
 import type { TravelBooking } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
-import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canUseTravelDesk, parseTravelSheet, sheetBookingId } from "@/lib/travel";
+import { readXlsx } from "@/lib/xlsx-read";
+import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canUseTravelDesk, parseTravelSheet, sheetBookingId, travelLogText } from "@/lib/travel";
 
 const day = z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "Pick a date.");
 const place = z.string().trim().min(1).max(120);
@@ -131,8 +132,20 @@ export async function deleteTravelRow(fd: FormData) {
  */
 export async function importTravelSheet(fd: FormData) {
   const user = await travelUser();
-  const text = field(fd, "sheet");
-  if (!text.trim()) fail("Paste the sheet rows first.");
+  // Either an uploaded Excel copy of the sheet (its Travel Log tab) or rows pasted from Google Sheets.
+  const file = fd.get("file");
+  let text = field(fd, "sheet");
+  if (file instanceof File && file.size > 0) {
+    let fromFile: string | null = null;
+    try {
+      fromFile = travelLogText(readXlsx(Buffer.from(await file.arrayBuffer())));
+    } catch {
+      fail("That file could not be read. Upload the sheet saved as Excel (.xlsx).");
+    }
+    if (!fromFile) fail("No Travel Log tab (with the SL NO, Date, Booking Done By header row) found in that file.");
+    text = fromFile!;
+  }
+  if (!text.trim()) fail("Upload the Excel file or paste the sheet rows first.");
   const parsed = parseTravelSheet(text);
   if (!parsed) fail("Include the header row (SL NO, Date, Booking Done By …) when you copy from the sheet.");
   if (!parsed!.length) fail("No booking rows found under the header row.");
@@ -145,6 +158,13 @@ export async function importTravelSheet(fd: FormData) {
   for (const { row, ...b } of parsed!) {
     const id = sheetBookingId(row);
     const old = have.get(id);
+    // An Excel file gives a linked cell's text only ("79"); keep the link saved from an earlier paste ("[79](https://…)").
+    if (old) {
+      for (const k of Object.keys(b) as (keyof typeof b)[]) {
+        const link = /^\[(.*)\]\((https?:[^)]+)\)$/.exec(old[k] ?? "");
+        if (link && link[1] === b[k]) b[k] = old[k];
+      }
+    }
     if (old && (Object.keys(b) as (keyof typeof b)[]).every((k) => old[k] === b[k])) continue;
     if (old) updated++;
     else added++;

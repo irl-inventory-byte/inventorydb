@@ -50,6 +50,9 @@ export const tidy = (v: string | undefined) => String(v ?? "").replace(/\s+/g, "
 
 /** "9/30/2026" (the sheet's month/day/year) → "2026-09-30"; "" when blank or not a date. */
 export function sheetDate(v: string): string {
+  // An uploaded Excel file gives dates as 2026-10-01T00:00:00+05:30.
+  const iso = tidy(v).match(/^([0-9]{4})-([0-9]{2})-([0-9]{2})(T|$)/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   const m = tidy(v).match(/^([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{4})$/);
   if (!m) return "";
   const [, mo, d, y] = m;
@@ -61,6 +64,23 @@ export function sheetDate(v: string): string {
 export function sheetAmount(v: string): string {
   const s = tidy(v).replace(/[,₹\s]/g, "");
   return /^[0-9]+(\.[0-9]+)?$/.test(s) ? s : "";
+}
+
+/**
+ * The Travel Log tab of an uploaded Excel copy of the Travel Desk sheet, as the same tab-separated text
+ * a copy-paste from Google Sheets gives (so parseTravelSheet reads both the same way, row numbers included).
+ * Picks the tab named "Travel Log", else the first tab with an SL NO / Date / Booking Done By header row.
+ */
+export function travelLogText(sheets: { name: string; values: string[][] }[]): string | null {
+  const hasHeader = (v: string[][]) =>
+    v.some((r) => /^sl\.? ?no$/i.test(tidy(r?.[0] ?? "")) && /^date$/i.test(tidy(r?.[1] ?? "")) && /booking/i.test(r?.[2] ?? ""));
+  const tab =
+    sheets.find((s) => /^travel ?log$/i.test(tidy(s.name)) && hasHeader(s.values)) ?? sheets.find((s) => hasHeader(s.values));
+  if (!tab) return null;
+  // A time typed on its own (7:40) comes out of Excel as 1899-12-30T07:40:00+05:30: show it as typed.
+  const cell = (c: string) =>
+    (c ?? "").replace(/[\t\r\n]+/g, " ").replace(/^1899-12-3[01]T0?([0-9]{1,2}):([0-9]{2}):00\+05:30$/, "$1:$2");
+  return tab.values.map((r) => (r ?? []).map(cell).join("\t")).join("\n");
 }
 
 /** One booking read from a pasted sheet row, without the record-keeping columns. */
