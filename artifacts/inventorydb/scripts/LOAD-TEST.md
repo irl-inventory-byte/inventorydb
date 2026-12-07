@@ -101,8 +101,48 @@ What this shows:
 - Before each lock try, a hold first waits for the saves writing at that moment by polling `pg_locks` (no lock
   request, so new saves are not queued behind it), then tries with the bounded waits. The final unlimited try can no
   longer queue saves behind a multi-second edit that was already running.
-- Not re-measured at 15M yet; expected: write phase = one hold (~0.4–1.2 s of queued saves once, instead of ~9 s),
-  dashboards unchanged at ~0.45 s through the repair.
+- Re-measured at 15M (next section): the write phase took 0.8 s with one hold, saves were blocked for ~40 ms, and
+  dashboards stayed at their idle ~0.5 s throughout. The expected ~0.4–1.2 s of queued saves did not happen: the
+  time went into the `pg_locks` wait, which queues nothing, and the first 25 ms try then got the lock.
+
+## Results (2026-12-07, 14.9M events): saves during a real repair, after the one-held-write change
+Same run as the section above: same corruption (an all-time row +7, an all-time hubs row −3, a bogus per-day row for
+today), three save loops (~4.1 saves/s) and two `/dashboard` loops, and timing logs added only to the build's copy of
+the hold. This setup took: multiply ~10 min; totals rebuild + copies fill 20 min, item summaries 11 min, field usage
+36 min (spans 13 min of it). The loops started while the field usage spans were still filling, so that stretch is a
+separate row. 5,141 saves and 5,426 dashboard loads, **none failed**. Afterwards all four copies equalled their
+hourly tables row by row, `copies_built` stayed true, and the bogus row was at 0. No hours were recounted, so the
+repair held saves only once.
+
+Save times in ms, counting each save in every window it overlaps:
+
+| Window | New: median / p90 / max | Edit: median / p90 / max | Dashboard median / p90 / max |
+|---|---|---|---|
+| Before, field usage spans still filling (10 min) | 644 / 1,936 / 18,484 | 800 / 3,537 / 33,938 | 0.66 s / 0.92 s / 10.3 s |
+| Before, quiet (11 min, incl. the daily and two-day checks) | 217 / 567 / 11,023 | 321 / 1,256 / 14,694 | 0.49 s / 0.70 s / 3.2 s |
+| Compare `event_totals_hubs_all` (14.4 s, 54 pieces) | 331 / 1,373 / 1,555 | 488 / 1,614 / 1,856 | 0.50 s / 0.73 s / 0.86 s |
+| Compare `event_totals_all` (96.4 s, 303 pieces, longest 0.7 s) | 279 / 664 / 8,047 | 341 / 1,311 / 9,379 | 0.51 s / 0.72 s / 1.85 s |
+| Writing the differences (0.8 s, copies stay on) | 724 / 820 / 820 (3) | 332 / 454 / 454 (2) | 0.67 s / — / 0.76 s (4) |
+| Whole repair (111.7 s) | 284 / 706 / 8,047 | 344 / 1,356 / 9,379 | 0.51 s / 0.73 s / 1.85 s |
+| After (4.5 min) | 262 / 662 / 10,462 | 373 / 1,514 / 14,468 | 0.51 s / 0.71 s / 2.8 s |
+
+The single hold, from the build's timing log:
+- It waited 705 ms in `pg_locks` for the saves already writing. This queues nothing. Two check-outs (724 and 820 ms)
+  were writing then. They had started before the repair's writes and finished before it asked for the lock, so the
+  repair did not slow them. They are the ones in the "Writing" row.
+- The first bounded try (25 ms) got the lock after 20 ms. The writes plus marking the copies usable took 18 ms, and
+  the whole try including the commit took 66 ms. In all, `held saves at most 771 ms`. That figure includes the
+  `pg_locks` wait, during which saves were not blocked.
+- The two saves that started while the lock was requested or held took 96 and 209 ms (normal times).
+- Before this change: four holds, each ending in an unlimited try that queued saves for 0.4–1.2 s, with the copies
+  off for 8.7 s. Saves then took 1.3–1.6 s (median) and dashboards ~2.5 s.
+
+What this shows:
+- **The write phase no longer slows saves or dashboards.** Saves were blocked for ~40 ms, not ~9 s, and dashboards
+  stayed at ~0.5 s for the whole repair (previously ~2.5 s during the write).
+- The comparison still adds ~50–150 ms to median saves, about as much as the earlier run. Saves in this run are
+  slower than in the earlier one across all windows, including before the repair.
+- Multi-second saves are still note edits of big past handovers (same before, during and after), not the repair.
 
 ### Later change: differences are written without holding saves
 - Bigger differences (a first fill of empty copies, the zero-row prune's deletes) still took one hold per 2,000-row
@@ -113,4 +153,5 @@ What this shows:
   save is writing (below the 1 s deadlock_timeout), then rolls back and retries. Chunks are sized by time (20–100 ms,
   100–2,000 rows). Saves of other rows never wait; a save of the same row waits at most one chunk.
 - Only a recount from the events (full rebuild, one day per hold) still holds saves.
-- Not re-measured at 15M yet; expected: no save queueing during a repair's, fill's or prune's writes.
+- The results just above measured the one-held-write version, before this change. This change has not been
+  re-measured at 15M yet; expected: no save queueing during a repair's, fill's or prune's writes.
