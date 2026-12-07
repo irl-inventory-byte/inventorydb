@@ -14,7 +14,12 @@
 //    means pieces keep holding saves too long. Every slow moment is printed with the rebuild holds that
 //    overlapped it (which table's rebuild, how long, what it was waiting on), so a failure says where the wait
 //    came from.
-// The holds are watched from a connection of its own (not the app's pool), polling pg_locks every ~25 ms.
+// The holds are watched from a connection of its own (not the app's pool), polling pg_locks every ~25 ms. A
+// "hold" is any granted lock on events or items in a mode that conflicts with a save's ROW EXCLUSIVE lock
+// (SHARE, SHARE ROW EXCLUSIVE, EXCLUSIVE, ACCESS EXCLUSIVE), not just holdingSaves' SHARE lock on events: a
+// rebuild that started holding saves another way (items only, or a stronger mode) must still show up next to
+// the slow moments it caused, rather than leaving them at "none seen". Holds that are not holdingSaves' usual
+// pair of SHARE locks say which locks they held.
 //
 // test-rebuilds-together.mts uses the same grouping for page reads (assertReadWaits): a shared-disk stall during
 // a rebuild piece slows one round of page reads just as it slows one save. There the watcher also records the
@@ -31,7 +36,15 @@ export interface TimedSave {
   ms: number;
 }
 
-/** One transaction of a rebuild that held saves (a SHARE lock on events), as seen by the watcher. */
+/**
+ * Lock modes on events / items that conflict with a save's ROW EXCLUSIVE lock: a transaction holding any of
+ * them on either table holds saves.
+ */
+export const SAVE_BLOCKING_MODES = ["ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"] as const;
+/** What holdingSaves takes (`lock table events, items in share mode`); other lock sets are named in describeHold. */
+const USUAL_LOCKS = ["events ShareLock", "items ShareLock"];
+
+/** One transaction that held saves (a save-blocking lock on events or items), as seen by the watcher. */
 export interface Hold {
   /** Which rebuild (REBUILD_LOCKS key name), or "" if the holder held no rebuild key. */
   rebuild: string;
@@ -41,8 +54,10 @@ export interface Hold {
   to: number;
   /** Wait events seen while holding, with how many samples each (blank = running). */
   waits: Map<string, number>;
-  /** Seen holding saves (a SHARE lock on events); false only for rebuild work recorded with `rebuildWork`. */
+  /** Seen holding saves (a save-blocking lock on events or items); false only for rebuild work recorded with `rebuildWork`. */
   holdsSaves: boolean;
+  /** The save-blocking locks seen, as "<table> <mode>" (e.g. "items ExclusiveLock"). */
+  locks: Set<string>;
 }
 
 const KEY_NAMES = new Map(Object.entries(REBUILD_LOCKS).map(([name, key]) => [String(key), name]));
@@ -92,31 +107,33 @@ export class HoldWatcher {
   private async sample(): Promise<void> {
     const t = performance.now();
     const { rows } = await this.client.query<{
-      pid: number; xs: string; ms: number; we: string; key: string | null; share: boolean;
+      pid: number; xs: string; ms: number; we: string; key: string | null; locks: string[];
     }>(
       `select a.pid, a.xact_start::text as xs, (extract(epoch from now() - a.xact_start) * 1000)::float8 as ms,
-              coalesce(a.wait_event_type || ':' || a.wait_event, '') as we, k.key, s.share
+              coalesce(a.wait_event_type || ':' || a.wait_event, '') as we, k.key, s.locks
        from pg_stat_activity a
-       cross join lateral (select exists (
-         select 1 from pg_locks l
-         where l.pid = a.pid and l.locktype = 'relation' and l.granted and l.mode = 'ShareLock'
-           and l.relation = 'events'::regclass) as share) s
+       cross join lateral (select coalesce(array_agg(c.relname || ' ' || l.mode order by c.relname, l.mode), '{}') as locks
+         from pg_locks l join pg_class c on c.oid = l.relation
+         where l.pid = a.pid and l.locktype = 'relation' and l.granted and l.mode = any($3::text[])
+           and l.database = (select oid from pg_database where datname = current_database())
+           and l.relation in ('events'::regclass, 'items'::regclass)) s
        cross join lateral (select (
          select k.objid::text from pg_locks k
          where k.pid = a.pid and k.locktype = 'advisory' and k.granted and k.objsubid = 1
            and k.objid::text = any($1::text[]) limit 1) as key) k
        where a.datname = current_database() and a.xact_start is not null and a.pid <> pg_backend_pid()
-         and (s.share or ($2::bool and k.key is not null))`,
-      [[...KEY_NAMES.keys()], !!this.opts.rebuildWork],
+         and (cardinality(s.locks) > 0 or ($2::bool and k.key is not null))`,
+      [[...KEY_NAMES.keys()], !!this.opts.rebuildWork, SAVE_BLOCKING_MODES],
     );
     for (const r of rows) {
       const id = `${r.pid}@${r.xs}`;
       let h = this.holds.get(id);
       if (!h) {
-        h = { rebuild: KEY_NAMES.get(r.key ?? "") ?? "", pid: r.pid, from: t - r.ms, to: t, waits: new Map(), holdsSaves: false };
+        h = { rebuild: KEY_NAMES.get(r.key ?? "") ?? "", pid: r.pid, from: t - r.ms, to: t, waits: new Map(), holdsSaves: false, locks: new Set() };
         this.holds.set(id, h);
       }
-      if (r.share) h.holdsSaves = true;
+      if (r.locks.length) h.holdsSaves = true;
+      for (const l of r.locks) h.locks.add(l);
       h.to = t;
       h.waits.set(r.we, (h.waits.get(r.we) ?? 0) + 1);
     }
@@ -127,7 +144,10 @@ const holdMs = (h: Hold) => h.to - h.from;
 export function describeHold(h: Hold): string {
   const waits = [...h.waits].sort((x, y) => y[1] - x[1]).map(([w, n]) => `${w || "running"}×${n}`).join(" ");
   const what = h.holdsSaves ? "held saves" : "worked (not holding saves)";
-  return `${h.rebuild || "(no rebuild key)"} ${what} ${Math.round(holdMs(h))} ms (${waits})`;
+  const locks = [...h.locks].sort();
+  const usual = !locks.length || (locks.length === USUAL_LOCKS.length && locks.every((l, i) => l === USUAL_LOCKS[i]));
+  const via = usual ? "" : ` via ${locks.join(" + ")}`;
+  return `${h.rebuild || "(no rebuild key)"} ${what}${via} ${Math.round(holdMs(h))} ms (${waits})`;
 }
 
 export function longestHold(holds: Hold[]): Hold | null {

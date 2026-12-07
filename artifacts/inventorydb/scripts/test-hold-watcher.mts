@@ -6,7 +6,9 @@
 // with pg_advisory_lock on its own connection, then a transaction from holdingSaves: `lock table events, items in
 // share mode`) and the watcher must report it with the right rebuild name and a duration close to the real one.
 // Also: a hold without a rebuild key is reported with no name; a key held without the SHARE lock, or a save's own
-// lock on events, is not a hold; two holds in a row on one connection are two holds.
+// lock on events, is not a hold; two holds in a row on one connection are two holds. And a rebuild that holds
+// saves some other way than holdingSaves (a lock on items only, or a stronger mode than SHARE on events) is still
+// reported, naming the locks it held, while locks that don't block saves (a read's, SELECT FOR UPDATE's) are not.
 import assert from "node:assert/strict";
 import pg from "pg";
 import { holdingSaves } from "../src/lib/store/hold-saves";
@@ -27,14 +29,25 @@ const watcher = new HoldWatcher(url);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const holdMs = (h: Hold) => h.to - h.from;
 
-/** Holds saves for ~HOLD_MS (sleeping in the server) as the app does, under `key` if given; returns the real span. */
-async function hold(key: number | null, client?: pg.PoolClient): Promise<{ from: number; to: number; pid: number }> {
+/**
+ * Holds saves for ~HOLD_MS (sleeping in the server) as the app does, under `key` if given; returns the real span.
+ * With `lockSql`, the transaction takes that lock instead of going through holdingSaves.
+ */
+async function hold(key: number | null, client?: pg.PoolClient, lockSql?: string): Promise<{ from: number; to: number; pid: number }> {
   const c = client ?? (await pool.connect());
   try {
     if (key !== null) await c.query("select pg_advisory_lock($1)", [key]);
     const pid = (await c.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0].pid;
     const from = performance.now();
-    await holdingSaves(c, (x) => x.query(`select pg_sleep(${HOLD_MS / 1000})`));
+    if (lockSql) {
+      await c.query("begin");
+      try {
+        await c.query(lockSql);
+        await c.query(`select pg_sleep(${HOLD_MS / 1000})`);
+      } finally {
+        await c.query("commit");
+      }
+    } else await holdingSaves(c, (x) => x.query(`select pg_sleep(${HOLD_MS / 1000})`));
     const to = performance.now();
     if (key !== null) await c.query("select pg_advisory_unlock($1)", [key]);
     return { from, to, pid };
@@ -74,6 +87,8 @@ try {
     const holds = await seen();
     assert.equal(holds.length, 1, `${name}: expected one hold, saw ${holds.map(describeHold).join("; ") || "none"}`);
     assertMatches(holds[0], real, name);
+    assert.deepEqual([...holds[0].locks].sort(), ["events ShareLock", "items ShareLock"], `${name}: locks seen`);
+    assert.doesNotMatch(describeHold(holds[0]), / via /, "holdingSaves' usual locks are not spelled out");
     console.log(`  ok: ${name} hold seen (${describeHold(holds[0])}; really ${Math.round(real.to - real.from)} ms)`);
   }
 
@@ -120,6 +135,45 @@ try {
       s.release();
     }
   }
+  // Holding saves another way than holdingSaves is still a hold, and says which locks it held.
+  for (const [lockSql, locks] of [
+    ["lock table items in share mode", ["items ShareLock"]],
+    ["lock table items in exclusive mode", ["items ExclusiveLock"]],
+    ["lock table events in exclusive mode", ["events ExclusiveLock"]],
+    ["lock table events in share row exclusive mode", ["events ShareRowExclusiveLock"]],
+    ["lock table events, items in access exclusive mode", ["events AccessExclusiveLock", "items AccessExclusiveLock"]],
+  ] as const) {
+    const real = await hold(REBUILD_LOCKS.receipts, undefined, lockSql);
+    const holds = await seen();
+    assert.equal(holds.length, 1, `${lockSql}: expected one hold, saw ${holds.map(describeHold).join("; ") || "none"}`);
+    assertMatches(holds[0], real, "receipts");
+    assert.deepEqual([...holds[0].locks].sort(), locks, `${lockSql}: locks seen`);
+    assert.match(describeHold(holds[0]), new RegExp(`^receipts held saves via ${locks.join(" \\+ ")} \\d+ ms`));
+    console.log(`  ok: ${lockSql} seen as a hold (${describeHold(holds[0])})`);
+  }
+
+  // Locks on events / items that don't block saves are not holds, even under a rebuild key.
+  {
+    const c = await pool.connect();
+    try {
+      await c.query("select pg_advisory_lock($1)", [REBUILD_LOCKS.receipts]);
+      for (const lockSql of [
+        "lock table events, items in access share mode",
+        "lock table events, items in row share mode",
+        "lock table events, items in share update exclusive mode",
+      ]) {
+        await c.query("begin");
+        await c.query(lockSql);
+        await sleep(150);
+        await c.query("commit");
+      }
+      await c.query("select pg_advisory_unlock($1)", [REBUILD_LOCKS.receipts]);
+      assert.deepEqual((await seen()).map(describeHold), [], "locks that let saves through are not holds");
+    } finally {
+      c.release();
+    }
+  }
+
   // With rebuildWork, a rebuild's transaction that does not hold saves is recorded too, marked as not holding.
   {
     const work = new HoldWatcher(url, { rebuildWork: true });

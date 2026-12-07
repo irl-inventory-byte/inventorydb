@@ -14,6 +14,7 @@ const hold = (rebuild: string, from: number, to: number, waits: [string, number]
   to,
   waits: new Map(waits),
   holdsSaves: true,
+  locks: new Set(["events ShareLock", "items ShareLock"]),
 });
 
 /** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
