@@ -6,10 +6,9 @@
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import type { PoolClient } from "pg";
-import { FO_COLS, FoCheckouts, READ_LOCK, foTypesSync, lockItems, type FoReadable } from "../src/lib/store/fo-checkouts";
-import { refreshSpans } from "../src/lib/store/fo-spans";
-import { typeSql } from "../src/lib/store/event-totals";
+import { FoCheckouts, READ_LOCK, foTypesSync, type FoReadable } from "../src/lib/store/fo-checkouts";
 import type { Row } from "../src/lib/schema";
+import { foMatchesEvents } from "./kept-table-checks.js";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-fo-checkouts: skipped (no DATABASE_URL)");
@@ -31,58 +30,7 @@ const item = (id: string, type = "sd_card"): Row => ({ item_id: id, item_type: t
 
 /** fo_checkouts rows of the test items equal what the events say, column by column. */
 async function same(label: string) {
-  const cols = FO_COLS.join(", ");
-  const res = await pool.query(
-    `with want as (
-       select c.event_id, c.item_id, c.occurred_at, c._seq as seq, c.to_id, c.to_person, c.hub, c.from_hub,
-         nx.occurred_at as next_at, nx._seq as next_seq
-       from events c left join lateral (
-         select n.occurred_at, n._seq from events n
-         where n.item_id = c.item_id and n.action <> 'correct' and (n.occurred_at, n._seq) > (c.occurred_at, c._seq)
-         order by n.occurred_at, n._seq limit 1) nx on true
-       where c.event_id like 'TF-%' and c.action = 'check_out' and c.status_after = 'with_fo'),
-     have as (select ${cols} from fo_checkouts where event_id like 'TF-%')
-     select count(*)::int as bad from (
-       (select * from want except all select * from have) union all (select * from have except all select * from want)) d`,
-  );
-  assert.equal(res.rows[0].bad, 0, `${label}: fo_checkouts differs from the events in ${res.rows[0].bad} rows`);
-  // fo_use_days of the test items equal fo_checkouts added up per day, item, FO and hub, with the item's
-  // current type and the open check-outs.
-  const days = await pool.query(
-    `with want as (
-       select substr(f.occurred_at, 1, 10) as day, f.item_id, f.to_id, f.to_person, f.hub, f.from_hub,
-         case when i.item_id is null then '' else ${typeSql("i")} end as item_type, count(*)::int as uses,
-         coalesce(sum(case when next_at is null then 0 else greatest(0, extract(epoch from (next_at::timestamptz - f.occurred_at::timestamptz))) end), 0)::float8 as secs,
-         (count(*) filter (where next_at is null))::int as open_n,
-         coalesce(sum(extract(epoch from f.occurred_at::timestamptz)) filter (where next_at is null), 0)::float8 as open_s
-       from fo_checkouts f left join items i on i.item_id = f.item_id where f.item_id like 'TF-%' group by 1, 2, 3, 4, 5, 6, 7),
-     have as (select day, item_id, to_id, to_person, hub, from_hub, item_type, uses, secs, open_n, open_s
-       from fo_use_days where item_id like 'TF-%' and uses <> 0)
-     select count(*)::int as bad from (
-       (select * from want except all select * from have) union all (select * from have except all select * from want)) d`,
-  );
-  assert.equal(days.rows[0].bad, 0, `${label}: fo_use_days differs from fo_checkouts in ${days.rows[0].bad} rows`);
-  // prev_d and fo_use_spans kept by the saves equal the same worked out afresh for the whole items.
-  const c = await pool.connect();
-  try {
-    await c.query("begin");
-    const ids = (await c.query("select item_id from fo_use_days where item_id like 'TF-%' union select item_id from fo_use_spans where item_id like 'TF-%'")).rows.map((r) => r.item_id);
-    await lockItems(c, ids);
-    const snap = `select 'd' as k, day || '|' || item_id || '|' || to_id || '|' || to_person || '|' || hub || '|' || from_hub || '|' || coalesce(prev_d::text, '-') as v
-        from fo_use_days where item_id like 'TF-%' and uses <> 0
-      union all select 's', concat_ws('|', item_id, lvl, start, item_type, uses, secs, open_n, open_s, pairs, gaps::text)
-        from fo_use_spans where item_id like 'TF-%'`;
-    await c.query(`create temp table kept on commit drop as ${snap}`);
-    await refreshSpans(c, ids.map((item_id) => ({ item_id, day: "" })));
-    const sp = await c.query(
-      `(select 'kept' as w, * from kept except all select 'kept', * from (${snap}) x)
-       union all (select 'fresh', * from (${snap}) x except all select 'fresh', * from kept) order by 3, 1 limit 6`,
-    );
-    assert.equal(sp.rowCount, 0, `${label}: prev_d / fo_use_spans differ from a fresh rebuild: ${JSON.stringify(sp.rows)}`);
-  } finally {
-    await c.query("rollback").catch(() => undefined);
-    c.release();
-  }
+  await foMatchesEvents(pool, label, "TF-");
   console.log(`ok   ${label}`);
 }
 

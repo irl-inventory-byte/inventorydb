@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
-import type { ReceiptPage, ReceiptQuery } from "../src/lib/store/backend";
+import type { ReceiptQuery } from "../src/lib/store/backend";
+import { receiptSideTablesInStep, receiptsMatchEvents } from "./kept-table-checks.js";
 import type { Row } from "../src/lib/schema";
 
 if (!process.env.DATABASE_URL) {
@@ -26,19 +27,8 @@ const SCOPES: (string[] | undefined)[] = [
   [],
 ];
 
-const norm = (p: ReceiptPage) => ({
-  total: p.total,
-  rows: p.rows.map((r) => `${r.head.event_id}|${r.head.batch_id}|${r.items}`),
-  groups: p.groups.map((g) => JSON.stringify(g)).sort(),
-});
-
 async function same(label: string, q: ReceiptQuery) {
-  const kept = await a.receipts(q);
-  const raw = await a.receiptsFromEvents(q);
-  assert.deepEqual(norm(kept), norm(raw), `${label}: receipts differ from the events`);
-  // Every column of the heads, too.
-  assert.deepEqual(kept.rows.map((r) => r.head), raw.rows.map((r) => r.head), `${label}: head columns differ`);
-  return kept;
+  return receiptsMatchEvents(a, label, q);
 }
 
 const ev = (id: string, batch: string, item: string, seqMin: number, extra: Partial<Row> = {}): Row => ({
@@ -56,21 +46,8 @@ async function cleanup() {
   for (const r of evs.rows) await a.deleteRow("events", r.event_id);
 }
 
-/** receipt_groups and receipt_search agree with receipt_heads (they are kept in the same statement). */
 async function sideTablesInStep(label: string) {
-  const keys = "type_bit, earlier, action, from_hub, hub, from_id, to_id, from_person, to_person";
-  const groups = await pool.query(
-    `select count(*)::int as n from (
-       (select ${keys}, n from receipt_groups where n <> 0 except select ${keys}, count(*)::int from receipt_heads group by ${keys})
-       union all
-       (select ${keys}, count(*)::int from receipt_heads group by ${keys} except select ${keys}, n from receipt_groups)) x`,
-  );
-  assert.equal(groups.rows[0].n, 0, `${label}: receipt_groups out of step`);
-  const search = await pool.query(
-    `select count(*)::int as n from receipt_heads h full join receipt_search s using (batch_id, type_bit)
-     where h.batch_id is null or s.batch_id is null`,
-  );
-  assert.equal(search.rows[0].n, 0, `${label}: receipt_search out of step`);
+  await receiptSideTablesInStep(pool, label);
 }
 
 /** The TT batches, every scope and a few filters. */

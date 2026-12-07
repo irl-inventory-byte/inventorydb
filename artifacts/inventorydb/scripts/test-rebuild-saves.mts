@@ -10,9 +10,11 @@
 // "server processes" at once) keeps getting through between the pieces: no save waits longer than SAVE_BOUND_MS
 // (default 2000 ms, env TEST_SAVE_BOUND_MS overrides), however the pieces interleave. It also checks the
 // rebuilds really overlapped (each finished pieces while all the others were still running) and that every
-// kept table is ready afterwards.
+// kept table is ready afterwards. After the all-four run, every kept table's contents are compared with a
+// from-scratch recount of the same events (kept-table-checks.ts, the per-table tests' checks): a save landing
+// between pieces of two rebuilds must not leave a row wrong while the table says it is ready.
 //
-// Seeds ~40,000 events in 20,000 batches over 45 days (enough for several receipts pieces and ~45 field usage
+// Seeds ~40,000 events in 20,000 batches and 2,000 rig QC results over 45 days (enough for several receipts pieces and ~45 field usage
 // pieces), written straight to the tables like a copy behind the app's back, so every kept table is marked
 // stale. Test rows use ids starting with TR- and are removed at the end (the kept tables are left marked stale,
 // which is what they are after rows are deleted behind the app's back; the scratch database is dropped anyway).
@@ -23,6 +25,14 @@ import { ItemSummaries } from "../src/lib/store/item-summaries";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { FoCheckouts } from "../src/lib/store/fo-checkouts";
 import type { Row } from "../src/lib/schema";
+import {
+  foMatchesEvents,
+  receiptSideTablesInStep,
+  receiptsMatchEvents,
+  summariesMatchEvents,
+  totalsCopiesMatch,
+  totalsMatchEvents,
+} from "./kept-table-checks.js";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-rebuild-saves: skipped (no DATABASE_URL)");
@@ -45,6 +55,7 @@ const text = (r: Record<string, unknown>): Row =>
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function cleanup() {
+  await pool.query("delete from qc_checks where check_id like 'TR-%'");
   await pool.query("delete from events where event_id like 'TR-%'");
   await pool.query("delete from items where item_id like 'TR-%'");
 }
@@ -60,23 +71,33 @@ async function markAllStale() {
 async function seed() {
   await pool.query(
     `insert into items (item_id, item_type, status, current_hub)
-     select 'TR-I' || k, (array['sd_card', 'rig', 'mobile', 'power_bank'])[k % 4 + 1], 'in_stock', 'TR-HUB'
+     select 'TR-I' || k, (array['sd_card', 'rig', 'mobile', 'power_bank'])[k / 2 % 4 + 1], 'in_stock', 'TR-HUB'
      from generate_series(1, ${ITEMS}) k`,
   );
-  // Two events per batch, one every ~194 s over 45 days, check-outs to an FO and returns alternating.
+  // Items' types go in pairs (TR-I2, TR-I3 rigs, ...), so every type is both checked out and returned.
+  // Two events per batch, one every ~194 s over 45 days, check-outs to an FO and returns from one alternating.
   await pool.query(
     `insert into events (event_id, batch_id, item_id, action, from_person, to_person, hub, status_after,
        occurred_at, recorded_at, recorded_by, note, from_id, to_id, from_hub)
      select 'TR-E' || bt || '-' || j, 'TR-B' || lpad(bt::text, 6, '0'), 'TR-I' || ((bt * 2 + j) % ${ITEMS} + 1),
        case when bt % 2 = 0 then 'check_out' else 'receive' end, 'Hub', 'Asha TR', 'TR-HUB',
-       case when bt % 2 = 0 then 'with_fo' else 'in_stock' end, t, t, 'tr@example.com', '', '', 'TR-P' || bt % 7, 'TR-HUB0'
+       case when bt % 2 = 0 then 'with_fo' else 'in_stock' end, t, t, 'tr@example.com', '',
+       case when bt % 2 = 0 then '' else 'TR-P' || bt % 7 end, 'TR-P' || bt % 7, 'TR-HUB0'
      from generate_series(1, ${BATCHES}) bt cross join generate_series(1, 2) j
      cross join lateral (select to_char((timestamptz '2026-10-20T00:00:00+05:30' + bt * interval '194 seconds')
        at time zone 'Asia/Kolkata', 'YYYY-MM-DD"T"HH24:MI:SS') || '+05:30' as t) x
      order by bt, j`,
   );
+  // QC results of rigs (for the rig leaderboard), spread over the same days.
+  await pool.query(
+    `insert into qc_checks (check_id, item_id, recorded_at, recorded_by, recorded_by_name, qc_status, comment)
+     select 'TR-Q' || g, 'TR-I' || (g * 8 % ${ITEMS} + 2), to_char((timestamptz '2026-10-20T00:00:00+05:30' + g * interval '1931 seconds')
+       at time zone 'Asia/Kolkata', 'YYYY-MM-DD"T"HH24:MI:SS') || '+05:30', 'qc@example.com', 'QC TR',
+       case when g % 3 = 0 then 'fail' else 'pass' end, ''
+     from generate_series(1, 2000) g`,
+  );
   await markAllStale();
-  await pool.query("analyze events, items");
+  await pool.query("analyze events, items, qc_checks");
 }
 
 interface Save {
@@ -231,12 +252,46 @@ async function scenario(label: string, which: Rebuild[], minPieces: number) {
   console.log(`ok   no save over ${SAVE_BOUND_MS} ms while ${label} rebuilt side by side`);
 }
 
+/**
+ * Every kept table equals a from-scratch recount of the events (all of them test rows, TR-): event totals (hourly)
+ * and their copies; fo_checkouts, fo_use_days and spans; item_latest, item_person_latest and the rig board;
+ * receipt heads (every column, item counts, filter choices for each login's item types) and their side tables.
+ * Also checks each table has rows, so an empty comparison cannot pass.
+ */
+async function keptTablesMatchEvents(label: string) {
+  for (const t of ["event_totals", "event_totals_all", "fo_checkouts", "fo_use_days", "fo_use_spans", "item_latest", "rig_board", "receipt_heads", "receipt_groups"]) {
+    const n = (await pool.query(`select count(*)::int as n from ${t}`)).rows[0].n;
+    assert.ok(n > 0, `${label}: ${t} has rows to compare`);
+  }
+  await totalsMatchEvents(pool, label);
+  await totalsCopiesMatch(pool, label);
+  console.log(`ok   ${label}: event totals and their copies equal a recount of the events`);
+  await foMatchesEvents(pool, label, "TR-");
+  console.log(`ok   ${label}: field usage (check-outs, day rows, spans) equals a recount of the events`);
+  const people = [["TR-P1"], ["TR-P2", "TR-P3"], ["TR-P0", "TR-P6"]];
+  const board = await summariesMatchEvents(a, pool, label, "TR-", people);
+  console.log(`ok   ${label}: item summaries and the rig board (${board} rows) equal the events`);
+  await receiptSideTablesInStep(pool, label);
+  const ALL = 10_000_000;
+  for (const itemTypes of [undefined, ["sd_card"], ["rig", "mobile"], ["power_bank"]]) {
+    const scope = `${label} ${JSON.stringify(itemTypes)}`;
+    const all = await receiptsMatchEvents(a, `${scope} receipts`, { itemTypes, pool: {}, limit: ALL, offset: 0 });
+    assert.ok(all.total > 0, `${scope}: receipts to compare`);
+    await receiptsMatchEvents(a, `${scope} receipts (dates)`, {
+      itemTypes, pool: {}, since: "2026-01-01T00:00:00+05:30", until: "2100-01-01T00:00:00+05:30", limit: ALL, offset: 0,
+    });
+    await receiptsMatchEvents(a, `${scope} receipts (search)`, { itemTypes, pool: {}, text: "tr-n", limit: ALL, offset: 0 });
+  }
+  console.log(`ok   ${label}: receipts equal the events`);
+}
+
 try {
   await cleanup();
   await seed();
   console.log(`ok   seeded ${BATCHES * 2} events in ${BATCHES} batches`);
   await scenario("receipts and field usage", [REBUILDS.receipts, REBUILDS.fieldUsage], 3);
   await scenario("all four kept tables", Object.values(REBUILDS), 3);
+  await keptTablesMatchEvents("after all four rebuilt alongside saves");
 } finally {
   for (const r of Object.values(REBUILDS)) r.setHook(null);
   await cleanup().catch((err) => console.error(`test-rebuild-saves: cleanup failed: ${err.message}`));

@@ -6,8 +6,9 @@
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { COPY_PAGING, DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES, typeSql } from "../src/lib/store/event-totals";
+import { COPY_PAGING, DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
+import { totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
 import type { Pool } from "pg";
 
 if (!process.env.DATABASE_URL) {
@@ -43,40 +44,12 @@ async function same(label: string, hours: string[] = [HOUR]) {
 }
 
 async function sameHour(label: string, HOUR: string, NEXT: string) {
-  for (const { table, cols } of TOTAL_TABLES) {
-    const src: Record<string, string> = {
-      item_type: `(case when i.item_id is null then '' else ${typeSql("i")} end)`,
-      recorded_by: "lower(e.recorded_by)",
-    };
-    const list = cols.join(", ");
-    const raw = cols.map((c) => `${src[c] ?? `e.${c}`} as ${c}`).join(", ");
-    const res = await pool.query(
-      `with r as (select ${raw}, count(*)::bigint as n from events e left join items i on i.item_id = e.item_id
-                  where e.occurred_at >= $1 and e.occurred_at < $2 group by ${cols.map((_, i) => i + 1).join(", ")}),
-            t as (select ${list}, sum(n)::bigint as n from ${table} where hour = $3 group by ${list} having sum(n) <> 0)
-       select count(*)::int as bad from r full join t using (${list}) where coalesce(r.n, 0) <> coalesce(t.n, 0)`,
-      [`${HOUR}:00:00+05:30`, `${NEXT}:00:00+05:30`, HOUR],
-    );
-    assert.equal(res.rows[0].bad, 0, `${label}: ${table} differs from the events of ${HOUR} in ${res.rows[0].bad} groups`);
-  }
+  await totalsMatchEvents(pool, label, { from: HOUR, to: NEXT });
 }
 
 /** Each copy equals its hourly table added up: over all time, or per day. */
 async function copiesSame(label: string) {
-  const copies = [
-    ...TOTAL_TABLES.map((t) => ({ source: t.table, table: t.all, day: false, cols: t.cols })),
-    ...DAY_TABLES.map((t) => ({ source: "event_totals", table: t.table, day: true, cols: t.cols })),
-  ];
-  for (const { source, table, day, cols } of copies) {
-    const list = [...(day ? ["day"] : []), ...cols].join(", ");
-    const sel = [...(day ? ["substr(hour, 1, 10) as day"] : []), ...cols].join(", ");
-    const res = await pool.query(
-      `with h as (select ${sel}, sum(n)::bigint as n from ${source} group by ${list} having sum(n) <> 0),
-            a as (select ${list}, n::bigint as n from ${table} where n <> 0)
-       select count(*)::int as bad from h full join a using (${list}) where coalesce(h.n, 0) <> coalesce(a.n, 0)`,
-    );
-    assert.equal(res.rows[0].bad, 0, `${label}: ${table} differs from ${source} in ${res.rows[0].bad} groups`);
-  }
+  await totalsCopiesMatch(pool, label);
 }
 
 async function cleanup() {

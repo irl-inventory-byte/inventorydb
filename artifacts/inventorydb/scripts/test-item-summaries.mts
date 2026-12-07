@@ -5,10 +5,8 @@
 // Test rows use ids starting with TS- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { LATEST_KINDS, summaryFor } from "../src/lib/store/item-summaries";
-import { fieldLeaderboard } from "../src/lib/rig-metrics";
-import type { Item, ItemEvent, QcCheck, Row } from "../src/lib/schema";
-import type { EventFilter, FieldBoardRow, LatestOptions } from "../src/lib/store/backend";
+import type { Row } from "../src/lib/schema";
+import { summariesMatchEvents } from "./kept-table-checks.js";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-item-summaries: skipped (no DATABASE_URL)");
@@ -17,12 +15,6 @@ if (!process.env.DATABASE_URL) {
 const pool = createPool(process.env.DATABASE_URL);
 const a = new PostgresBackend(pool); // two "server processes" sharing the database
 const b = new PostgresBackend(pool);
-// The private direct reads, to compare with.
-const raw = a as unknown as {
-  latestRaw(f: EventFilter, o: LatestOptions): Promise<Row[]>;
-  latestFromSummary(s: ReturnType<typeof summaryFor>, t?: string[], ids?: string[]): Promise<Row[]>;
-  fieldBoardRaw(ids: string[]): Promise<FieldBoardRow[]>;
-};
 
 const at = (day: number, min = 0) => `2020-01-${String(day).padStart(2, "0")}T10:${String(min).padStart(2, "0")}:00+05:30`;
 let n = 0;
@@ -41,45 +33,10 @@ const item = (id: string, type: string): Row => ({ item_id: id, item_type: type,
 
 const PEOPLE = [["TS-FO1"], ["TS-FO2", "TS-IM"], ["TS-H1"]];
 
-async function tsItems(): Promise<string[]> {
-  const res = await pool.query("select item_id from items where item_id like 'TS-%' order by 1");
-  return res.rows.map((r) => r.item_id);
-}
-
-const ids = (rows: Row[]) => rows.map((r) => `${r.item_id}=${r.event_id}${r.note ? `/${r.note}` : ""}`).sort();
-const board = (rows: FieldBoardRow[]) =>
-  rows.filter((r) => r.person_id.startsWith("TS-")).map((r) => JSON.stringify(r)).sort();
-
 /** Summaries give the same answers as the events, and the leaderboard the same as the in-memory rules. */
 async function same(label: string) {
-  const items = await tsItems();
-  for (const k of LATEST_KINDS) {
-    const f: EventFilter = k.statuses ? { statuses: [...k.statuses] } : {};
-    const o: LatestOptions = { by: k.by, first: k.first, itemIds: items };
-    const s = summaryFor(f, o);
-    assert.ok(s && "kind" in s && s.kind.kind === k.kind, `${k.kind} is answered by its summary`);
-    assert.deepEqual(ids(await raw.latestFromSummary(s, undefined, items)), ids(await raw.latestRaw(f, o)), `${label}: kind ${k.kind}`);
-    for (const t of [["rig"], ["mobile"]]) {
-      assert.deepEqual(
-        ids(await raw.latestFromSummary(s, t, items)),
-        ids(await raw.latestRaw({ ...f, itemTypes: t }, o)),
-        `${label}: kind ${k.kind}, ${t}`,
-      );
-    }
-  }
-  for (const people of PEOPLE) {
-    const f: EventFilter = { people };
-    const o: LatestOptions = { by: "time", itemIds: items };
-    assert.deepEqual(ids(await raw.latestFromSummary(summaryFor(f, o), undefined, items)), ids(await raw.latestRaw(f, o)), `${label}: people ${people}`);
-  }
-  const all = (await pool.query("select * from items where item_id like 'TS-%'")).rows as Item[];
-  const rigs = all.filter((i) => i.item_type === "rig").map((i) => i.item_id);
-  const fromRaw = board(await raw.fieldBoardRaw(rigs));
-  assert.deepEqual(board(await a.fieldBoard(rigs)), fromRaw, `${label}: leaderboard`);
-  const events = (await a.queryEvents({ itemIds: items })) as unknown as ItemEvent[];
-  const checks = (await pool.query("select * from qc_checks where check_id like 'TS-%' order by _seq")).rows as QcCheck[];
-  assert.deepEqual(board(fieldLeaderboard(all, events, checks)), fromRaw, `${label}: leaderboard in memory`);
-  console.log(`ok   ${label} (${fromRaw.length} leaderboard rows)`);
+  const rows = await summariesMatchEvents(a, pool, label, "TS-", PEOPLE);
+  console.log(`ok   ${label} (${rows} leaderboard rows)`);
 }
 
 async function cleanup() {
