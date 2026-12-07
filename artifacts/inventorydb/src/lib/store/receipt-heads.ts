@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { TABS } from "../schema";
 import { typeSql } from "./event-totals";
+import { REBUILD_LOCKS } from "./rebuild-locks";
 
 /**
  * Receipts kept ready, so the Receipts page does not look for the first event of every batch ever saved.
@@ -121,7 +122,7 @@ export async function refreshBatches(db: PoolClient, batchIds: Iterable<string>)
     "select distinct hashtext(b) & 63 as s from unnest($1::text[]) b order by s",
     [ids],
   );
-  for (const { s } of slots.rows) await db.query("select pg_advisory_xact_lock($1, $2)", [LOCK_KEY, s]);
+  for (const { s } of slots.rows) await db.query("select pg_advisory_xact_lock($1, $2)", [BATCH_LOCK_CLASS, s]);
   await db.query(refreshSql("e.batch_id = any($1)", "r.batch_id = any($1)"), [ids]);
 }
 
@@ -138,7 +139,10 @@ export interface ReceiptHeadsStatus {
   lastError: string;
 }
 
-const LOCK_KEY = 815_204_772; // advisory locks: one rebuild at a time (single key), and one save per batch (key, batch)
+/** One rebuild at a time across server processes; its own key, so other rebuilds run alongside (rebuild-locks.ts). */
+const LOCK_KEY = REBUILD_LOCKS.receipts;
+/** One save per batch: advisory lock (BATCH_LOCK_CLASS, batch slot), a two-int key apart from the single keys. */
+const BATCH_LOCK_CLASS = 815_204_772;
 const PIECE = 5000; // batches per rebuild piece
 
 export class ReceiptHeads {
@@ -226,10 +230,10 @@ export class ReceiptHeads {
         this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
         console.log(`[receipts] rebuilding ${pieces.length} pieces`);
         for (const [from, to] of pieces) {
-          await this.rebuildPiece(from, to);
+          await this.rebuildPiece(lock, from, to);
           this.progress.done++;
         }
-        await this.recountGroups();
+        await this.recountGroups(lock);
         const done = await this.pool.query(
           "update receipt_heads_state set built_gen = $1, built_at = $2 where id = 1 and gen = $1",
           [gen, new Date().toISOString()],
@@ -253,9 +257,8 @@ export class ReceiptHeads {
    * receipt_groups worked out again from receipt_heads (they stay in step through every save; this makes
    * sure, and drops groups that have no receipts left). Saves wait meanwhile (a few seconds at most).
    */
-  private async recountGroups(): Promise<void> {
+  private async recountGroups(client: PoolClient): Promise<void> {
     const keys = GROUP_COLS.join(", ");
-    const client = await this.pool.connect();
     try {
       await client.query("begin");
       await client.query("lock table events, items in share mode");
@@ -266,14 +269,11 @@ export class ReceiptHeads {
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
       throw err;
-    } finally {
-      client.release();
     }
   }
 
   /** Rows of the batches with ids in [from, to) (null = open). Saves wait meanwhile. */
-  private async rebuildPiece(from: string | null, to: string | null): Promise<void> {
-    const client = await this.pool.connect();
+  private async rebuildPiece(client: PoolClient, from: string | null, to: string | null): Promise<void> {
     try {
       await client.query("begin");
       await client.query("lock table events, items in share mode");
@@ -291,8 +291,6 @@ export class ReceiptHeads {
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
       throw err;
-    } finally {
-      client.release();
     }
   }
 }

@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
+import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import type { ReceiptPage, ReceiptQuery } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 
@@ -167,14 +168,33 @@ try {
   const four = await a.receipts({ pool: { batchIds: [] }, batchIds: ["TT-B4"], limit: 5, offset: 0 });
   assert.equal(four.rows[0]?.items, 16, "concurrent saves: 16 items in the batch");
 
-  // Written behind the app's back: the page reads the events until a rebuild.
-  await pool.query("delete from receipt_heads where batch_id = 'TT-B4'");
-  await ReceiptHeads.markStale(pool);
-  assert.equal(await a.receiptHeads.ready(), false, "stale after markStale");
-  const fallback = await a.receipts({ pool: { batchIds: [] }, batchIds: ["TT-B4"], limit: 5, offset: 0 });
-  assert.equal(fallback.rows[0]?.items, 16, "stale: read from the events");
-  await a.receiptHeads.rebuild();
-  assert.ok(await a.receiptHeads.ready(), "ready after the rebuild");
+  // Written behind the app's back: the page reads the events until a rebuild. Meanwhile the other kept tables'
+  // rebuilds hold their locks (as during a long rebuild after publishing): the receipts rebuild must not wait
+  // for them (each rebuild has its own lock key, rebuild-locks.ts).
+  const keys = Object.values(REBUILD_LOCKS);
+  assert.equal(new Set(keys).size, keys.length, "every rebuild has its own lock key");
+  const others = await pool.connect();
+  try {
+    for (const [name, key] of Object.entries(REBUILD_LOCKS)) {
+      if (name !== "receipts") await others.query("select pg_advisory_lock($1)", [key]);
+    }
+    await pool.query("delete from receipt_heads where batch_id = 'TT-B4'");
+    await ReceiptHeads.markStale(pool);
+    assert.equal(await a.receiptHeads.ready(), false, "stale after markStale");
+    const fallback = await a.receipts({ pool: { batchIds: [] }, batchIds: ["TT-B4"], limit: 5, offset: 0 });
+    assert.equal(fallback.rows[0]?.items, 16, "stale: read from the events");
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      a.receiptHeads.rebuild(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("receipts rebuild waited for another rebuild's lock")), 60_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    assert.ok(await a.receiptHeads.ready(), "ready after the rebuild, while the other rebuilds hold their locks");
+  } finally {
+    await others.query("select pg_advisory_unlock_all()").catch(() => undefined);
+    others.release();
+  }
   await sameTT("rebuilt");
 } finally {
   await cleanup();

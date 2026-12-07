@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { typeSql } from "./event-totals";
 import { refreshSpans } from "./fo-spans";
+import { REBUILD_LOCKS } from "./rebuild-locks";
 
 /**
  * Every FO check-out (an event with action check_out and status_after with_fo), with the time the item next
@@ -36,8 +37,11 @@ type Db = Pool | PoolClient;
 
 /** Advisory locks: (FO_LOCK_CLASS, hashtext(item_id)) per item while its rows are recomputed. */
 const FO_LOCK_CLASS = 81_520;
-/** One rebuild at a time across server processes (bigint key space, separate from the per-item locks). */
-const REBUILD_LOCK = 815_204_772;
+/**
+ * One rebuild at a time across server processes (bigint key space, separate from the per-item locks); its own
+ * key, so the other kept tables' rebuilds run alongside (rebuild-locks.ts).
+ */
+const REBUILD_LOCK = REBUILD_LOCKS.foCheckouts;
 /**
  * Held shared by a read from its look at fo_checkouts_state until its query has run (FoCheckouts.read), and
  * exclusively by the steps that replace tables a read may have picked (swapping the side copies in, starting
@@ -417,7 +421,7 @@ export class FoCheckouts {
         );
         if (st.rows[0]?.ok && this.skipIfReady) {
           // The day rows are fine: only the spans may need filling (once, after the update that added them).
-          if (!st.rows[0].spans) await this.buildSpans(Number(st.rows[0].gen));
+          if (!st.rows[0].spans) await this.buildSpans(lock, Number(st.rows[0].gen));
           return;
         }
         await this.pool.query("insert into fo_checkouts_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
@@ -446,17 +450,17 @@ export class FoCheckouts {
         const started = Date.now();
         this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
         console.log(`[fo checkouts] rebuilding ${pieces.length} pieces`);
-        await this.startNext(gen);
+        await this.startNext(lock, gen);
         for (const [from, to] of pieces) {
-          await this.rebuildPiece(from, to, gen);
+          await this.rebuildPiece(lock, from, to, gen);
           this.progress.done++;
           if (this.afterPiece) await this.afterPiece(this.progress.done, pieces.length);
         }
         // Statistics for the planner before reads use the new tables (it should pick the covering index).
         await this.pool.query(`analyze ${NEXT.checkouts}, ${NEXT.days}`);
-        const swapped = await this.swapIn(gen);
+        const swapped = await this.swapIn(lock, gen);
         // The swapped-in day rows have no prev_d yet: the spans (off since the swap) are filled again from them.
-        if (swapped) await this.buildSpans(gen);
+        if (swapped) await this.buildSpans(lock, gen);
         this.lastError = swapped ? "" : "Events were changed outside the app during the rebuild; it will run again.";
         console.log(`[fo checkouts] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${swapped ? "" : " (stale again)"}`);
       } finally {
@@ -477,7 +481,7 @@ export class FoCheckouts {
    * those items' locks (as saves do), so saves of other items carry on and later saves keep them up to date.
    * Marks the spans ready for `gen` unless the events were changed behind the app's back meanwhile.
    */
-  private async buildSpans(gen: number): Promise<void> {
+  private async buildSpans(client: PoolClient, gen: number): Promise<void> {
     const started = Date.now();
     const ids = (
       await this.pool.query<{ item_id: string }>(
@@ -491,7 +495,6 @@ export class FoCheckouts {
     for (let i = 0; i < ids.length; ) {
       const piece = ids.slice(i, i + size);
       const t0 = Date.now();
-      const client = await this.pool.connect();
       try {
         await client.query("begin");
         await lockItems(client, piece);
@@ -500,8 +503,6 @@ export class FoCheckouts {
       } catch (err) {
         await client.query("rollback").catch(() => undefined);
         throw err;
-      } finally {
-        client.release();
       }
       i += piece.length;
       this.progress.done = i;
@@ -515,10 +516,10 @@ export class FoCheckouts {
 
   /**
    * Run `fn` in a transaction that holds saves (events and items locked SHARE, the same order as saves), and
-   * with `replaces`, also reads that chose tables (READ_LOCK, see FoCheckouts.read).
+   * with `replaces`, also reads that chose tables (READ_LOCK, see FoCheckouts.read). Runs on `client`, the
+   * connection holding the rebuild lock, so a rebuild uses one pool connection (rebuild-locks.ts).
    */
-  private async held<T>(fn: (client: PoolClient) => Promise<T>, replaces = false): Promise<T> {
-    const client = await this.pool.connect();
+  private async held<T>(client: PoolClient, fn: (client: PoolClient) => Promise<T>, replaces = false): Promise<T> {
     try {
       await client.query("begin");
       await client.query("lock table events, items in share mode");
@@ -529,14 +530,12 @@ export class FoCheckouts {
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
       throw err;
-    } finally {
-      client.release();
     }
   }
 
   /** Fresh, empty side copies (any left by an interrupted rebuild are dropped); saves start keeping them. */
-  private async startNext(gen: number): Promise<void> {
-    await this.held(async (client) => {
+  private async startNext(lock: PoolClient, gen: number): Promise<void> {
+    await this.held(lock, async (client) => {
       for (const [live, next] of [[LIVE.checkouts, NEXT.checkouts], [LIVE.days, NEXT.days]]) {
         await client.query(`drop table if exists ${next}`);
         await client.query(`create table ${next} (like ${live} including all)`);
@@ -546,8 +545,8 @@ export class FoCheckouts {
   }
 
   /** Recompute the side copies' rows of check-outs whose occurred_at is in [from, to) (text bounds; null = open). */
-  private async rebuildPiece(from: string | null, to: string | null, gen: number): Promise<void> {
-    await this.held(async (client) => {
+  private async rebuildPiece(lock: PoolClient, from: string | null, to: string | null, gen: number): Promise<void> {
+    await this.held(lock, async (client) => {
       const params: string[] = [];
       const cond = (a: string) => {
         const c: string[] = [];
@@ -572,8 +571,8 @@ export class FoCheckouts {
    * one transaction holding saves. False (and the side copies dropped) when events were changed outside the
    * app since the rebuild began: it has to run again.
    */
-  private async swapIn(gen: number): Promise<boolean> {
-    return this.held(async (client) => {
+  private async swapIn(lock: PoolClient, gen: number): Promise<boolean> {
+    return this.held(lock, async (client) => {
       const cur = await client.query<{ gen: number }>("select gen from fo_checkouts_state where id = 1 for update");
       if (Number(cur.rows[0]?.gen) !== gen) {
         await client.query(`drop table if exists ${NEXT.checkouts}, ${NEXT.days}`);

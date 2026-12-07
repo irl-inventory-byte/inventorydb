@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { TABS } from "../schema";
 import type { EventFilter, LatestOptions } from "./backend";
+import { REBUILD_LOCKS } from "./rebuild-locks";
 import { boardAdded, recomputeBoard } from "./rig-board";
 
 /**
@@ -253,7 +254,8 @@ export interface SummariesStatus {
   lastError: string;
 }
 
-const LOCK_KEY = 815_204_772; // advisory lock: one rebuild at a time, across server processes
+// One rebuild at a time across server processes; its own key, so other rebuilds run alongside (rebuild-locks.ts).
+const LOCK_KEY = REBUILD_LOCKS.itemSummaries;
 // Items per rebuild piece: adjusted so a piece takes about a second (items differ a lot in how many events
 // they have), which keeps saves on those items from waiting long.
 const FIRST_CHUNK = 25;
@@ -351,7 +353,7 @@ export class ItemSummaries {
         for (let i = 0; i < ids.length; ) {
           const piece = ids.slice(i, i + chunk);
           const t = Date.now();
-          await this.rebuildPiece(piece);
+          await this.rebuildPiece(lock, piece);
           i += piece.length;
           this.progress.done = i;
           const ms = Date.now() - t;
@@ -378,8 +380,8 @@ export class ItemSummaries {
   }
 
   /** Recount some items' summaries, under their per-item locks (saves on other items carry on). */
-  private async rebuildPiece(itemIds: string[]): Promise<void> {
-    const client = await this.pool.connect();
+  private async rebuildPiece(client: PoolClient, itemIds: string[]): Promise<void> {
+    // On the connection holding the rebuild lock (rebuild-locks.ts): a rebuild uses one pool connection.
     try {
       await client.query("begin");
       // Big items' histories are sorted in memory rather than on disk.
@@ -389,8 +391,6 @@ export class ItemSummaries {
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
       throw err;
-    } finally {
-      client.release();
     }
   }
 }

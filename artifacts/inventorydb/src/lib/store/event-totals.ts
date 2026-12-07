@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { REBUILD_LOCKS } from "./rebuild-locks";
 
 /**
  * Running totals of the events table, so pages can count movements without reading millions of rows.
@@ -194,7 +195,7 @@ export interface TotalsStatus {
   lastRepair: string;
 }
 
-const LOCK_KEY = 815_204_771; // advisory lock: one rebuild at a time, across server processes
+const LOCK_KEY = REBUILD_LOCKS.eventTotals; // one rebuild at a time, across server processes (rebuild-locks.ts)
 const CHECK_EVERY_MS = 10 * 60_000;
 /**
  * Rows read per piece when comparing a whole copy with its hourly table (copyTableDrift): the first page's
