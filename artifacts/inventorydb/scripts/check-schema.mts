@@ -18,6 +18,10 @@
 // The scratch databases live next to DATABASE_URL's database and are dropped afterwards (skipped without one).
 // Versions: the newest SCHEMA_BASE_DEPTH (default 4) distinct earlier versions of schema.sql in git history, plus
 // SCHEMA_BASE_REF=<git ref> when given (e.g. the commit the published app was built from), checked first.
+// Each older-version database also gets a few known rows (items, a handover batch of events, a receipt edit and an
+// acknowledgment for that batch; after the copied sample) before the upgrade; afterwards every seeded row must still be there
+// with every column it had unchanged, and readable through the current schema (select * of the current columns).
+// So an upgrade that drops, rewrites or truncates existing data fails here, not only one that errors.
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -269,6 +273,166 @@ async function applyWithPsql(db: string, sql: string, label: string): Promise<vo
   }
 }
 
+// Representative rows seeded into each older-version database before upgrading it. Known columns get realistic
+// values (an upgrade that backfills may parse times or ids); every other text column gets a unique marker.
+// Tables missing from an older version are skipped; non-text columns are left to their defaults.
+const SEED_BATCH = "SEEDBATCH-0001";
+const KNOWN_ROWS: Record<string, Record<string, string>[]> = {
+  items: [1, 2, 3].map((k) => ({
+    item_id: `SEED-ITEM-${k}`,
+    item_type: k === 3 ? "rig" : "sd_card",
+    home_hub: "Seed Hub",
+    current_hub: "Seed Hub",
+    status: "with_fo",
+    current_holder: "Seed FO",
+    last_event_id: `SEED-EV-${k}`,
+    updated_at: `2026-01-0${k}T10:00:00.000+05:30`,
+    attributes: k === 3 ? '{"colour":"red"}' : "",
+  })),
+  // One handover batch: three items checked out to an FO.
+  events: [1, 2, 3].map((k) => ({
+    event_id: `SEED-EV-${k}`,
+    batch_id: SEED_BATCH,
+    item_id: `SEED-ITEM-${k}`,
+    action: "check_out",
+    from_person: "Seed Hub Lead",
+    to_person: "Seed FO",
+    hub: "Seed Hub",
+    status_after: "with_fo",
+    occurred_at: `2026-01-0${k}T10:00:00.000+05:30`,
+    recorded_at: `2026-01-0${k}T10:05:00.000+05:30`,
+    recorded_by: "seed@example.com",
+    note: `seed handover note ${k}`,
+    from_id: "SEED-LEAD",
+    to_id: "SEED-FO",
+    from_hub: "Seed Hub",
+  })),
+  receipt_edits: [
+    { edit_id: "SEED-EDIT-1", batch_id: SEED_BATCH, field: "note", old_value: "a", new_value: "b", edited_at: "2026-01-02T09:00:00.000+05:30" },
+  ],
+  acknowledgments: [
+    { ack_id: "SEED-ACK-1", batch_id: SEED_BATCH, action: "check_out", to_id: "SEED-FO", to_person: "Seed FO", item_count: "3", created_at: "2026-01-01T10:06:00.000+05:30" },
+  ],
+};
+
+type Seeded = { table: string; pk: string[]; rows: Map<string, Record<string, unknown>> };
+
+async function withClient<T>(db: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString: urlFor(db) });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+const q = (id: string) => `"${id.replaceAll('"', '""')}"`;
+const keyOf = (pk: string[], row: Record<string, unknown>) => JSON.stringify(pk.map((c) => row[c]));
+
+/** Reads the seeded rows (every column, as JSON) by primary key. */
+async function readSeeded(c: pg.Client, table: string, pk: string[], keys: string[]): Promise<Map<string, Record<string, unknown>>> {
+  const r = await c.query(
+    `select to_jsonb(t) as row from ${q(table)} t where jsonb_build_array(${pk.map((k) => `t.${q(k)}`).join(", ")}) = any($1::jsonb[])`,
+    [keys],
+  );
+  const out = new Map<string, Record<string, unknown>>();
+  for (const { row } of r.rows as { row: Record<string, unknown> }[]) out.set(keyOf(pk, row), row);
+  return out;
+}
+
+/** Inserts KNOWN_ROWS into the tables an older-version database has, and returns them as stored. */
+async function seed(db: string, label: string): Promise<Seeded[]> {
+  return withClient(db, async (c) => {
+    const out: Seeded[] = [];
+    await c.query("begin");
+    try {
+      for (const [table, rows] of Object.entries(KNOWN_ROWS)) {
+        const cols = (
+          await c.query(
+            `select column_name, data_type, is_identity, column_default is not null as has_default, is_nullable = 'YES' as nullable
+               from information_schema.columns where table_schema = 'public' and table_name = $1 order by ordinal_position`,
+            [table],
+          )
+        ).rows as { column_name: string; data_type: string; is_identity: string; has_default: boolean; nullable: boolean }[];
+        if (!cols.length) continue; // this older version has no such table yet
+        const pk = (
+          await c.query(
+            `select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+              where i.indrelid = $1::regclass and i.indisprimary order by array_position(i.indkey::int2[], a.attnum)`,
+            [`public.${q(table)}`],
+          )
+        ).rows.map((r) => r.attname as string);
+        if (!pk.length) throw new Error(`table ${table} has no primary key to find the seeded rows by`);
+        const keys: string[] = [];
+        for (const [i, values] of rows.entries()) {
+          const names: string[] = [];
+          const params: unknown[] = [];
+          for (const col of cols) {
+            if (col.is_identity === "YES") continue;
+            let v: unknown;
+            if (col.column_name in values) v = values[col.column_name];
+            else if (col.data_type === "text" || col.data_type === "character varying") v = `seed:${table}.${col.column_name}#${i + 1}`;
+            else if (col.has_default || col.nullable) continue;
+            else throw new Error(`no seed value for non-text column ${table}.${col.column_name} (${col.data_type})`);
+            names.push(q(col.column_name));
+            params.push(v);
+          }
+          const r = await c.query(
+            `insert into ${q(table)} (${names.join(", ")}) values (${params.map((_, j) => `$${j + 1}`).join(", ")}) returning to_jsonb(${q(table)}) as row`,
+            params,
+          );
+          keys.push(keyOf(pk, r.rows[0].row));
+        }
+        out.push({ table, pk, rows: await readSeeded(c, table, pk, keys) });
+      }
+      await c.query("commit");
+    } catch (err) {
+      await c.query("rollback").catch(() => {});
+      throw new Error(`${label}: ${(err as Error).message}`);
+    }
+    return out;
+  });
+}
+
+/** After an upgrade: every seeded row is still there, every column it had keeps its value, and select * works. */
+async function verifySeeded(db: string, seeded: Seeded[], label: string): Promise<string[]> {
+  return withClient(db, async (c) => {
+    const problems: string[] = [];
+    for (const { table, pk, rows } of seeded) {
+      const exists = (await c.query(`select to_regclass($1) is not null as ok`, [`public.${q(table)}`])).rows[0].ok;
+      if (!exists) {
+        problems.push(`${label}: table ${table} (with ${rows.size} existing row(s)) is gone`);
+        continue;
+      }
+      // Readable through the current schema: select every current column of the rows, as the app does.
+      await c.query(`select * from ${q(table)} limit 5`).catch((err) => {
+        problems.push(`${label}: reading ${table} failed: ${(err as Error).message}`);
+      });
+      let after: Map<string, Record<string, unknown>>;
+      try {
+        after = await readSeeded(c, table, pk, [...rows.keys()]);
+      } catch (err) {
+        problems.push(`${label}: reading the seeded ${table} rows failed: ${(err as Error).message}`);
+        continue;
+      }
+      for (const [key, before] of rows) {
+        const now = after.get(key);
+        if (!now) {
+          problems.push(`${label}: ${table} row ${key} was lost`);
+          continue;
+        }
+        for (const [col, v] of Object.entries(before)) {
+          if (!(col in now)) problems.push(`${label}: column ${table}.${col} was dropped (row ${key} had ${JSON.stringify(v)})`);
+          else if (JSON.stringify(now[col]) !== JSON.stringify(v))
+            problems.push(`${label}: ${table}.${col} of row ${key} changed from ${JSON.stringify(v)} to ${JSON.stringify(now[col])}`);
+        }
+      }
+    }
+    return problems;
+  });
+}
+
 const admin = new pg.Client({ connectionString: process.env.DATABASE_URL });
 await admin.connect();
 const tag = `${Date.now().toString(36)}_${process.pid}`;
@@ -316,9 +480,11 @@ try {
   }
   const upgradeChecks = prevs.map(async (prev, i) => {
     const { pgDb, psqlDb } = upgradeDbs[i];
+    let pgSeeded: Seeded[] = [];
     try {
       await apply(pgDb, prev.sql, `building schema version ${prev.ref}`);
       await seedInto(pgDb, sample, `schema version ${prev.ref}`);
+      pgSeeded = await seed(pgDb, `adding known rows to schema version ${prev.ref}`);
     } catch (err) {
       failures.push((err as Error).message);
       return;
@@ -334,13 +500,22 @@ try {
       }
       failures.push(`${(err as Error).message}${named ? `\n    ${named}` : ""}`);
     }
+    try {
+      failures.push(...(await verifySeeded(pgDb, pgSeeded, `known rows after upgrading from ${prev.ref}`)));
+    } catch (err) {
+      failures.push(`checking known rows after upgrading from ${prev.ref}: ${(err as Error).message}`);
+    }
     // The same upgrade, applied the way post-merge.sh does it (psql -1 -f), then once more
     // (the next merge must also succeed on the upgraded database).
     try {
       await applyWithPsql(psqlDb, prev.sql, `building schema version ${prev.ref}`);
       await seedInto(psqlDb, sample, `schema version ${prev.ref} (psql)`);
+      const seeded = await seed(psqlDb, `adding known rows to schema version ${prev.ref} (psql)`);
       await applyWithPsql(psqlDb, current, `upgrading a database built from schema version ${prev.ref}`);
       await applyWithPsql(psqlDb, current, `re-applying to the database upgraded from ${prev.ref}`);
+      failures.push(
+        ...(await verifySeeded(psqlDb, seeded, `known rows after upgrading from ${prev.ref} with psql -1 -f and re-applying`)),
+      );
     } catch (err) {
       failures.push((err as Error).message);
     }
@@ -367,14 +542,16 @@ try {
       "Every statement must be safe to re-run inside one transaction (tests and post-merge.sh's psql -1 -f both use one):\n" +
         "use \"if not exists\" / \"or replace\" / \"drop ... if exists\", guard data changes, never use\n" +
         "\"create index concurrently\", and never \"commit\" part-way through the file.\n" +
-        "A new constraint or unique index must first fix (or skip) existing rows that break it.",
+        "A new constraint or unique index must first fix (or skip) existing rows that break it.\n" +
+        "Existing rows must survive an upgrade unchanged: never drop a column or table that holds data, and never\n" +
+        "rewrite or delete existing rows (backfill only newly added columns).",
     );
     process.exitCode = 1;
   } else {
     console.log(
       `check-schema: db/schema.sql applies twice to an empty database and upgrades ${prevs.length} earlier version(s)` +
         ` holding ${seededRows} copied rows from ${seededTables} tables` +
-        ` (${prevs.map((p) => p.ref).join(", ")}), both as one query and with psql -1 -f (as post-merge.sh does)`,
+        ` (${prevs.map((p) => p.ref).join(", ")}) keeping their known rows intact, both as one query and with psql -1 -f (as post-merge.sh does)`,
     );
   }
 } finally {
