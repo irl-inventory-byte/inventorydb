@@ -162,18 +162,19 @@ export default function FoToFoFields({
           Send to (person)
         </label>
         <div className={styles.control}>
-          {lockedCity ? (
-            <p style={{ margin: "0 0 8px", fontWeight: 600 }}>
-              {lockedCity} <span className={styles.hint}>(fixed — same city as above)</span>
-            </p>
-          ) : (
+          {/* Same layout as "From (field officer)" above: city, then the FO's name (type to search). */}
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
             <select
               id="foRecipientCity"
               value={city}
+              // The city chosen at the top fixes this one.
+              disabled={!!lockedCity}
+              title={lockedCity ? "Same city as above" : undefined}
               onChange={(e) => {
                 setCity(e.target.value);
                 setRecipient("");
               }}
+              style={{ flex: "1 1 220px" }}
             >
               <option value="">Select a city</option>
               {cities.map((c) => (
@@ -182,18 +183,21 @@ export default function FoToFoFields({
                 </option>
               ))}
             </select>
-          )}
-          <SearchSelect
-            key={city}
-            name="recipient"
-            options={fosInCity}
-            value={recipient}
-            onChange={setRecipient}
-            placeholder={city ? "Type or pick a field officer" : "Pick a city first"}
-            disabled={!city}
-            required
-            ariaLabel="Send to field officer"
-          />
+            <div style={{ flex: "1 1 260px" }}>
+              <SearchSelect
+                key={city}
+                name="recipient"
+                options={fosInCity}
+                value={recipient}
+                onChange={setRecipient}
+                placeholder={city ? "Type or pick a field officer" : "Pick a city first"}
+                disabled={!city}
+                required
+                ariaLabel="Send to field officer"
+              />
+            </div>
+          </div>
+          {lockedCity && <p className={styles.hint}>City is fixed to {lockedCity}, the same as above.</p>}
           <p className={styles.hint}>Moves directly to this FO — happens immediately, no confirmation needed from either side.</p>
         </div>
       </div>
