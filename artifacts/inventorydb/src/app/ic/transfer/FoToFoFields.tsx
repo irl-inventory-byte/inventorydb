@@ -1,15 +1,18 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import styles from "../../handover/form.module.css";
 import SearchSelect from "./SearchSelect";
 
 export interface OverdueItem {
   id: string;
-  label: string; // "SD card · SanDisk Extreme"
+  type: string; // "SD card", "Mobile"…
+  tag: string; // Asset Tag, or the item ID when there is none
+  city: string;
   since: string; // formatted, e.g. "17 Nov 2026, 6:40 pm"
+  held: string; // "5 hours", "3 days"
   hoursAgo: number;
-  overdue: boolean; // held 48h+
+  overdue: boolean; // held 48h+ (shown in red)
 }
 
 /**
@@ -32,11 +35,14 @@ export default function FoToFoFields({
   overdueItems,
   lockedCity,
   excludeId,
+  receipts,
 }: {
   fos: { id: string; name: string; city: string }[];
   overdueItems?: OverdueItem[];
   lockedCity?: string;
   excludeId?: string;
+  /** The From FO's receipts, shown under their items. */
+  receipts?: ReactNode;
 }) {
   const [recipient, setRecipient] = useState("");
   const [pickedCity, setCity] = useState("");
@@ -87,57 +93,60 @@ export default function FoToFoFields({
               <>
                 <p className={styles.hint} style={{ marginBottom: 6 }}>
                   {overdueItems.length} item{overdueItems.length === 1 ? "" : "s"} currently with this FO
-                  ({overdueItems.filter((i) => i.overdue).length} held 48h+ with no hub submission). Tick
-                  the ones to move — they&apos;re added to Items below.
+                  ({overdueItems.filter((i) => i.overdue).length} in red: held more than 48 hours).
+                  Tick the ones to move — they&apos;re added to Items below.
                 </p>
                 <label style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6, fontWeight: 600 }}>
                   <input type="checkbox" checked={allChecked} onChange={() => toggleAll()} />
                   Select all
                 </label>
-                <div
-                  style={{
-                    border: "1px solid var(--border, #e2e8f0)",
-                    borderRadius: 8,
-                    maxHeight: 260,
-                    overflowY: "auto",
-                  }}
-                >
-                  {overdueItems.map((item) => (
-                    <label
-                      key={item.id}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        padding: "7px 10px",
-                        borderBottom: "1px solid var(--border, #e2e8f0)",
-                        fontSize: 13,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked.has(item.id)}
-                        onChange={(e) => toggleItem(item.id, e.target.checked)}
-                      />
-                      <span style={{ flex: 1 }}>
-                        <strong>{item.id}</strong> — {item.label}
-                        {item.overdue && (
-                          <span style={{ marginLeft: 6, fontSize: 11, fontWeight: 700, color: "#b91c1c" }}>
-                            OVERDUE
-                          </span>
-                        )}
-                      </span>
-                      <span className={styles.hint} style={{ whiteSpace: "nowrap" }}>
-                        since {item.since} ({Math.floor(item.hoursAgo)}h)
-                      </span>
-                    </label>
-                  ))}
+                <div style={{ maxHeight: 360, overflow: "auto", border: "1px solid var(--border, #e2e8f0)", borderRadius: 8 }}>
+                  <table className={styles.table}>
+                    <thead>
+                      <tr>
+                        <th aria-label="Select" />
+                        <th>Date</th>
+                        <th>Item type</th>
+                        <th>Item tag</th>
+                        <th>City</th>
+                        <th>Timeline</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {overdueItems.map((item) => {
+                        const red = item.overdue ? { color: "#b91c1c", fontWeight: 600 } : undefined;
+                        return (
+                          <tr
+                            key={item.id}
+                            style={item.overdue ? { background: "rgba(220,38,38,0.08)" } : undefined}
+                            title={item.overdue ? "Held more than 48 hours" : undefined}
+                          >
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Move ${item.tag}`}
+                                checked={checked.has(item.id)}
+                                onChange={(e) => toggleItem(item.id, e.target.checked)}
+                              />
+                            </td>
+                            <td style={{ whiteSpace: "nowrap", ...red }}>{item.since}</td>
+                            <td style={red}>{item.type}</td>
+                            <td style={red}>{item.tag}</td>
+                            <td style={red}>{item.city}</td>
+                            <td style={{ whiteSpace: "nowrap", ...red }}>{item.held}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </>
             )}
           </div>
         </div>
       )}
+
+      {receipts}
 
       <div className={styles.field}>
         <label className={styles.label} htmlFor="foScanned">
