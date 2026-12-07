@@ -389,8 +389,53 @@ function readPageLimit(name: string, fallback: number, whole = false): number {
   return readEnvNumber(name, process.env[name], fallback, { min: 0, whole, what: "page-load limit" });
 }
 
+/** test-rebuilds-together.mts gives up on a timed page read after this long (the read fails the run instead). */
+export const PAGE_READ_TIMEOUT_MS = 10_000;
+/** test-rebuilds-together.mts fails if the rebuilds run longer than this while page reads are timed. */
+export const PAGE_PHASE_MAX_MS = 120_000;
+/** Every page read's usual bound is three times its usual time plus this, so no bound is below it. */
+export const PAGE_BOUND_SLACK_MS = 300;
+
+/**
+ * Refuses page-load limits under which one of assertReadWaits' checks could never fire (the run would pass that
+ * check however slow pages got), naming the variables involved:
+ *  - a read over its bound + TEST_PAGE_LIMIT_EXTRA_MS must be possible before the read times out;
+ *  - a slow moment longer than TEST_PAGE_MOMENT_MS must fit in a phase (its time limit plus one last read);
+ *  - with slow moments tolerated (TEST_PAGE_SLOW_MOMENTS above 0), a moment must be able to stay within
+ *    TEST_PAGE_MOMENT_MS: every slow read is over its bound (at least 300 ms), so a moment limit at or below that
+ *    fails every slow moment, and neither the tolerated moments nor the per-read limit could ever come into play.
+ */
+export function checkPageLimits<T extends { limitExtraMs: number; momentMs: number; momentsAllowed: number }>(limits: T): T {
+  const { limitExtraMs, momentMs, momentsAllowed } = limits;
+  if (limitExtraMs + PAGE_BOUND_SLACK_MS >= PAGE_READ_TIMEOUT_MS) {
+    throw new Error(
+      `TEST_PAGE_LIMIT_EXTRA_MS=${limitExtraMs} must be below ${PAGE_READ_TIMEOUT_MS - PAGE_BOUND_SLACK_MS}: a read's ` +
+        `limit (its usual bound, at least ${PAGE_BOUND_SLACK_MS} ms, plus TEST_PAGE_LIMIT_EXTRA_MS) would be at or past ` +
+        `the ${PAGE_READ_TIMEOUT_MS} ms page-read timeout, so the per-read limit could never catch anything ` +
+        `(lower TEST_PAGE_LIMIT_EXTRA_MS; default 3000)`,
+    );
+  }
+  const longestMoment = PAGE_PHASE_MAX_MS + PAGE_READ_TIMEOUT_MS;
+  if (momentMs >= longestMoment) {
+    throw new Error(
+      `TEST_PAGE_MOMENT_MS=${momentMs} must be below ${longestMoment}: no slow moment can last that long (a phase of ` +
+        `page reads stops after ${PAGE_PHASE_MAX_MS} ms plus one last read of up to ${PAGE_READ_TIMEOUT_MS} ms), so the ` +
+        `moment-length check could never catch anything (lower TEST_PAGE_MOMENT_MS; default 5000)`,
+    );
+  }
+  if (momentsAllowed > 0 && momentMs <= PAGE_BOUND_SLACK_MS) {
+    throw new Error(
+      `TEST_PAGE_MOMENT_MS=${momentMs} must be above ${PAGE_BOUND_SLACK_MS} with TEST_PAGE_SLOW_MOMENTS=${momentsAllowed}: ` +
+        `every slow read takes over ${PAGE_BOUND_SLACK_MS} ms, so every slow moment would fail the moment-length check ` +
+        `and the ${momentsAllowed} tolerated slow moment(s) and TEST_PAGE_LIMIT_EXTRA_MS could never come into play ` +
+        `(raise TEST_PAGE_MOMENT_MS, or set TEST_PAGE_SLOW_MOMENTS=0 to fail on any slow read; defaults are 5000 and 1)`,
+    );
+  }
+  return limits;
+}
+
 /** The page-read limits of test-rebuilds-together.mts (env overrides: TEST_PAGE_LIMIT_EXTRA_MS, TEST_PAGE_MOMENT_MS, TEST_PAGE_SLOW_MOMENTS). */
-export const PAGE_LIMITS = {
+export const PAGE_LIMITS = checkPageLimits({
   /** No page read may take longer than its usual bound plus this, ever. */
   limitExtraMs: readPageLimit("TEST_PAGE_LIMIT_EXTRA_MS", 3000),
   /** A slow moment may not last longer than this (pages slow round after round is not one stall). */
@@ -399,7 +444,7 @@ export const PAGE_LIMITS = {
   gapMs: 150,
   /** Slow moments tolerated per phase. */
   momentsAllowed: readPageLimit("TEST_PAGE_SLOW_MOMENTS", 1, true),
-};
+});
 
 /**
  * Page reads' version of assertSaveWaits: `boundOf` is each read's usual bound. Prints every slow moment with what

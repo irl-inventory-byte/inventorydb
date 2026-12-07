@@ -26,7 +26,15 @@ import { ItemSummaries } from "../src/lib/store/item-summaries";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import type { Row } from "../src/lib/schema";
-import { HoldWatcher, PAGE_LIMITS, assertReadWaits, type TimedSave } from "./save-waits";
+import {
+  HoldWatcher,
+  PAGE_BOUND_SLACK_MS,
+  PAGE_LIMITS,
+  PAGE_PHASE_MAX_MS,
+  PAGE_READ_TIMEOUT_MS,
+  assertReadWaits,
+  type TimedSave,
+} from "./save-waits";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-rebuilds-together: skipped (no DATABASE_URL)");
@@ -156,7 +164,7 @@ try {
     times.forEach((t, i) => (usual[i] = Math.min(usual[i], t)));
   }
   // "Within the usual time": three times as long plus 300 ms of slack for a shared test machine.
-  const bound = usual.map((t) => Math.round(t * 3 + 300));
+  const bound = usual.map((t) => Math.round(t * 3 + PAGE_BOUND_SLACK_MS));
   console.log(`ok   usual page read times: ${PAGES.map(([n], i) => `${n} ${Math.round(usual[i])} ms`).join(", ")}`);
   // Each timed read, named with its usual time; boundOf finds its page's bound again.
   const pageOf = new Map<string, number>(PAGES.map(([n], i) => [`${n} (usual ${Math.round(usual[i])} ms)`, i]));
@@ -243,7 +251,7 @@ try {
   // Page reads still get connections and come back as fast as usual.
   const phase1: TimedSave[] = [];
   for (let round = 0; round < 3; round++) {
-    const read = await readPages(10_000);
+    const read = await readPages(PAGE_READ_TIMEOUT_MS);
     assert.deepEqual(read.results, want, "pages show the same numbers while the rebuilds wait");
     record(phase1, read);
   }
@@ -259,10 +267,10 @@ try {
   let rounds = 0;
   const slowest = PAGES.map(() => 0);
   const phase2: TimedSave[] = [];
-  const phase2Deadline = Date.now() + 120_000;
+  const phase2Deadline = Date.now() + PAGE_PHASE_MAX_MS;
   while (!done) {
     assert.ok(Date.now() < phase2Deadline, "the four rebuilds did not finish within 2 minutes");
-    const read = await readPages(10_000);
+    const read = await readPages(PAGE_READ_TIMEOUT_MS);
     read.times.forEach((t, i) => (slowest[i] = Math.max(slowest[i], t)));
     record(phase2, read);
     rounds++;
