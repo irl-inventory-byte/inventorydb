@@ -19,10 +19,13 @@
 // The scratch databases live next to DATABASE_URL's database and are dropped afterwards (skipped without one).
 // Versions: the newest SCHEMA_BASE_DEPTH (default 4) distinct earlier versions of schema.sql in git history, plus
 // SCHEMA_BASE_REF=<git ref> when given (e.g. the commit the published app was built from), checked first.
-// Each older-version database also gets a few known rows (items, a handover batch of events, a receipt edit and an
-// acknowledgment for that batch; after the copied sample) before the upgrade; afterwards every seeded row must still be there
-// with every column it had unchanged, and readable through the current schema (select * of the current columns).
-// So an upgrade that drops, rewrites or truncates existing data fails here, not only one that errors.
+// Each older-version database also gets known rows (after the copied sample) before the upgrade: realistic items, a
+// handover batch of events, a receipt edit and an acknowledgment for that batch, plus one row of generic marker values
+// in every other table that version has (people, users, qc_checks, travel_bookings, settings, ...), except the
+// app-maintained summary tables in SUMMARY_TABLES (rebuilt from events by the app, so an upgrade may refill them).
+// Afterwards every seeded row must still be there with every column it had unchanged, and readable through the
+// current schema (select * of the current columns). So an upgrade that drops, rewrites or truncates existing data in
+// any user-data table fails here, not only one that errors.
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -326,6 +329,39 @@ const KNOWN_ROWS: Record<string, Record<string, string>[]> = {
   ],
 };
 
+// Summary / bookkeeping tables the app maintains from events (and may rebuild or refill after an upgrade); not seeded.
+// Every other table gets a known row, so a new user-data table is covered without listing it anywhere.
+const SUMMARY_TABLES = new Set([
+  "event_totals",
+  "event_totals_hubs",
+  "event_totals_all",
+  "event_totals_hubs_all",
+  "event_totals_days_from",
+  "event_totals_days_to",
+  "event_totals_state",
+  "receipt_heads",
+  "receipt_search",
+  "receipt_groups",
+  "receipt_heads_state",
+  "fo_checkouts",
+  "fo_use_days",
+  "fo_use_spans",
+  "fo_checkouts_state",
+  "item_latest",
+  "item_person_latest",
+  "rig_board",
+  "rig_board_state",
+  "item_summary_state",
+]);
+
+/** A generic marker value for a column of a generic seeded row (undefined = leave it to its default). */
+function markerFor(table: string, col: string, type: string, i: number): unknown {
+  if (type === "text" || type === "character varying") return `seed:${table}.${col}#${i + 1}`;
+  if (type === "integer" || type === "bigint" || type === "smallint" || type === "numeric") return 4242 + i;
+  if (type === "boolean") return true;
+  return undefined;
+}
+
 type Seeded = { table: string; pk: string[]; rows: Map<string, Record<string, unknown>> };
 
 async function withClient<T>(db: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -352,13 +388,26 @@ async function readSeeded(c: pg.Client, table: string, pk: string[], keys: strin
   return out;
 }
 
-/** Inserts KNOWN_ROWS into the tables an older-version database has, and returns them as stored. */
+/**
+ * Inserts KNOWN_ROWS, and one generic marker row into every other non-summary table, into the tables an
+ * older-version database has, and returns them as stored.
+ */
 async function seed(db: string, label: string): Promise<Seeded[]> {
   return withClient(db, async (c) => {
     const out: Seeded[] = [];
     await c.query("begin");
     try {
-      for (const [table, rows] of Object.entries(KNOWN_ROWS)) {
+      const present = (
+        await c.query(
+          `select table_name as t from information_schema.tables
+            where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name`,
+        )
+      ).rows.map((r) => r.t as string);
+      const plan: [string, Record<string, string>[]][] = [
+        ...Object.entries(KNOWN_ROWS),
+        ...present.filter((t) => !(t in KNOWN_ROWS) && !SUMMARY_TABLES.has(t)).map((t): [string, Record<string, string>[]] => [t, [{}]]),
+      ];
+      for (const [table, rows] of plan) {
         const cols = (
           await c.query(
             `select column_name, data_type, is_identity, column_default is not null as has_default, is_nullable = 'YES' as nullable
@@ -383,16 +432,22 @@ async function seed(db: string, label: string): Promise<Seeded[]> {
             if (col.is_identity === "YES") continue;
             let v: unknown;
             if (col.column_name in values) v = values[col.column_name];
-            else if (col.data_type === "text" || col.data_type === "character varying") v = `seed:${table}.${col.column_name}#${i + 1}`;
-            else if (col.has_default || col.nullable) continue;
-            else throw new Error(`no seed value for non-text column ${table}.${col.column_name} (${col.data_type})`);
+            else v = markerFor(table, col.column_name, col.data_type, i);
+            if (v === undefined) {
+              if (col.has_default || col.nullable) continue;
+              throw new Error(`no seed value for column ${table}.${col.column_name} (${col.data_type}); add one in markerFor()`);
+            }
             names.push(q(col.column_name));
             params.push(v);
           }
-          const r = await c.query(
-            `insert into ${q(table)} (${names.join(", ")}) values (${params.map((_, j) => `$${j + 1}`).join(", ")}) returning to_jsonb(${q(table)}) as row`,
-            params,
-          );
+          const r = await c
+            .query(
+              `insert into ${q(table)} (${names.join(", ")}) values (${params.map((_, j) => `$${j + 1}`).join(", ")}) returning to_jsonb(${q(table)}) as row`,
+              params,
+            )
+            .catch((err) => {
+              throw new Error(`seeding a known ${table} row failed: ${(err as Error).message}`);
+            });
           keys.push(keyOf(pk, r.rows[0].row));
         }
         out.push({ table, pk, rows: await readSeeded(c, table, pk, keys) });
@@ -489,6 +544,7 @@ try {
       psqlDb: await createScratch(`schema_check_psql_upgrade_${i}_${tag}`),
     });
   }
+  let knownTables = 0; // most tables given known rows in any one older version
   const upgradeChecks = prevs.map(async (prev, i) => {
     const { pgDb, psqlDb } = upgradeDbs[i];
     let pgSeeded: Seeded[] = [];
@@ -496,6 +552,7 @@ try {
       await apply(pgDb, prev.sql, `building schema version ${prev.ref}`);
       await seedInto(pgDb, sample, `schema version ${prev.ref}`);
       pgSeeded = await seed(pgDb, `adding known rows to schema version ${prev.ref}`);
+      knownTables = Math.max(knownTables, pgSeeded.length);
     } catch (err) {
       failures.push((err as Error).message);
       return;
@@ -602,14 +659,15 @@ try {
         "\"create index concurrently\", and never \"commit\" part-way through the file.\n" +
         "A new constraint or unique index must first fix (or skip) existing rows that break it.\n" +
         "Existing rows must survive an upgrade unchanged: never drop a column or table that holds data, and never\n" +
-        "rewrite or delete existing rows (backfill only newly added columns).",
+        "rewrite or delete existing rows (backfill only newly added columns). A new summary table the app rebuilds from\n" +
+        "events (so an upgrade may refill it) belongs in SUMMARY_TABLES in scripts/check-schema.mts.",
     );
     process.exitCode = 1;
   } else {
     console.log(
       `check-schema: db/schema.sql applies twice to an empty database and upgrades ${prevs.length} earlier version(s)` +
         ` holding ${seededRows} copied rows from ${seededTables} tables` +
-        ` (${prevs.map((p) => p.ref).join(", ")}) keeping their known rows intact, both as one query and with` +
+        ` (${prevs.map((p) => p.ref).join(", ")}) keeping their known rows in ${knownTables} tables intact, both as one query and with` +
         " psql -1 -f (as post-merge.sh does, with its lock/statement timeouts); a merge gives up instead of waiting" +
         " on a busy events table",
     );
