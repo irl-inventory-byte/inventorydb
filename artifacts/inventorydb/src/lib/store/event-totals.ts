@@ -402,7 +402,7 @@ export class EventTotals {
         this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
         console.log(`[event totals] rebuilding ${pieces.length} pieces`);
         for (const [from, to] of pieces) {
-          await this.rebuildPiece(from, to);
+          await this.rebuildPiece(lock, from, to);
           this.progress.done++;
         }
         // The copies were kept equal to the hourly tables throughout; comparing them with the rebuilt hours
@@ -460,7 +460,7 @@ export class EventTotals {
     const drift: Drift = [];
     for (const c of COPIES) drift.push(await this.copyTableDrift(lock, c));
     const differ = drift.reduce((sum, d) => sum + d.rows.length, 0);
-    const longestHold = await this.fixRows(drift, { copiesBuilt: true });
+    const longestHold = await this.fixRows(lock, drift, { copiesBuilt: true });
     console.log(
       `[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, held saves at most ${longestHold} ms`,
     );
@@ -518,7 +518,7 @@ export class EventTotals {
         for (let i = 0; i < zero.length; i += FIX_CHUNK.rows) {
           await this.yieldToPages();
           const t = Date.now();
-          await this.holdingSaves(async (client) => {
+          await this.holdingSaves(lock, async (client) => {
             const del = await client.query(
               `delete from ${c.table} t
                using json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")})
@@ -542,8 +542,8 @@ export class EventTotals {
    * Recount the totals of events whose occurred_at is in [from, to) (text bounds; null = open). Saves wait
    * meanwhile: events and items are locked against writes, so no save lands half in the old totals.
    */
-  private async rebuildPiece(from: string | null, to: string | null): Promise<void> {
-    await this.holdingSaves((client) => this.recountRange(client, from, to));
+  private async rebuildPiece(lock: PoolClient, from: string | null, to: string | null): Promise<void> {
+    await this.holdingSaves(lock, (client) => this.recountRange(client, from, to));
   }
 
   /**
@@ -559,13 +559,17 @@ export class EventTotals {
    *
    * With saves always in flight (~4/s at 15M events) the bounded tries rarely succeed, so callers should hold
    * saves as few times as possible (fixRows writes small differences in one held transaction).
+   *
+   * Runs on `lock`, the connection holding the recount lock (every caller holds it), so a rebuild, fill, prune or
+   * repair uses one pool connection: after a fresh database all four kept-table rebuilds run side by side, each on
+   * one connection, leaving the rest of the small pool (createPool) for pages and saves (rebuild-locks.ts).
    */
-  private async holdingSaves(fn: (client: PoolClient) => Promise<void>): Promise<void> {
+  private async holdingSaves(lock: PoolClient, fn: (client: PoolClient) => Promise<void>): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const wait = HOLD_LOCK_WAITS[attempt];
-      await this.savesInFlightDone();
+      await this.savesInFlightDone(lock);
       try {
-        return await this.holdingSavesOnce(fn, wait);
+        return await this.holdingSavesOnce(lock, fn, wait);
       } catch (err) {
         if (wait === undefined || (err as { code?: string } | null)?.code !== "55P03") throw err;
       }
@@ -575,15 +579,16 @@ export class EventTotals {
   /**
    * Wait (at most SAVES_IN_FLIGHT_WAIT_MS) until the transactions writing to events or items right now have ended,
    * polling pg_locks instead of requesting a lock, so saves that start meanwhile are not queued. Later transactions
-   * of the same connections don't count (matched by virtual transaction id).
+   * of the same connections don't count (matched by virtual transaction id). Polls on `lock` (holdingSaves), so the
+   * wait takes no other pool connection.
    */
-  private async savesInFlightDone(): Promise<void> {
+  private async savesInFlightDone(lock: PoolClient): Promise<void> {
     const sql = `select pid, virtualtransaction as vx from pg_locks
                  where locktype = 'relation' and granted and pid <> pg_backend_pid()
                    and database = (select oid from pg_database where datname = current_database())
                    and relation in ('events'::regclass, 'items'::regclass) and mode = any($1)`;
     const inFlight = async () => {
-      const res = await this.pool.query<{ pid: number; vx: string }>(sql, [WRITE_MODES]);
+      const res = await lock.query<{ pid: number; vx: string }>(sql, [WRITE_MODES]);
       return new Set(res.rows.map((r) => `${r.pid}/${r.vx}`));
     };
     let waiting = await inFlight();
@@ -595,8 +600,11 @@ export class EventTotals {
     }
   }
 
-  private async holdingSavesOnce(fn: (client: PoolClient) => Promise<void>, lockWaitMs: number | undefined): Promise<void> {
-    const client = await this.pool.connect();
+  private async holdingSavesOnce(
+    client: PoolClient,
+    fn: (client: PoolClient) => Promise<void>,
+    lockWaitMs: number | undefined,
+  ): Promise<void> {
     try {
       await client.query("begin");
       if (lockWaitMs !== undefined) await client.query("select set_config('lock_timeout', $1, true)", [`${lockWaitMs}ms`]);
@@ -608,8 +616,6 @@ export class EventTotals {
     } catch (err) {
       await client.query("rollback").catch(() => undefined);
       throw err;
-    } finally {
-      client.release();
     }
   }
 
@@ -784,7 +790,7 @@ export class EventTotals {
         else if (rows.length) off.add(table);
       }
       if (!off.size) return; // a save moved things between the paced reads: nothing is actually wrong
-      const held = await this.fixRows(drift, { copiesBuilt: true });
+      const held = await this.fixRows(lock, drift, { copiesBuilt: true });
       mended = [...off].sort();
       this.lastRepair = `${new Date().toISOString()}: mended the copies of ${mended.join(", ")}`;
       console.warn(
@@ -1022,7 +1028,7 @@ export class EventTotals {
    * are held for FIX_CHUNK rows at a time, and since the copies are part-mended in between, counts stop using them
    * (copies_built false) until the last chunk marks them usable again. Nothing to write: no hold at all.
    */
-  private async fixRows(drift: Drift, opts: { hours?: string[]; copiesBuilt?: boolean }): Promise<number> {
+  private async fixRows(lock: PoolClient, drift: Drift, opts: { hours?: string[]; copiesBuilt?: boolean }): Promise<number> {
     type Part = { table: string; cols: string[]; rows: Record<string, string>[] };
     const chunks: Part[][] = [];
     let current: Part[] = [];
@@ -1054,7 +1060,7 @@ export class EventTotals {
       const last = k === chunks.length - 1;
       await this.yieldToPages();
       const t = Date.now();
-      await this.holdingSaves(async (client) => {
+      await this.holdingSaves(lock, async (client) => {
         for (const { table, cols, rows } of chunk) {
           const list = cols.join(", ");
           const pos = cols.map((_, i) => i + 1).join(", ");
@@ -1112,11 +1118,11 @@ export class EventTotals {
       let longestHold = 0;
       if (hours.length) {
         const off = await this.hourDrift(hours);
-        longestHold = Math.max(longestHold, await this.fixRows(off, { hours }));
+        longestHold = Math.max(longestHold, await this.fixRows(lock, off, { hours }));
       }
       // Compared while pages still count from the copies (see the class comment).
       const drift = await this.copyDrift(lock, [...days].sort());
-      longestHold = Math.max(longestHold, await this.fixRows(drift, { copiesBuilt: true }));
+      longestHold = Math.max(longestHold, await this.fixRows(lock, drift, { copiesBuilt: true }));
       console.log(
         `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
       );

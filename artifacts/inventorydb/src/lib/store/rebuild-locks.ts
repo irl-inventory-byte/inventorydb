@@ -6,9 +6,10 @@
  * fresh database or a layout change, while the Receipts page was served from the raw events meanwhile.
  *
  * Running them side by side is safe:
- *  - the item summaries, receipts and field usage rebuilds do their work on the connection that holds their
- *    key, so each uses one pool connection (as before, when the waiting ones each held a connection blocked
- *    on the shared key), leaving the rest of the small pool (createPool) for pages and saves;
+ *  - every rebuild (event totals included: its pieces, fills, prunes and repairs hold saves on its lock
+ *    connection) does its work on the connection that holds its key, so each uses one pool connection, leaving
+ *    at least half of the small pool (createPool) for pages and saves; scripts/test-rebuilds-together.mts checks
+ *    this with all four running at once, and that page reads still finish in their usual time;
  *  - the pieces that hold saves (`lock table events, items in share mode`: receipts, field usage) share that
  *    lock with each other, so they never wait for one another; saves wait for whichever piece is running,
  *    each piece being short. Item summaries lock only the items of their piece, like saves.

@@ -450,12 +450,13 @@ try {
   // events locked for writing for 800 ms; a real save started meanwhile goes through, and the held transaction
   // still runs once the slow save is done.
   const slowSave = await pool.connect();
+  const holder = await pool.connect(); // stands in for the recount lock's connection (holds run on it)
   try {
     await slowSave.query("begin");
     await slowSave.query("lock table events, items in row exclusive mode");
     const slowStart = performance.now();
     let heldAt = 0;
-    const holding = (a.totals as unknown as { holdingSaves(fn: () => Promise<void>): Promise<void> }).holdingSaves(async () => {
+    const holding = (a.totals as unknown as { holdingSaves(lock: unknown, fn: () => Promise<void>): Promise<void> }).holdingSaves(holder, async () => {
       heldAt = performance.now();
     });
     // The slow save ends on its own timer, so a save stuck behind the hold's request fails the check, not hangs.
@@ -477,6 +478,7 @@ try {
   } finally {
     await slowSave.query("rollback").catch(() => undefined);
     slowSave.release();
+    holder.release();
   }
   await same("save while a hold waited");
 
