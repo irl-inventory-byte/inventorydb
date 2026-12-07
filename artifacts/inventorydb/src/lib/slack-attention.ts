@@ -2,6 +2,7 @@ import { ReplitConnectors } from "@replit/connectors-sdk";
 import { getStore } from "@/lib/store";
 import { buildAttentionReport, howLong, loadAttentionFacts, type AttentionReport } from "@/lib/attention";
 import { istTimestamp } from "@/lib/time";
+import { formatMobile } from "@/lib/mobile";
 
 /**
  * Posts the Need attention list to one Slack channel, one message per city, at fixed IST times.
@@ -18,6 +19,8 @@ type Delayed = AttentionReport["delayed"][number];
 
 /** Rows per Slack message: long cities are split over several messages. */
 const ROWS_PER_MESSAGE = 50;
+/** Longest a cell can be; longer values are cut with an ellipsis so one long name can't stretch the table. */
+const MAX_CELL = 28;
 
 const pad = (v: string, w: number) => (v.length > w ? v.slice(0, w - 1) + "…" : v.padEnd(w));
 
@@ -46,20 +49,30 @@ export function cityMessages(
   const cities = [...byCity.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
   for (const [city, rows] of cities) {
     rows.sort((a, b) => a.person.localeCompare(b.person) || b.hours - a.hours || a.id.localeCompare(b.id));
-    const table = rows.map(
-      (r) =>
-        `${pad(`${r.person} (${r.role})`, 26)} | ${pad(mobileOfItem.get(r.id) || "—", 10)} | ${pad(r.type, 10)} | ${pad(assetTagOf.get(r.id) || r.id, 20)} | ${howLong(r.hours)}`,
-    );
-    const head = `${pad("FO/IFO", 26)} | ${pad("Contact", 10)} | ${pad("Item type", 10)} | ${pad("Asset Tag / ID", 20)} | Delay`;
-    const parts = Math.ceil(table.length / ROWS_PER_MESSAGE);
+    // City | FO/IFO | Contact | Item type | Asset Tag / ID | Delay, every column as wide as its longest
+    // value in the message, so the columns line up in Slack's fixed-width block.
+    const cells = rows.map((r) => [
+      city,
+      `${r.person} (${r.role})`,
+      mobileOfItem.get(r.id) ? formatMobile(mobileOfItem.get(r.id)!) : "-",
+      r.type,
+      assetTagOf.get(r.id) || r.id,
+      howLong(r.hours),
+    ]);
+    const head = ["City", "FO/IFO", "Contact", "Item type", "Asset Tag / ID", "Delay"];
+    const parts = Math.ceil(cells.length / ROWS_PER_MESSAGE);
     for (let i = 0; i < parts; i++) {
-      const chunk = table.slice(i * ROWS_PER_MESSAGE, (i + 1) * ROWS_PER_MESSAGE);
+      const chunk = cells.slice(i * ROWS_PER_MESSAGE, (i + 1) * ROWS_PER_MESSAGE);
+      const widths = head.map((h, c) => Math.min(MAX_CELL, Math.max(h.length, ...chunk.map((row) => row[c].length))));
+      const line = (row: string[]) => row.map((v, c) => pad(v, widths[c])).join(" | ").trimEnd();
+      const rule = widths.map((w) => "-".repeat(w)).join("-+-");
+      const tableText = [line(head), rule, ...chunk.map(line)].join("\n");
       const title =
         i === 0
           ? `*${city}* – ${rows.length} item${rows.length === 1 ? "" : "s"} with FO/IFO need attention (${when})`
           : `*${city}* (continued ${i + 1}/${parts})`;
       const link = i === parts - 1 && baseUrl ? `\n<${baseUrl}/attention?${new URLSearchParams({ city })}|Open in app>` : "";
-      out.push({ city, text: `${title}\n\`\`\`\n${head}\n${chunk.join("\n")}\n\`\`\`${link}` });
+      out.push({ city, text: `${title}\n\`\`\`\n${tableText}\n\`\`\`${link}` });
     }
   }
   return out;
