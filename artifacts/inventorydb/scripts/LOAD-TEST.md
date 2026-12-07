@@ -103,3 +103,14 @@ What this shows:
   longer queue saves behind a multi-second edit that was already running.
 - Not re-measured at 15M yet; expected: write phase = one hold (~0.4–1.2 s of queued saves once, instead of ~9 s),
   dashboards unchanged at ~0.45 s through the repair.
+
+### Later change: differences are written without holding saves
+- Bigger differences (a first fill of empty copies, the zero-row prune's deletes) still took one hold per 2,000-row
+  chunk, and under constant saving each hold ended in the unlimited try, so N chunks queued saves N times.
+- Repairs, fills and prunes now write their differences in short transactions that take only the rows' own locks
+  (`applyingDifferences`): a difference is an amount added to a row, as every save's change is, so the two commute,
+  and a prune's `delete ... and n = 0` re-reads each row under its lock. Each try waits at most 50–400 ms for a row a
+  save is writing (below the 1 s deadlock_timeout), then rolls back and retries. Chunks are sized by time (20–100 ms,
+  100–2,000 rows). Saves of other rows never wait; a save of the same row waits at most one chunk.
+- Only a recount from the events (full rebuild, one day per hold) still holds saves.
+- Not re-measured at 15M yet; expected: no save queueing during a repair's, fill's or prune's writes.

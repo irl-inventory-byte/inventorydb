@@ -34,7 +34,9 @@ import { REBUILD_LOCKS } from "./rebuild-locks";
  * saves (a few seconds at 5 lakh events a day) so no save is counted twice or missed.
  *
  * Locking: every save locks events and items (ROW EXCLUSIVE, see PostgresBackend.tx) before touching the
- * totals, and every recount locks them (SHARE) the same way, so they queue instead of deadlocking. Recounts
+ * totals, and every recount from the events (rebuildPiece) locks them (SHARE) the same way, so they queue instead
+ * of deadlocking. Differences found by a repair, a fill or a prune are applied without that lock (applyingDifferences:
+ * they add to rows as saves do, under the rows' own locks). Recounts
  * (full rebuilds and the hourly repairs of checkRecent) also take one advisory lock, so only one recount runs
  * at a time across server processes: two overlapping recounts could otherwise add the same events twice.
  *
@@ -211,10 +213,18 @@ export const COPY_PAGING = { first: 10_000, min: 1_000, max: 40_000 };
 /** Rows of a copy read per piece when looking for its zero rows (pruneNow). */
 const PRUNE_PAGE = 20_000;
 /**
- * Differing rows applied per transaction that holds saves (fixRows, pruneNow): a few milliseconds each. Mutable only
- * so tests can force several chunks.
+ * Most differing rows applied per transaction (fixRows, pruneNow): a few milliseconds each. Bigger differences are
+ * split into chunks sized by time (chunkSizer). Mutable only so tests can force several chunks.
  */
 export const FIX_CHUNK = { rows: 2_000 };
+/**
+ * Writing differences without holding saves (applyingDifferences): how long each try waits for a row a save is
+ * writing (ms), the last value repeating. All below Postgres's deadlock_timeout (1 s), so when a try and a save wait
+ * for each other, the try gives up first and the save is rarely the one rolled back. Tries go on for at most
+ * APPLY_GIVE_UP_MS, then the error is shown (the next check tries again).
+ */
+const APPLY_LOCK_WAITS: readonly number[] = [50, 100, 200, 400];
+const APPLY_GIVE_UP_MS = 120_000;
 /**
  * How long a transaction that holds saves (holdingSaves) waits for the saves already writing, per try (ms); after
  * these it waits without limit. Saves arriving meanwhile queue behind the request, so this bounds their extra wait.
@@ -455,8 +465,8 @@ export class EventTotals {
    * Make every copy equal to its hourly rows added up, and mark the copies filled. Under the recount lock
    * (caller; `lock` is its connection). Nothing is refilled while saves wait: each copy is compared with its hourly
    * table without holding saves, in paced pieces of one snapshot (copyTableDrift: a save moves a copy and its
-   * hourly table together, so the difference holds), and only the differing rows are applied, holding saves a
-   * chunk of rows at a time (fixRows). Until then counts add up the hourly rows (copies_built false).
+   * hourly table together, so the difference holds), and only the differing rows are applied, a chunk of rows per
+   * short transaction that never holds saves (fixRows). Until then counts add up the hourly rows (copies_built false).
    */
   private async fillCopiesNow(lock: PoolClient): Promise<void> {
     const started = Date.now();
@@ -465,7 +475,7 @@ export class EventTotals {
     const differ = drift.reduce((sum, d) => sum + d.rows.length, 0);
     const longestHold = await this.fixRows(lock, drift, { copiesBuilt: true });
     console.log(
-      `[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, held saves at most ${longestHold} ms`,
+      `[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, longest write ${longestHold} ms (saves not held)`,
     );
   }
 
@@ -490,14 +500,16 @@ export class EventTotals {
 
   /**
    * Under the recount lock (`lock` is its connection): each copy is read a page of its primary key at a time, without
-   * holding saves, in paced pieces that give way to page loads; the zero rows of a page are then deleted holding saves
-   * for at most FIX_CHUNK rows at a time (milliseconds), and only if still zero then: a save that moved a row off
-   * zero after it was read has committed (saves wait for the hold), so the row is kept.
+   * holding saves, in paced pieces that give way to page loads; the zero rows of a page are then deleted in short
+   * transactions (time-sized chunks of at most FIX_CHUNK rows) without holding saves, and only if still zero then: the
+   * delete re-reads each row under its row lock, so a row a save moved off zero (committed, or still writing: the
+   * delete waits for it) is kept, and a save that adds to a row deleted meanwhile inserts it again (on conflict).
    */
   private async pruneNow(lock: PoolClient): Promise<number> {
     const started = Date.now();
     let removed = 0;
     let longestHold = 0;
+    const sizer = chunkSizer();
     for (const c of COPIES) {
       const cols = copyList(c).split(", ");
       const list = cols.join(", ");
@@ -518,25 +530,32 @@ export class EventTotals {
         const lastRow = res.rows.find((r) => r.last === 1);
         if (!lastRow) break;
         const zero = res.rows.filter((r) => r.last === 0).map((r) => Object.fromEntries(cols.map((col) => [col, r[col]])));
-        for (let i = 0; i < zero.length; i += FIX_CHUNK.rows) {
+        for (let i = 0, step = sizer.size(); i < zero.length; ) {
           await this.yieldToPages();
+          const take = zero.slice(i, i + step);
+          i += take.length;
           const t = Date.now();
-          await this.holdingSaves(lock, async (client) => {
+          let gone = 0;
+          await this.applyingDifferences(lock, async (client) => {
             const del = await client.query(
               `delete from ${c.table} t
                using json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")})
                where ${cols.map((col) => `t.${col} = x.${col}`).join(" and ")} and t.n = 0`,
-              [JSON.stringify(zero.slice(i, i + FIX_CHUNK.rows))],
+              [JSON.stringify(take)],
             );
-            removed += del.rowCount ?? 0;
+            gone = del.rowCount ?? 0;
           });
-          longestHold = Math.max(longestHold, Date.now() - t);
+          removed += gone;
+          const ms = Date.now() - t;
+          sizer.took(ms);
+          step = sizer.size();
+          longestHold = Math.max(longestHold, ms);
         }
         after = cols.map((col) => lastRow[col]);
       }
     }
     console.log(
-      `[event totals] removed ${removed} zero rows from the copies in ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
+      `[event totals] removed ${removed} zero rows from the copies in ${Math.round((Date.now() - started) / 100) / 10} s, longest delete ${longestHold} ms (saves not held)`,
     );
     return removed;
   }
@@ -560,7 +579,8 @@ export class EventTotals {
    * saves that started after the previous wait, never behind a long save (an edit of a big past handover takes
    * 5–15 s at 15M events) that was already writing.
    *
-   * With saves always in flight (~4/s at 15M events) the bounded tries rarely succeed, so callers should hold
+   * With saves always in flight (~4/s at 15M events) the bounded tries rarely succeed, so only a recount from the
+   * events (rebuildPiece) holds saves; differences are written without (applyingDifferences). Callers should hold
    * saves as few times as possible (fixRows writes small differences in one held transaction).
    *
    * Runs on `lock`, the connection holding the recount lock (every caller holds it), so a rebuild, fill, prune or
@@ -600,6 +620,33 @@ export class EventTotals {
       await sleep(15);
       const now = await inFlight();
       waiting = new Set([...waiting].filter((k) => now.has(k)));
+    }
+  }
+
+  /**
+   * Run `fn` (writes of differences: amounts added to rows, or rows deleted only if still zero) in a short transaction
+   * that does not hold saves. Each row is locked only from its write to the commit, as a save locks it, so saves of
+   * other rows go on and a save of the same row waits at most for this transaction. Each try waits a bounded time for
+   * a row a save is writing (APPLY_LOCK_WAITS) and, on timeout or deadlock, rolls back, pauses so the saves go ahead,
+   * and tries again. Runs on `client`, the recount lock's connection (as holdingSaves), so it takes no other pool
+   * connection.
+   */
+  private async applyingDifferences(client: PoolClient, fn: (client: PoolClient) => Promise<void>): Promise<void> {
+    const until = Date.now() + APPLY_GIVE_UP_MS;
+    for (let attempt = 0; ; attempt++) {
+      const wait = APPLY_LOCK_WAITS[Math.min(attempt, APPLY_LOCK_WAITS.length - 1)];
+      try {
+        await client.query("begin");
+        await client.query("select set_config('lock_timeout', $1, true)", [`${wait}ms`]);
+        await fn(client);
+        await client.query("commit");
+        return;
+      } catch (err) {
+        await client.query("rollback").catch(() => undefined);
+        const code = (err as { code?: string } | null)?.code;
+        if ((code !== "55P03" && code !== "40P01") || Date.now() > until) throw err;
+      }
+      await sleep(Math.min(1_000, 20 * 2 ** attempt));
     }
   }
 
@@ -798,7 +845,7 @@ export class EventTotals {
       this.lastRepair = `${new Date().toISOString()}: mended the copies of ${mended.join(", ")}`;
       console.warn(
         `[event totals] copies did not match the hourly totals: mended ${mended.join(", ")} ` +
-          `(took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${held} ms)`,
+          `(took ${Math.round((Date.now() - started) / 100) / 10} s, longest write ${held} ms)`,
       );
     });
     return mended;
@@ -1023,50 +1070,47 @@ export class EventTotals {
   /**
    * Take differences found by hourDrift / copyDrift off their tables (a difference holds while saves go on, so it can
    * be applied in any number of pieces). `hours`: hourly rows of these hours left at zero are removed.
-   * `copiesBuilt`: the drift is the copies'; they are marked usable once it is applied. Returns the longest hold in ms.
+   * `copiesBuilt`: the drift is the copies'; they are marked usable once it is applied.
+   *
+   * Saves are never held (applyingDifferences): a difference is an amount added to a row, as every save's change is,
+   * so the two commute under the rows' own locks; saves writing other rows never wait, and one writing the same row
+   * waits only for this short transaction.
    *
    * At most FIX_CHUNK rows (the usual case: a repair finds a handful): everything, including marking the copies
-   * usable, in one transaction that holds saves. That is atomic, so pages keep counting from the copies throughout
-   * (old numbers until it commits, mended ones after), and saves are held once, not once per table. More rows: saves
-   * are held for FIX_CHUNK rows at a time, and since the copies are part-mended in between, counts stop using them
-   * (copies_built false) until the last chunk marks them usable again. Nothing to write: no hold at all.
+   * usable, in one transaction. That is atomic, so pages keep counting from the copies throughout (old numbers until
+   * it commits, mended ones after). More rows (e.g. the first fill of empty copies): chunks sized by time (chunkSizer,
+   * at most FIX_CHUNK rows), and since the copies are part-mended in between, counts stop using them (copies_built
+   * false) until the last chunk marks them usable again. Returns the longest transaction in ms.
    */
   private async fixRows(lock: PoolClient, drift: Drift, opts: { hours?: string[]; copiesBuilt?: boolean }): Promise<number> {
-    type Part = { table: string; cols: string[]; rows: Record<string, string>[] };
-    const chunks: Part[][] = [];
-    let current: Part[] = [];
-    let size = 0;
-    for (const { table, cols, rows } of drift) {
-      for (let i = 0; i < rows.length; ) {
-        if (size === FIX_CHUNK.rows) {
-          chunks.push(current);
-          current = [];
-          size = 0;
-        }
-        const take = rows.slice(i, i + FIX_CHUNK.rows - size);
-        current.push({ table, cols, rows: take });
-        size += take.length;
-        i += take.length;
-      }
-    }
-    if (current.length) chunks.push(current);
-    if (!chunks.length && !opts.hours?.length) {
-      // Nothing differs: the copies already equal the hourly rows (saves keep them so), no need to hold saves.
+    // Every differing row, table by table (each table's rows are written in key order: see applyDifferences).
+    const all = drift.flatMap(({ table, cols, rows }) => rows.map((row) => ({ table, cols, row })));
+    if (!all.length && !opts.hours?.length) {
+      // Nothing differs: the copies already equal the hourly rows (saves keep them so), nothing to write.
       if (opts.copiesBuilt) await this.pool.query("update event_totals_state set copies_built = true where id = 1 and not copies_built");
       return 0;
     }
-    if (!chunks.length) chunks.push([]);
     // Several transactions: the copies are part-mended in between (a no-op on first use, where it is already false).
-    if (chunks.length > 1 && opts.copiesBuilt) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
+    if (all.length > FIX_CHUNK.rows && opts.copiesBuilt) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
+    const sizer = chunkSizer();
     let longest = 0;
-    for (const [k, chunk] of chunks.entries()) {
-      const last = k === chunks.length - 1;
-      await this.yieldToPages();
+    for (let i = 0; ; ) {
+      // The first chunk is a whole FIX_CHUNK, so differences that fit one are written (and marked) atomically.
+      const take = all.slice(i, i + (i === 0 ? FIX_CHUNK.rows : sizer.size()));
+      i += take.length;
+      const last = i >= all.length;
+      if (i > take.length) await this.yieldToPages();
       const t = Date.now();
-      await this.holdingSaves(lock, async (client) => {
-        for (const { table, cols, rows } of chunk) {
+      await this.applyingDifferences(lock, async (client) => {
+        const parts = new Map<string, { cols: string[]; rows: Record<string, string>[] }>();
+        for (const { table, cols, row } of take) {
+          const part = parts.get(table) ?? { cols, rows: [] };
+          part.rows.push(row);
+          parts.set(table, part);
+        }
+        for (const [table, { cols, rows }] of parts) {
           const list = cols.join(", ");
-          const pos = cols.map((_, i) => i + 1).join(", ");
+          const pos = cols.map((_, k) => k + 1).join(", ");
           await client.query(
             `insert into ${table} as t (${list}, n)
              select ${list}, -d from json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")}, d bigint)
@@ -1083,9 +1127,11 @@ export class EventTotals {
         }
         if (opts.copiesBuilt) await client.query("update event_totals_state set copies_built = true where id = 1");
       });
-      longest = Math.max(longest, Date.now() - t);
+      const ms = Date.now() - t;
+      sizer.took(ms);
+      longest = Math.max(longest, ms);
+      if (last) return longest;
     }
-    return longest;
   }
 
   /**
@@ -1093,7 +1139,7 @@ export class EventTotals {
    * that still differ, and mend the copies when anything was off.
    *
    * Nothing is recounted from scratch while saves wait: the wrong hours' rows are compared with their events
-   * without holding saves (hourDrift), and only the differences are applied, holding saves for those few rows.
+   * without holding saves (hourDrift), and only the differences are applied, in short transactions that lock only those rows.
    * Then the affected days' per-day rows and the all-time copies are compared with the corrected hourly rows
    * the same way (copyDrift; the all-time ones in paced pieces of one snapshot) and mended. Saves wait a few milliseconds, never for an hour's events or the whole
    * history.
@@ -1127,7 +1173,7 @@ export class EventTotals {
       const drift = await this.copyDrift(lock, [...days].sort());
       longestHold = Math.max(longestHold, await this.fixRows(lock, drift, { copiesBuilt: true }));
       console.log(
-        `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
+        `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, longest write ${longestHold} ms`,
       );
     }
     if (hours.length || copiesOff) {
@@ -1166,6 +1212,22 @@ function daySlices(since: string): Slice[] {
   for (; d <= today; d = nextDay(d)) out.push([d, nextDay(d)]);
   out.push([d, null]);
   return out;
+}
+
+/**
+ * Sizes chunks of differences by time: each written in about 20–100 ms (halved when slower, doubled when quicker),
+ * between 100 rows and FIX_CHUNK rows, so a cold or busy table doesn't keep rows locked for long.
+ */
+function chunkSizer(): { size(): number; took(ms: number): void } {
+  let size = FIX_CHUNK.rows;
+  const min = () => Math.min(100, FIX_CHUNK.rows);
+  return {
+    size: () => Math.max(min(), Math.min(FIX_CHUNK.rows, size)),
+    took(ms: number) {
+      if (ms > 100) size = Math.max(min(), size >> 1);
+      else if (ms < 20) size = Math.min(FIX_CHUNK.rows, size * 2);
+    },
+  };
 }
 
 const isHour = (h: string) => /^\d{4}-\d{2}-\d{2}T\d{2}$/.test(h);

@@ -258,15 +258,17 @@ try {
     const on = log.findIndex((q) => q.includes("set copies_built = true"));
     const lastCompare = log.findLastIndex((q) => /copy_drift/.test(q) || q.includes("coalesce(a.n, 0) - coalesce(h.n, 0)"));
     assert.ok(on > lastCompare, "copies marked mended after every comparison finished");
-    // The copies' differences and the mark are one held transaction: atomic, so pages see old or mended numbers.
-    const lockAt = log.slice(0, on).findLastIndex((q) => q.startsWith("lock table events, items"));
-    const txn = log.slice(lockAt + 1, on);
+    // The copies' differences and the mark are one transaction: atomic, so pages see old or mended numbers.
+    const beginAt = log.slice(0, on).findLastIndex((q) => q === "begin");
+    const txn = log.slice(beginAt + 1, on);
     assert.ok(!txn.some((q) => q === "commit" || q === "rollback"), "the mark is in the same transaction as the writes");
     const copyWrites = txn.filter((q) => /^insert into event_totals_(hubs_all|all|days_from|days_to) .*json_to_recordset/.test(q));
-    assert.equal(copyWrites.length, 2, `both wrong copies written in the held transaction that marks them usable: ${txn.join(" | ")}`);
+    assert.equal(copyWrites.length, 2, `both wrong copies written in the transaction that marks them usable: ${txn.join(" | ")}`);
+    // Differences are amounts added to rows, as saves add theirs: written without holding saves.
+    assert.ok(!log.some((q) => q.startsWith("lock table events, items")), "the repair never holds saves");
     assert.equal((await a.totals.usable()).copies, true, "copies in use again after the repair");
     await same("copies mended; pages used them during the comparison");
-    console.log(`ok   copies used throughout a small repair (${seenDuring.length} comparison pieces), written and marked in one held transaction`);
+    console.log(`ok   copies used throughout a small repair (${seenDuring.length} comparison pieces), written and marked in one transaction, saves never held`);
 
     // Differences bigger than one held transaction: counts leave the copies only while they are written, chunk by chunk.
     log.length = 0;
@@ -291,7 +293,8 @@ try {
       between.every((q) => /json_to_recordset/.test(q)),
       `only the differences are written while the copies are off: ${between.filter((q) => !/json_to_recordset/.test(q)).join(" | ")}`,
     );
-    assert.equal(between.length, 3, "one row per held transaction");
+    assert.equal(between.length, 3, "one row per transaction");
+    assert.ok(!log.some((q) => q.startsWith("lock table events, items")), "the chunked repair never holds saves");
     assert.equal((await a.totals.usable()).copies, true, "copies in use again after the chunked repair");
     await same("copies mended in several chunks");
     console.log(`ok   a bigger repair switches the copies off only for its ${between.length} writes`);
@@ -301,12 +304,14 @@ try {
   // going on meanwhile, and counts use them only once filled.
   await pool.query("update event_totals_state set copies_built = false where id = 1");
   for (const t of ["event_totals_all", "event_totals_hubs_all", ...DAY_TABLES.map((d) => d.table)]) await pool.query(`delete from ${t}`);
-  // The fill must never make saves wait for long: it holds saves (lock table events, items) only in short
-  // transactions of at most FIX_CHUNK rows. A pool stand-in records each such held transaction (rows applied,
-  // how long it held), and saves keep running alongside, each step timed. Only the fill is measured: the zero-row
-  // prune that follows it (its own held deletes, checked below) and anything after the fill's last held
+  // The fill must never make saves wait for long: it never holds saves (lock table events, items), even though a
+  // first fill writes many chunks; it writes the differences in short transactions of at most FIX_CHUNK rows that
+  // lock only the rows they write. A pool stand-in records each such transaction (rows applied, how long it took)
+  // and every request to hold saves (also from the zero-row prune that follows the fill), and saves keep running
+  // alongside, each step timed. Only the fill is timed: the prune's deletes and anything after the fill's last
   // transaction (the one marking the copies filled) are left out.
   const held: { rows: number; ms: number }[] = [];
+  let holds = 0;
   let fillEnd = Infinity;
   const watchedFill = new Proxy(pool, {
     get(target, prop) {
@@ -327,6 +332,9 @@ try {
             return async (...args: unknown[]) => {
               const text = typeof args[0] === "string" ? args[0].trim().toLowerCase() : "";
               if (text.startsWith("begin")) txn = { rows: 0, start: performance.now(), holding: false, fill: true, filled: false };
+              if (/^lock table events, items/.test(text)) holds++;
+              // A transaction writing differences (it sets its bounded row-lock wait first).
+              if (txn && /^select set_config\('lock_timeout'/.test(text)) txn.holding = true;
               if (txn?.holding && /^delete from/.test(text)) txn.fill = false; // the prune's held deletes
               if (txn?.holding && /copies_built = true/.test(text)) txn.filled = true;
               if (txn?.holding && Array.isArray(args[1])) {
@@ -340,10 +348,8 @@ try {
                 ok = true;
                 return res;
               } finally {
-                // Holding only once the lock is granted (a try that timed out waiting never held saves).
-                if (ok && txn && /^lock table events, items/.test(text)) txn.holding = true;
                 if (txn && (text === "commit" || text === "rollback")) {
-                  if (txn.holding && txn.fill) held.push({ rows: txn.rows, ms: performance.now() - txn.start });
+                  if (txn.holding && txn.fill && text === "commit") held.push({ rows: txn.rows, ms: performance.now() - txn.start });
                   if (txn.filled && ok && text === "commit") fillEnd = performance.now();
                   txn = null;
                 }
@@ -363,6 +369,10 @@ try {
     await fn();
     steps.push({ start: t, ms: performance.now() - t });
   };
+  // Tiny chunks, so the fill writes many of them (as a first fill at full scale does) while saves go on.
+  const fullChunk = FIX_CHUNK.rows;
+  const fillChunk = 4;
+  FIX_CHUNK.rows = fillChunk;
   const filling = filler.fillCopies();
   // The second process starts once the first holds the recount lock: it waits, then finds the copies filled.
   for (let i = 0; i < 1000; i++) {
@@ -384,14 +394,19 @@ try {
       );
     }
   })();
-  await Promise.all([both, saving]);
-  assert.ok(held.length > 0, "the fill applied its rows in transactions that hold saves");
+  try {
+    await Promise.all([both, saving]);
+  } finally {
+    FIX_CHUNK.rows = fullChunk;
+  }
+  assert.equal(holds, 0, `the fill (or its prune) held saves ${holds} times`);
+  assert.ok(held.length > 0, "the fill applied its rows in short transactions");
   const most = Math.max(...held.map((h) => h.rows));
-  // A fixed cap, so raising FIX_CHUNK (bigger held transactions) fails here too.
-  assert.ok(FIX_CHUNK.rows <= 2_000, `FIX_CHUNK is ${FIX_CHUNK.rows}: held transactions of more than 2,000 rows make saves wait`);
-  assert.ok(most <= FIX_CHUNK.rows, `a held transaction applied ${most} rows (at most ${FIX_CHUNK.rows})`);
+  // A fixed cap, so raising FIX_CHUNK (bigger transactions keep rows locked longer) fails here too.
+  assert.ok(FIX_CHUNK.rows <= 2_000, `FIX_CHUNK is ${FIX_CHUNK.rows}: transactions of more than 2,000 rows keep rows locked too long`);
+  assert.ok(most <= fillChunk, `a transaction applied ${most} rows (at most ${fillChunk})`);
   const applied = held.reduce((s, h) => s + h.rows, 0);
-  if (applied > FIX_CHUNK.rows) assert.ok(held.length > 1, `${applied} rows applied in a single held transaction`);
+  assert.ok(applied > fillChunk && held.length > 1, `${applied} rows applied in ${held.length} transaction(s): the fill should take several`);
   const longestHold = Math.max(...held.map((h) => h.ms));
   assert.ok(fillEnd < Infinity, "the fill marked the copies filled");
   const stepMs = steps.filter((st) => st.start < fillEnd).map((st) => st.ms);
@@ -399,7 +414,7 @@ try {
   const slowest = Math.max(...stepMs);
   assert.ok(slowest <= 300, `a save step waited ${Math.round(slowest)} ms while the copies were filled (at most 300 ms)`);
   console.log(
-    `ok   copies filled in ${held.length} held transactions (${applied} rows, at most ${most} each, longest hold ${Math.round(longestHold)} ms); ` +
+    `ok   copies filled in ${held.length} transactions without holding saves (${applied} rows, at most ${most} each, longest ${Math.round(longestHold)} ms); ` +
       `${stepMs.length} save steps alongside, slowest ${Math.round(slowest)} ms`,
   );
   assert.equal((await a.totals.usable()).copies, true, "copies used once filled");
@@ -481,6 +496,65 @@ try {
     holder.release();
   }
   await same("save while a hold waited");
+
+  // Differences are written without holding saves, so a slow save writing one of their rows must not make other
+  // saves wait for it: the write locks its rows in key order, waits only briefly (bounded try) for the slow save's
+  // row, then lets go of the rows it had and tries again. A stand-in "slow save" keeps a later all-time copy row
+  // locked for 1.2 s; a real save of an earlier row (one the write already locked) goes through meanwhile.
+  {
+    await a.append("events", [ev("TT-X0", "TT-N50", { occurred_at: at(56) })]);
+    const hubCols = TOTAL_TABLES[0].cols as readonly string[];
+    const first = await pool.query<Record<string, string>>(
+      `select ${hubCols.join(", ")} from event_totals_hubs_all where action = 'check_out' and hub = 'TT-HUB' and from_hub = 'TT-HUB0' and n > 0 limit 1`,
+    );
+    assert.equal(first.rowCount, 1, "the save's all-time row exists");
+    const later: Record<string, string> = { ...first.rows[0], hub: "TT-ZZ-LOCKED", from_hub: "TT-ZZ-LOCKED" };
+    await pool.query(
+      `insert into event_totals_hubs_all (${hubCols.join(", ")}, n) values (${hubCols.map((_, i) => `$${i + 1}`).join(", ")}, 0)`,
+      hubCols.map((c) => later[c]),
+    );
+    const slow = await pool.connect();
+    const writer = await pool.connect(); // stands in for the recount lock's connection (writes run on it)
+    try {
+      await slow.query("begin");
+      await slow.query(`select 1 from event_totals_hubs_all where hub = 'TT-ZZ-LOCKED' for update`);
+      const slowStart = performance.now();
+      let releasedAt = 0;
+      const release = (async () => {
+        await new Promise((r) => setTimeout(r, 1_200));
+        releasedAt = performance.now();
+        await slow.query("commit");
+      })();
+      // Zero differences: the write takes both rows' locks without changing a count.
+      const fix = (a.totals as unknown as { fixRows(l: unknown, d: unknown, o: object): Promise<number> }).fixRows(
+        writer,
+        [{ table: "event_totals_hubs_all", cols: [...hubCols], rows: [{ ...first.rows[0], d: "0" }, { ...later, d: "0" }] }],
+        {},
+      );
+      let fixedAt = 0;
+      const fixing = fix.then(() => (fixedAt = performance.now()));
+      await new Promise((r) => setTimeout(r, 150));
+      const saves: number[] = [];
+      for (let k = 1; k <= 3; k++) {
+        const t = performance.now();
+        await a.append("events", [ev(`TT-X${k}`, "TT-N50", { occurred_at: at(56) })]);
+        saves.push(performance.now() - t);
+      }
+      await release;
+      await fixing;
+      assert.ok(fixedAt >= releasedAt, "the write finished once the slow save's row was free");
+      assert.ok(releasedAt - slowStart >= 1_150, "the slow save held its row for the whole time");
+      const slowest = Math.max(...saves);
+      assert.ok(slowest < 600, `a save waited ${Math.round(slowest)} ms behind a write of differences (slow save on another row: 1.2 s)`);
+      console.log(`ok   saves went on while a write of differences waited for a slow save's row (slowest ${Math.round(slowest)} ms)`);
+    } finally {
+      await slow.query("rollback").catch(() => undefined);
+      slow.release();
+      writer.release();
+      await pool.query("delete from event_totals_hubs_all where hub = 'TT-ZZ-LOCKED'");
+    }
+    await same("saves during a write of differences");
+  }
 
   // The regular check must not compete with page loads: it reads in small paced pieces, one statement at a
   // time, and waits while requests are queued for a database connection. A pool stand-in records each
