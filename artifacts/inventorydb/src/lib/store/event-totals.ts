@@ -96,11 +96,11 @@ const copySelect = (c: (typeof COPIES)[number], source: string, n: string) => {
 const copyList = (c: (typeof COPIES)[number]) => [...(c.day ? ["day"] : []), ...c.cols].join(", ");
 
 /** A statement that adds `n` of the rows of `source` (hour, the copy's columns, n) to copy `c`. */
-const addToCopy = (c: (typeof COPIES)[number], source: string, n = "n") => {
+const addToCopy = (c: (typeof COPIES)[number], source: string, n = "n", skipZero = false) => {
   const list = copyList(c);
   const pos = list.split(", ").map((_, i) => i + 1).join(", ");
   return `insert into ${c.table} as t (${list}, n)
-      ${copySelect(c, source, n)} order by ${pos}
+      ${copySelect(c, source, n)}${skipZero ? ` having sum(${n}) <> 0` : ""} order by ${pos}
       on conflict (${list}) do update set n = t.n + excluded.n`;
 };
 
@@ -153,6 +153,73 @@ export async function applyTotals(db: Db, cond: string, params: unknown[], sign:
      ${statements.join(",\n     ")}
      select 1`,
     params,
+  );
+}
+
+/** What some events add to the totals (read with totalsOf before a change): one row per hour and columns. */
+export type TotalsRows = Record<"hour" | TotalCol | "n", string | number>[];
+
+/**
+ * What the events matching `cond` (SQL on events `e`, with `params`) add to the totals now. Read-only (no row
+ * of a totals table is touched), so a save reads it before changing or deleting the events and applies the
+ * difference at the very end with applyTotalsChange: the shared totals rows (all-time and per-day copies,
+ * which every save of a busy hour updates) are then held only for the last moments of the transaction.
+ */
+export async function totalsOf(db: Db, cond: string, params: unknown[]): Promise<TotalsRows> {
+  const fine = TOTAL_COLS.map((c) => `${SOURCE[c]} as ${c}`).join(", ");
+  const groupAll = TOTAL_COLS.map((_, i) => i + 2).join(", ");
+  const res = await db.query(
+    `select ${HOUR_SQL} as hour, ${fine}, count(*)::int as n
+     from events e left join items i on i.item_id = e.item_id
+     where ${cond}
+     group by 1, ${groupAll}`,
+    params,
+  );
+  return res.rows;
+}
+
+/**
+ * The totals go from `before` (totalsOf, read before the change) to what the events matching `cond` add now:
+ * only the difference is written, so an edit that changed no counted column (a note, say) touches no totals
+ * row at all. Call it last in the transaction (after the per-item and per-batch work), see totalsOf.
+ */
+export async function applyTotalsChange(db: Db, before: TotalsRows, cond: string, params: unknown[]): Promise<void> {
+  const fine = TOTAL_COLS.map((c) => `${SOURCE[c]} as ${c}`).join(", ");
+  const list = ["hour", ...TOTAL_COLS].join(", ");
+  const groupAll = TOTAL_COLS.map((_, i) => i + 2).join(", ");
+  const oldParam = `$${params.length + 1}`;
+  const statements = [
+    ...TOTAL_TABLES.map(({ table, cols }) => {
+      const l = ["hour", ...cols].join(", ");
+      return `${table} as (
+      insert into ${table} as t (${l}, n)
+      select ${l}, sum(n) from agg group by ${l} having sum(n) <> 0 order by ${l}
+      on conflict (${l}) do update set n = t.n + excluded.n
+      returning 1)`;
+    }),
+    // A coarser copy's group adds up to 0 when the change only moved events between finer groups in it (an
+    // edit of the hub, say, for the per-person copies): such rows are left alone, not locked for an "n + 0".
+    ...COPIES.map((c) => `${c.table} as (
+      ${addToCopy(c, "agg", "n", true)}
+      returning 1)`),
+  ];
+  await db.query(
+    `with agg as materialized (
+       select ${list}, sum(n)::int as n from (
+         select ${list}, -n as n
+         from jsonb_to_recordset(${oldParam}::jsonb) as x(hour text, ${TOTAL_COLS.map((c) => `${c} text`).join(", ")}, n int)
+         union all
+         select ${HOUR_SQL} as hour, ${fine}, count(*)::int as n
+         from events e left join items i on i.item_id = e.item_id
+         where ${cond}
+         group by 1, ${groupAll}
+       ) d
+       group by ${list}
+       having sum(n) <> 0
+     ),
+     ${statements.join(",\n     ")}
+     select 1`,
+    [...params, JSON.stringify(before)],
   );
 }
 

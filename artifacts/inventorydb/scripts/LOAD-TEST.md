@@ -159,3 +159,26 @@ What this shows:
 - Only a recount from the events (full rebuild, one day per hold) still holds saves.
 - The results just above measured the one-held-write version, before this change. This change has not been
   re-measured at 15M yet; expected: no save queueing during a repair's, fill's or prune's writes.
+
+## Results (2026-12-07, 14.9M events): note edits no longer redo field usage; totals taken last
+An event save now recomputes field usage only for events whose item, time, action, status, FO or hubs changed, and
+writes the totals as one net change at the very end of the transaction (an edit that changed no counted column
+writes no totals row). Setup as above (totals filled with one `group by` straight into the tables, ~3 min; field
+usage rebuilt by the app, ~11 min). Three save loops, 6 min each, old code (from git) and new code alternated on the
+same database. Save times in ms; "lock waits" = ungranted `pg_locks` entries, sampled every second.
+
+| Run | New: median / p90 / p99 / max | Edit: median / p90 / p99 / max | Edits > 1 s | Samples with lock waits |
+|---|---|---|---|---|
+| Old code (cold cache) | 166 / 509 / 5,468 / 60,143 | 237 / 1,347 / 8,760 / 41,711 | 88 of 594 | 144 of 349 |
+| New code | 136 / 488 / 2,723 / 9,112 | 23 / 83 / 357 / 864 | 0 of 1,323 | 1 of 350 |
+| Old code (warm) | 166 / 414 / 1,226 / 14,068 | 259 / 1,075 / 4,388 / 14,619 | 90 of 829 | 85 of 350 |
+| New code again | 108 / 386 / 3,134 / 12,631 | 22 / 80 / 404 / 1,123 | 3 of 1,336 | 1 of 351 |
+
+- Edits of 300+ events: old 8–14.6 s, new 0.4–0.6 s. The new code got ~60% more saves through in the same time.
+- No save failed. Afterwards, everything the saves touched (3,869 items, 1,234 hours) recounted straight from the
+  events equalled `fo_checkouts` (2.18M rows), `fo_use_days` (2.15M) and `event_totals`; all four copies equalled
+  the hourly rows.
+- The remaining slow check-outs (p99 ~3 s) come in one ~70 s burst every ~10 min with no lock waits at all
+  (autovacuum / disk stalls of the scratch database), not from saves waiting on each other.
+- Gotcha: the index definitions saved from `pg_indexes` have no trailing `;`; without one psql fails them all
+  and every later step crawls (field usage rebuild stuck on its first piece).

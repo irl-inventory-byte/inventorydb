@@ -70,6 +70,27 @@ try {
   // Same time twice: insertion order decides which is next.
   await a.append("events", [ev("TF-I2", "check_out", at(6, 8)), ev("TF-I2", "receive", at(6, 8))]);
   await same("two events at the same time");
+  {
+    // A note-only edit of a whole past handover recomputes nothing: no field usage or totals row is written
+    // (a row's xmin changes with every update, even one to the same values). An edit of a counted column
+    // still writes both.
+    const touched = `select (select coalesce(string_agg(xmin::text || event_id, ',' order by event_id), '') from fo_checkouts where item_id like 'TF-%')
+      || '|' || (select coalesce(string_agg(xmin::text, ',' order by day, item_id, to_id), '') from fo_use_days where item_id like 'TF-%')
+      || '|' || (select coalesce(string_agg(t.xmin::text, ',' order by t.xmin::text), '') from (
+           select xmin from event_totals union all select xmin from event_totals_hubs union all select xmin from event_totals_all
+           union all select xmin from event_totals_hubs_all union all select xmin from event_totals_days_from
+           union all select xmin from event_totals_days_to) t) as s`;
+    const rows = (await pool.query("select * from events where item_id like 'TF-%'")).rows as Record<string, unknown>[];
+    const text = (r: Record<string, unknown>): Row =>
+      Object.fromEntries(Object.entries(r).filter(([k]) => k !== "_seq").map(([k, v]) => [k, v == null ? "" : String(v)]));
+    const was = (await pool.query(touched)).rows[0].s;
+    await a.upsert("events", rows.map((r) => ({ ...text(r), note: "note edited" })));
+    assert.equal((await pool.query(touched)).rows[0].s, was, "a note-only edit wrote field usage or totals rows");
+    await same("note-only edit of every event");
+    await a.upsert("events", rows.map((r) => ({ ...text(r), note: "note edited", hub: "TF-HUB9" })));
+    assert.notEqual((await pool.query(touched)).rows[0].s, was, "a hub edit left field usage and totals alone");
+    await same("hub edit of every event");
+  }
 
   // Concurrent saves of one item (each its own transaction), interleaved in time.
   await Promise.all(

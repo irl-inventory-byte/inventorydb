@@ -14,9 +14,9 @@ import type {
   TableBackend,
 } from "./backend";
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
-import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
+import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotalsChange, hourStart, itemTypeOf, totalsOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
 import { spanPlan } from "./fo-spans";
-import { FoCheckouts, LIVE, NEXT, foDeleteItem, foTypesSync, lockEvents, nextCovers, refreshFo, type FoChange } from "./fo-checkouts";
+import { FoCheckouts, LIVE, NEXT, eventFoCols, foChanges, foDeleteItem, foTypesSync, lockEvents, nextCovers, refreshFo, type FoChange } from "./fo-checkouts";
 
 import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
 import { readBoard } from "./rig-board";
@@ -267,9 +267,8 @@ export class PostgresBackend implements TableBackend {
     );
     const old = new Map(res.rows.map((r) => [r.item_id, r.t]));
     const changed = ids.filter((id) => (old.get(id) ?? "") !== newType(id));
-    if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], -1);
+    const totalsBefore = changed.length ? await totalsOf(client, "e.item_id = any($1)", [changed]) : [];
     await write();
-    if (changed.length) await applyTotals(client, "e.item_id = any($1)", [changed], 1);
     // Field usage keeps each item's type on its day rows: checked for every written item, under its lock (after
     // the totals and before the item summaries, the same lock order as event saves).
     await foTypesSync(client, ids);
@@ -278,6 +277,8 @@ export class PostgresBackend implements TableBackend {
       await summaries.typesChanged(client, changed);
       // Receipts are split by item type too: the batches these items are in are worked out again.
       await refreshBatches(client, await batchesOf(client, "e.item_id = any($1)", [changed]));
+      // The totals last, like every event save (see write).
+      await applyTotalsChange(client, totalsBefore, "e.item_id = any($1)", [changed]);
     }
   }
 
@@ -316,32 +317,30 @@ export class PostgresBackend implements TableBackend {
     if (tab === "events") {
       const ids = [...new Set(rows.map((r) => String(r.event_id ?? "")))];
       await this.tx(async (client) => {
-        // An updated event's old item and time (its FO check-out rows may change too), read once no other
-        // save of the same event is in progress.
+        // An updated event's old values, read once no other save of the same event is in progress: its old
+        // item and time (its FO check-out rows may change too), its summary keys, and what it adds to the totals.
         if (onConflict === "update") await lockEvents(client, ids);
         // Only events that are new or whose counted columns change touch the totals and field usage. An edit
         // of just the note (or recorded_at) of a big past handover would otherwise take its counts away and
         // add them back on the shared totals rows and recompute field usage of all its items from then on
         // (seconds at 5 lakh events a day), while other saves wait for those rows and item locks.
         const moved = onConflict === "update" ? await this.movedEvents(client, tab, rows) : ids;
-        const old = moved.length && onConflict === "update" ? await this.eventPlaces(client, moved) : [];
+        const old = moved.length && onConflict === "update" ? await eventFoCols(client, moved) : [];
         const before = onConflict === "update" ? await eventKeys(client, ids) : [];
-        // An updated event first leaves the totals it was in (no-op for new events), then joins its new ones.
+        const totalsBefore = moved.length && onConflict === "update" ? await totalsOf(client, "e.event_id = any($1)", [moved]) : [];
         // Receipts: the batches the events were in (an edit could move one) and are in now.
         const batches = rows.map((r) => String(r.batch_id ?? ""));
-        if (onConflict === "update") {
-          if (moved.length) await applyTotals(client, "e.event_id = any($1)", [moved], -1);
-          batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
-        }
+        if (onConflict === "update") batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
         await this.insert(client, tab, rows, onConflict);
-        if (moved.length) {
-          await applyTotals(client, "e.event_id = any($1)", [moved], 1);
-          await refreshFo(client, [...old, ...(await this.eventPlaces(client, moved))]);
-        }
+        // Field usage only for events that are new or changed in a column it uses.
+        if (moved.length) await refreshFo(client, foChanges(old, await eventFoCols(client, moved)));
         // Item summaries after the FO check-outs: their per-item locks are always taken in that order.
         if (onConflict === "update") await summaries.eventsWritten(client, ids, before);
         else await summaries.eventsAdded(client, ids);
         await refreshBatches(client, batches);
+        // The totals last (only what changed): their shared all-time / per-day rows are what every other save
+        // of the same hour updates too, so they are held for the shortest time.
+        if (moved.length) await applyTotalsChange(client, totalsBefore, "e.event_id = any($1)", [moved]);
       });
       return;
     }
@@ -1151,12 +1150,14 @@ export class PostgresBackend implements TableBackend {
         await lockEvents(client, [trimmed]);
         const old = await this.eventPlaces(client, [trimmed]);
         const before = await eventKeys(client, [trimmed]);
-        await applyTotals(client, "e.event_id = $1", [trimmed], -1);
+        const totalsBefore = await totalsOf(client, "e.event_id = $1", [trimmed]);
         const batches = await batchesOf(client, "e.event_id = $1", [trimmed]);
         await del(client);
         await refreshFo(client, old);
         await summaries.itemsChanged(client, before.map((r) => r.item_id));
         await refreshBatches(client, batches);
+        // Last, like every event save (see write).
+        await applyTotalsChange(client, totalsBefore, "false", []);
       });
     } else if (tab === "qc_checks") {
       await this.tx(async (client) => {
@@ -1178,7 +1179,7 @@ export class PostgresBackend implements TableBackend {
     return this.tx(async (client) => {
       const found = await client.query("select 1 from items where item_id = $1", [itemId]);
       if (!found.rowCount) throw new Error("Item not found. Nothing was deleted.");
-      await applyTotals(client, "e.item_id = $1", [itemId], -1);
+      const totalsBefore = await totalsOf(client, "e.item_id = $1", [itemId]);
       const batches = await batchesOf(client, "e.item_id = $1", [itemId]);
       const ev = await client.query("delete from events where item_id = $1", [itemId]);
       await foDeleteItem(client, itemId);
@@ -1188,6 +1189,8 @@ export class PostgresBackend implements TableBackend {
       const it = await client.query("delete from items where item_id = $1", [itemId]);
       await summaries.itemsChanged(client, [itemId]);
       await refreshBatches(client, batches);
+      // Last, like every event save (see write).
+      await applyTotalsChange(client, totalsBefore, "false", []);
       return { deletedItems: it.rowCount ?? 0, deletedEvents: ev.rowCount ?? 0 };
     });
   }

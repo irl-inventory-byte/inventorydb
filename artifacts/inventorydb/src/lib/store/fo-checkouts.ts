@@ -177,6 +177,38 @@ export interface FoChange {
   occurred_at: string;
 }
 
+/** The event columns field usage depends on (besides _seq, which a save never changes). */
+const FO_EVENT_COLS = ["item_id", "occurred_at", "action", "status_after", "to_id", "to_person", "hub", "from_hub"] as const;
+export type FoEventCols = Record<(typeof FO_EVENT_COLS)[number] | "event_id", string>;
+
+/** These events' field-usage columns as stored now (in this transaction). */
+export async function eventFoCols(db: Db, eventIds: string[]): Promise<FoEventCols[]> {
+  if (!eventIds.length) return [];
+  const res = await db.query<FoEventCols>(`select event_id, ${FO_EVENT_COLS.join(", ")} from events where event_id = any($1)`, [eventIds]);
+  return res.rows;
+}
+
+/**
+ * What refreshFo must recompute after a save, from the events' field-usage columns before (`was`) and after
+ * (`now`) it: the old and new item / time of every event that is new, gone or changed in one of those columns.
+ * Events changed only in other columns (a receipt note, the recorder…) change no check-out, not even the
+ * "next movement" of another one, so they are left out: re-saving a big past handover with a new note then
+ * recomputes nothing.
+ */
+export function foChanges(was: FoEventCols[], now: FoEventCols[]): FoChange[] {
+  const before = new Map(was.map((r) => [r.event_id, r]));
+  const after = new Map(now.map((r) => [r.event_id, r]));
+  const out: FoChange[] = [];
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    const a = before.get(id);
+    const b = after.get(id);
+    if (a && b && FO_EVENT_COLS.every((c) => a[c] === b[c])) continue;
+    if (a) out.push({ item_id: a.item_id, occurred_at: a.occurred_at });
+    if (b) out.push({ item_id: b.item_id, occurred_at: b.occurred_at });
+  }
+  return out;
+}
+
 /**
  * Recompute the FO check-out rows the changed events can affect. Call inside the transaction that writes the
  * events, after the write, with both the old and the new item / time of every changed event.
