@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
-const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save"];
+const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-hold-watcher", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save"];
 const PREFIX = "inventorydb_test_";
 const STALE_MS = 6 * 3600_000;
 
@@ -90,12 +90,19 @@ function run(name: string): Promise<number> {
   });
 }
 
+const wanted = process.argv.slice(2);
+const unknown = wanted.filter((t) => !TESTS.includes(t));
+if (unknown.length) {
+  console.error(`run-db-tests: unknown test name(s): ${unknown.join(", ")} (known: ${TESTS.join(", ")})`);
+  process.exit(2);
+}
+
 try {
   await dropStale();
   await admin(`create database ${quote(scratch)}`);
   created = true;
   console.log(`run-db-tests: created scratch database ${scratch}`);
-  for (const name of ["apply-schema", ...(process.argv.length > 2 ? TESTS.filter((t) => process.argv.includes(t)) : TESTS)]) {
+  for (const name of ["apply-schema", ...(wanted.length ? TESTS.filter((t) => wanted.includes(t)) : TESTS)]) {
     const code = await run(name);
     if (code !== 0) {
       console.error(`run-db-tests: ${name} failed (exit ${code})`);
