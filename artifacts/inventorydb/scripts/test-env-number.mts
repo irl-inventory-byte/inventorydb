@@ -41,3 +41,36 @@ const run = spawnSync(process.execPath, ["--import", "tsx", script, "/tmp/never-
 assert.equal(run.status, 1, `load test should exit 1 on a bad EDIT_MAX_DAYS:\n${run.stdout}\n${run.stderr}`);
 assert.match(run.stderr, /EDIT_MAX_DAYS="6O" is not a valid number of days/);
 console.log("ok   env numbers: load test stops at start on a bad EDIT_MAX_DAYS");
+
+// Nothing in scripts/ or src/ reads a number setting with Number(), parseInt(), parseFloat() or a unary plus,
+// which would turn a typo into NaN. The planted examples are built from pieces so this file passes its own scan.
+{
+  const { findLooseEnvNumbers, scanForLooseEnvNumbers } = await import("./env-number-scan");
+  const env = "process" + ".env";
+  const planted = [
+    `const a = 1;`,
+    `const port = Number(${env}.SMTP_PORT || 465);`,
+    `const days = parseInt(${env}.EDIT_MAX_DAYS ?? "60", 10);`,
+    `const ratio = Number.parseFloat(\n  ${env}.RATIO);`,
+    `const ms = +${env}.WAIT_MS;`,
+    `const n = cond ? +(${env}.N ?? 1) : 2;`,
+    `const wrapped = Number((${env}.W));`,
+    `const label = "port " + ${env}.SMTP_PORT;`,
+    `// Number(${env}.IN_A_COMMENT) is fine`,
+    `const ok = readEnvNumber("X", ${env}.X, 1);`,
+  ].join("\n");
+  const found = findLooseEnvNumbers("planted.ts", planted);
+  assert.deepEqual(found.map((f) => f.line), [2, 3, 4, 6, 7, 8], JSON.stringify(found, null, 2));
+  assert.ok(found.every((f) => f.file === "planted.ts"));
+  assert.match(found[0].text, /SMTP_PORT/);
+
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const loose = scanForLooseEnvNumbers(root, ["scripts", "src"]);
+  assert.deepEqual(
+    loose,
+    [],
+    "number settings must go through readEnvNumber (src/lib/env-number.ts) or readLimit (scripts/save-waits.ts):\n" +
+      loose.map((l) => `  ${l.file}:${l.line}  ${l.text}`).join("\n"),
+  );
+  console.log("ok   env numbers: no Number()/parseInt()/parseFloat()/unary plus on process.env in scripts/ or src/");
+}
