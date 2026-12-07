@@ -1,19 +1,19 @@
-import { allowedTypes, storeForAll } from "@/lib/access";
+import { allowedTypes, itemType, storeForAll, type ItemType } from "@/lib/access";
 import { formatAttributes } from "@/lib/attributes";
 import { ITEM_TYPE_LABELS, QC_LABELS, ROLE_LABELS, STATUS_LABELS } from "@/lib/labels";
 import { ACTION_LABEL, REPORT_TYPE_LABEL } from "@/lib/monthly-report";
-import type { QcCheck, Role } from "@/lib/schema";
+import type { Item, QcCheck, Role } from "@/lib/schema";
 import { formatIst } from "@/lib/time";
 import { buildXlsx, type Cell, type SheetData } from "@/lib/xlsx";
 
 /**
- * Inventory → "Download last status": an Excel file with every item's current status and its last
- * movement, one sheet per item type (SD cards, Rigs, Mobiles, Power Banks) plus a Summary sheet.
- * Only the item types this login can see.
+ * Item status tile → Excel download: an Excel file with every item's current status and its last
+ * movement: Summary, All items, then one sheet per item type (SD cards, Rigs, Mobiles, Power Banks).
+ * `only` narrows to one type. Only the item types this login can see.
  */
-export async function buildInventoryStatus(role: Role, now: Date): Promise<Buffer> {
+export async function buildInventoryStatus(role: Role, now: Date, only?: ItemType): Promise<Buffer> {
   const store = storeForAll(role);
-  const types = allowedTypes(role);
+  const types = only ? allowedTypes(role).filter((t) => t === only) : allowedTypes(role);
   const [items, hubs, people, qcChecks] = await Promise.all([
     store.list("items"),
     store.list("hubs"),
@@ -42,12 +42,13 @@ export async function buildInventoryStatus(role: Role, now: Date): Promise<Buffe
   ];
   const sheets: SheetData[] = [];
   const summary: Cell[][] = [];
+  const allRows: Cell[][] = [];
   for (const type of types) {
     const ofType = items
-      .filter((i) => (i.item_type || "sd_card") === type)
+      .filter((i) => itemType(i) === type)
       .sort((a, b) => a.item_id.localeCompare(b.item_id, undefined, { numeric: true }));
     const byStatus = new Map<string, number>();
-    const rows: Cell[][] = ofType.map((i) => {
+    const rows: Cell[][] = ofType.map((i: Item) => {
       const e = eventById.get(i.last_event_id);
       const status = STATUS_LABELS[i.status] ?? i.status;
       byStatus.set(status, (byStatus.get(status) ?? 0) + 1);
@@ -76,9 +77,12 @@ export async function buildInventoryStatus(role: Role, now: Date): Promise<Buffe
       ];
     });
     sheets.push({ name: REPORT_TYPE_LABEL[type] ?? type, header, rows });
+    allRows.push(...rows);
     summary.push([REPORT_TYPE_LABEL[type] ?? type, "All", ofType.length]);
     for (const [s, n] of [...byStatus.entries()].sort((a, b) => b[1] - a[1])) summary.push(["", s, n]);
   }
   summary.unshift([`Downloaded ${formatIst(now.toISOString())}`, "", ""]);
-  return buildXlsx([{ name: "Summary", header: ["Item type", "Last status", "Items"], rows: summary }, ...sheets]);
+  // Whole-inventory download: every item together on one sheet too, then the split by type.
+  const all: SheetData[] = types.length > 1 ? [{ name: "All items", header, rows: allRows }] : [];
+  return buildXlsx([{ name: "Summary", header: ["Item type", "Last status", "Items"], rows: summary }, ...all, ...sheets]);
 }

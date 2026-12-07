@@ -2,7 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import RoleSwitch from "./RoleSwitch";
 import GeoCapture from "./GeoCapture";
-import { IC_TRANSFER_ROLES, INVENTORY_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
+import { IC_TRANSFER_ROLES, INVENTORY_ROLES, ITEM_STATUS_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
 import { signOut } from "@/auth";
 import { isDatabaseMoveOwner, requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
@@ -45,6 +45,13 @@ const WORK: Tile[] = [
     desc: "Search, filter and open any item and its history.",
     icon: "list",
     roles: INVENTORY_ROLES,
+  },
+  {
+    href: "/item-status",
+    title: "Item status",
+    desc: "Last status of every item, all together and split by type. Download as Excel.",
+    icon: "layers",
+    roles: ITEM_STATUS_ROLES,
   },
   {
     href: "/handover/receipts",

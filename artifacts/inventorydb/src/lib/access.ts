@@ -61,6 +61,8 @@ export const VIEW_ROLES: Role[] = ["admin", "im", "fo", "rig", "hardware", "qc",
 export const INVENTORY_ROLES: Role[] = ["admin", "im", "fo", "rig", "qc"];
 /** Can send and receive items, and see My dashboard. */
 export const HANDLER_ROLES: Role[] = ["admin", "im", "rig", "internal"];
+/** Can open the Item status tile (counts of every item's last status, Excel download). */
+export const ITEM_STATUS_ROLES: Role[] = ["admin", "im", "internal"];
 /** Can open My dashboard. */
 export const MY_DASHBOARD_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "ic"];
 /** Can open Receive items. QC and hardware teams receive only rigs sent to them (lib/handover.ts). */
