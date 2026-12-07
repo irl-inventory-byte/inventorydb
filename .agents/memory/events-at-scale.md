@@ -97,3 +97,5 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Every held piece must first wait for saves in flight (poll pg_locks) and then lock with bounded waits; otherwise it queues new saves behind a slow edit. Piece waits of up to ~25 s then no longer add to saves.
 - ~0.5 s pieces: saves 2–3x slower for only ~1.5x faster rebuilds. Under constant saves the two rebuilds take ~1.5–2.5 h (mostly waiting for saves in flight), vs ~25 min alone.
 - Load-test gotcha: multiplied copies sit beside their originals, so per-batch/per-day reads are ~8x more random than real data; `cluster events using events_occurred_at_idx` (~5 min) fixes it.
+
+- Hold watcher naming: advisory keys in pg_locks are split as classid (high 32 bits) + objid (low), objsubid = 1, for session and xact locks alike — rebuild them, never match objid alone. An xact key can be taken after the SHARE lock, so name a hold from any sample, not just the first. **Why:** a first-sample-only name made xact-key holds flaky as "(no rebuild key)".

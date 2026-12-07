@@ -60,7 +60,15 @@ export interface Hold {
   locks: Set<string>;
 }
 
-const KEY_NAMES = new Map(Object.entries(REBUILD_LOCKS).map(([name, key]) => [String(key), name]));
+/**
+ * Rebuild key names by key, as the text of the signed bigint the key was taken with. A single-bigint advisory
+ * key shows in pg_locks as classid (high 32 bits) and objid (low 32 bits) with objsubid = 1, the same for a
+ * session lock (pg_advisory_lock) as for a transaction lock (pg_advisory_xact_lock); the watcher puts the two
+ * halves back together, so a key above 2^32 (or a negative one) is named too.
+ */
+function keyNames(keys: Record<string, number | bigint>): Map<string, string> {
+  return new Map(Object.entries(keys).map(([name, key]) => [BigInt.asIntN(64, BigInt(key)).toString(), name]));
+}
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
 export class HoldWatcher {
@@ -68,12 +76,18 @@ export class HoldWatcher {
   private holds = new Map<string, Hold>();
   private running = false;
   private loop: Promise<void> | null = null;
+  private readonly keyNames: Map<string, string>;
 
   /**
    * `rebuildWork`: also record every transaction of a session holding a rebuild key (REBUILD_LOCKS), whether or
    * not it holds saves, so slow page reads can be matched with what the rebuilds were doing.
+   * `keys`: the rebuild keys to name holds by (default REBUILD_LOCKS; tests pass others).
    */
-  constructor(url: string, private readonly opts: { rebuildWork?: boolean } = {}) {
+  constructor(
+    url: string,
+    private readonly opts: { rebuildWork?: boolean; keys?: Record<string, number | bigint> } = {},
+  ) {
+    this.keyNames = keyNames(opts.keys ?? REBUILD_LOCKS);
     this.client = new pg.Client({ connectionString: url });
     this.client.on("error", (err) => console.error("[hold watcher] connection error:", err.message));
   }
@@ -118,20 +132,24 @@ export class HoldWatcher {
            and l.database = (select oid from pg_database where datname = current_database())
            and l.relation in ('events'::regclass, 'items'::regclass)) s
        cross join lateral (select (
-         select k.objid::text from pg_locks k
+         select kk.key from pg_locks k
+         cross join lateral (select ((k.classid::bigint << 32) | k.objid::bigint)::text as key) kk
          where k.pid = a.pid and k.locktype = 'advisory' and k.granted and k.objsubid = 1
-           and k.objid::text = any($1::text[]) limit 1) as key) k
+           and kk.key = any($1::text[]) limit 1) as key) k
        where a.datname = current_database() and a.xact_start is not null and a.pid <> pg_backend_pid()
          and (cardinality(s.locks) > 0 or ($2::bool and k.key is not null))`,
-      [[...KEY_NAMES.keys()], !!this.opts.rebuildWork, SAVE_BLOCKING_MODES],
+      [[...this.keyNames.keys()], !!this.opts.rebuildWork, SAVE_BLOCKING_MODES],
     );
     for (const r of rows) {
       const id = `${r.pid}@${r.xs}`;
       let h = this.holds.get(id);
       if (!h) {
-        h = { rebuild: KEY_NAMES.get(r.key ?? "") ?? "", pid: r.pid, from: t - r.ms, to: t, waits: new Map(), holdsSaves: false, locks: new Set() };
+        h = { rebuild: this.keyNames.get(r.key ?? "") ?? "", pid: r.pid, from: t - r.ms, to: t, waits: new Map(), holdsSaves: false, locks: new Set() };
         this.holds.set(id, h);
       }
+      // A key taken per transaction (pg_advisory_xact_lock) may come after the save-blocking lock, so name the
+      // hold once any sample sees its key.
+      if (!h.rebuild && r.key) h.rebuild = this.keyNames.get(r.key) ?? "";
       if (r.locks.length) h.holdsSaves = true;
       for (const l of r.locks) h.locks.add(l);
       h.to = t;

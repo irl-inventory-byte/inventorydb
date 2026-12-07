@@ -9,11 +9,25 @@
 // lock on events, is not a hold; two holds in a row on one connection are two holds. And a rebuild that holds
 // saves some other way than holdingSaves (a lock on items only, or a stronger mode than SHARE on events) is still
 // reported, naming the locks it held, while locks that don't block saves (a read's, SELECT FOR UPDATE's) are not.
+// The key may also be taken per transaction (pg_advisory_xact_lock inside the hold), and a key above 2^32 or a
+// negative one spreads over pg_locks' classid and objid: the watcher must name those holds too, not report them
+// as "(no rebuild key)".
 import assert from "node:assert/strict";
 import pg from "pg";
+import { READ_LOCK } from "../src/lib/store/fo-checkouts";
 import { holdingSaves } from "../src/lib/store/hold-saves";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import { HoldWatcher, describeHold, type Hold } from "./save-waits";
+
+// Without a database too: every rebuild key is a whole number JavaScript passes to Postgres exactly (a safe
+// integer, so within bigint), and the keys differ from each other and from READ_LOCK.
+{
+  const keys = Object.values(REBUILD_LOCKS);
+  for (const [name, key] of Object.entries(REBUILD_LOCKS)) {
+    assert.ok(Number.isSafeInteger(key), `REBUILD_LOCKS.${name} (${key}) must be a safe integer`);
+  }
+  assert.equal(new Set([...keys, READ_LOCK]).size, keys.length + 1, "REBUILD_LOCKS keys and READ_LOCK must all differ");
+}
 
 if (!process.env.DATABASE_URL) {
   console.log("test-hold-watcher: skipped (no DATABASE_URL)");
@@ -32,24 +46,40 @@ const holdMs = (h: Hold) => h.to - h.from;
 /**
  * Holds saves for ~HOLD_MS (sleeping in the server) as the app does, under `key` if given; returns the real span.
  * With `lockSql`, the transaction takes that lock instead of going through holdingSaves.
+ * `xact`: take the key inside the hold's transaction (pg_advisory_xact_lock) instead of on the session.
  */
-async function hold(key: number | null, client?: pg.PoolClient, lockSql?: string): Promise<{ from: number; to: number; pid: number }> {
+async function hold(
+  key: number | bigint | null,
+  client?: pg.PoolClient,
+  lockSql?: string,
+  xact = false,
+): Promise<{ from: number; to: number; pid: number }> {
   const c = client ?? (await pool.connect());
+  const k = key === null ? null : String(key);
   try {
-    if (key !== null) await c.query("select pg_advisory_lock($1)", [key]);
+    if (k !== null && !xact) await c.query("select pg_advisory_lock($1::bigint)", [k]);
     const pid = (await c.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0].pid;
     const from = performance.now();
+    const sleepSql = `select pg_sleep(${HOLD_MS / 1000})`;
+    const xactKey = async (x: pg.PoolClient) => {
+      if (k !== null && xact) await x.query("select pg_advisory_xact_lock($1::bigint)", [k]);
+    };
     if (lockSql) {
       await c.query("begin");
       try {
         await c.query(lockSql);
-        await c.query(`select pg_sleep(${HOLD_MS / 1000})`);
+        await xactKey(c);
+        await c.query(sleepSql);
       } finally {
         await c.query("commit");
       }
-    } else await holdingSaves(c, (x) => x.query(`select pg_sleep(${HOLD_MS / 1000})`));
+    } else
+      await holdingSaves(c, async (x) => {
+        await xactKey(x);
+        await x.query(sleepSql);
+      });
     const to = performance.now();
-    if (key !== null) await c.query("select pg_advisory_unlock($1)", [key]);
+    if (k !== null && !xact) await c.query("select pg_advisory_unlock($1::bigint)", [k]);
     return { from, to, pid };
   } finally {
     if (!client) c.release();
@@ -90,6 +120,39 @@ try {
     assert.deepEqual([...holds[0].locks].sort(), ["events ShareLock", "items ShareLock"], `${name}: locks seen`);
     assert.doesNotMatch(describeHold(holds[0]), / via /, "holdingSaves' usual locks are not spelled out");
     console.log(`  ok: ${name} hold seen (${describeHold(holds[0])}; really ${Math.round(real.to - real.from)} ms)`);
+  }
+
+  // The same keys taken per transaction (pg_advisory_xact_lock) are named the same way.
+  for (const [name, key] of Object.entries(REBUILD_LOCKS)) {
+    const real = await hold(key, undefined, undefined, true);
+    const holds = await seen();
+    assert.equal(holds.length, 1, `${name} (xact): expected one hold, saw ${holds.map(describeHold).join("; ") || "none"}`);
+    assertMatches(holds[0], real, name);
+  }
+  console.log("  ok: every rebuild's hold seen with its key taken per transaction");
+
+  // Keys above 2^32 and negative keys (spread over classid and objid), session- and transaction-level.
+  {
+    const b = BigInt;
+    const wide = { above2to32: b(2) ** b(32) + b(815_204_771), nearMax: b(2) ** b(63) - b(5), negative: b(-815_204_771), nearMin: -(b(2) ** b(63)) };
+    const w = new HoldWatcher(url, { keys: wide });
+    await w.start();
+    try {
+      for (const [name, key] of Object.entries(wide)) {
+        for (const xact of [false, true]) {
+          const real = await hold(key, undefined, undefined, xact);
+          await sleep(100);
+          const holds = w.list();
+          w.reset();
+          assert.equal(holds.length, 1, `${name} (${xact ? "xact" : "session"}): saw ${holds.map(describeHold).join("; ") || "none"}`);
+          assertMatches(holds[0], real, name);
+        }
+      }
+      console.log("  ok: keys above 2^32 and negative keys named, session- and transaction-level");
+    } finally {
+      await w.stop();
+    }
+    watcher.reset();
   }
 
   // A hold with no rebuild key is still a hold, named "".
