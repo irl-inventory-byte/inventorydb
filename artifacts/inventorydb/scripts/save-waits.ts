@@ -191,12 +191,42 @@ export function readLimit(name: string, raw: string | undefined, fallback: numbe
   return n;
 }
 
+/** Above these, the save-time checks barely check anything; see checkLimits. */
+export const LIMIT_CEILINGS = {
+  /** A hard limit over 30 s lets a save sit behind a stuck rebuild hold for half a minute unnoticed. */
+  limitMs: 30_000,
+  /** More than this many tolerated slow moments and pieces holding saves too long, over and over, still pass. */
+  momentsAllowed: 3,
+};
+
+/** The opt-in variable that lets limits go past LIMIT_CEILINGS on purpose. */
+export const LOOSE_LIMITS_VAR = "TEST_SAVE_LIMITS_LOOSE";
+
 /**
- * Refuses limits that contradict each other. With the "slow" bound at or above the hard limit, any save slow
- * enough to count as a slow moment has already failed the hard limit, so the slow-moment check could never
- * catch anything and would silently do nothing.
+ * Reads the opt-in for limits past LIMIT_CEILINGS: unset or blank is no, `1` is yes, anything else stops the run
+ * (so `0`, `false` or a typo is never read as a yes, nor silently as a no).
  */
-export function checkLimits<T extends { boundMs: number; limitMs: number }>(limits: T): T {
+export function readLooseOptIn(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === "") return false;
+  if (raw.trim() === "1") return true;
+  throw new Error(
+    `${LOOSE_LIMITS_VAR}=${JSON.stringify(raw)} is not valid: set it to 1 to allow save-time limits past the ` +
+      `usual ceilings on purpose, or leave it unset`,
+  );
+}
+
+/**
+ * Refuses limits that contradict each other or are loosened so far that the checks can effectively never fail.
+ *  - With the "slow" bound at or above the hard limit, any save slow enough to count as a slow moment has already
+ *    failed the hard limit, so the slow-moment check could never catch anything and would silently do nothing.
+ *  - A hard limit over LIMIT_CEILINGS.limitMs or more than LIMIT_CEILINGS.momentsAllowed slow moments (say, left
+ *    behind after loosening a limit to get past one flaky night) stops the run unless `loose` (the
+ *    TEST_SAVE_LIMITS_LOOSE=1 opt-in) says the loosening is intended.
+ */
+export function checkLimits<T extends { boundMs: number; limitMs: number; momentsAllowed?: number }>(
+  limits: T,
+  loose = false,
+): T {
   if (limits.boundMs >= limits.limitMs) {
     throw new Error(
       `TEST_SAVE_BOUND_MS=${limits.boundMs} must be below TEST_SAVE_LIMIT_MS=${limits.limitMs}: a save over the ` +
@@ -204,21 +234,44 @@ export function checkLimits<T extends { boundMs: number; limitMs: number }>(limi
         `(lower TEST_SAVE_BOUND_MS or raise TEST_SAVE_LIMIT_MS; defaults are 2000 and 5000)`,
     );
   }
+  if (loose) return limits;
+  const optIn = `set ${LOOSE_LIMITS_VAR}=1 if this loosening is intended`;
+  if (limits.limitMs > LIMIT_CEILINGS.limitMs) {
+    throw new Error(
+      `TEST_SAVE_LIMIT_MS=${limits.limitMs} is over the ${LIMIT_CEILINGS.limitMs} ms ceiling: a save could wait that ` +
+        `long behind a stuck rebuild and the run would still pass (default 5000; ${optIn})`,
+    );
+  }
+  if (limits.momentsAllowed !== undefined && limits.momentsAllowed > LIMIT_CEILINGS.momentsAllowed) {
+    throw new Error(
+      `TEST_SLOW_MOMENTS=${limits.momentsAllowed} is over the ceiling of ${LIMIT_CEILINGS.momentsAllowed}: rebuild ` +
+        `pieces could keep holding saves too long and the run would still pass (default 1; ${optIn})`,
+    );
+  }
   return limits;
 }
+
+/** True when TEST_SAVE_LIMITS_LOOSE=1 lets SAVE_LIMITS go past LIMIT_CEILINGS. */
+export const LOOSE_LIMITS = readLooseOptIn(process.env[LOOSE_LIMITS_VAR]);
 
 /** The save-time limits used when no env override is set. */
 export const SAVE_LIMIT_DEFAULTS = { boundMs: 2000, limitMs: 5000, momentsAllowed: 1 } as const;
 
-/** The save-time limits every rebuild test uses (env overrides: TEST_SAVE_BOUND_MS, TEST_SAVE_LIMIT_MS, TEST_SLOW_MOMENTS). */
-export const SAVE_LIMITS = checkLimits({
-  /** Saves over this are "slow"; overlapping slow saves are one slow moment. */
-  boundMs: readLimit("TEST_SAVE_BOUND_MS", process.env.TEST_SAVE_BOUND_MS, SAVE_LIMIT_DEFAULTS.boundMs),
-  /** No save may take longer than this, ever. */
-  limitMs: readLimit("TEST_SAVE_LIMIT_MS", process.env.TEST_SAVE_LIMIT_MS, SAVE_LIMIT_DEFAULTS.limitMs),
-  /** Slow moments tolerated per scenario. */
-  momentsAllowed: readLimit("TEST_SLOW_MOMENTS", process.env.TEST_SLOW_MOMENTS, SAVE_LIMIT_DEFAULTS.momentsAllowed, true),
-});
+/**
+ * The save-time limits every rebuild test uses (env overrides: TEST_SAVE_BOUND_MS, TEST_SAVE_LIMIT_MS,
+ * TEST_SLOW_MOMENTS; past LIMIT_CEILINGS only with TEST_SAVE_LIMITS_LOOSE=1).
+ */
+export const SAVE_LIMITS = checkLimits(
+  {
+    /** Saves over this are "slow"; overlapping slow saves are one slow moment. */
+    boundMs: readLimit("TEST_SAVE_BOUND_MS", process.env.TEST_SAVE_BOUND_MS, SAVE_LIMIT_DEFAULTS.boundMs),
+    /** No save may take longer than this, ever. */
+    limitMs: readLimit("TEST_SAVE_LIMIT_MS", process.env.TEST_SAVE_LIMIT_MS, SAVE_LIMIT_DEFAULTS.limitMs),
+    /** Slow moments tolerated per scenario. */
+    momentsAllowed: readLimit("TEST_SLOW_MOMENTS", process.env.TEST_SLOW_MOMENTS, SAVE_LIMIT_DEFAULTS.momentsAllowed, true),
+  },
+  LOOSE_LIMITS,
+);
 
 /**
  * One line naming the save-time limits in use, for the top of a test run's log. Any value that differs from the
@@ -242,6 +295,18 @@ export function describeSaveLimits(limits: { boundMs: number; limitMs: number; m
     .filter((k) => limits[k] !== SAVE_LIMIT_DEFAULTS[k]).length;
   return `save-time limits: ${parts.join(", ")} (${changed ? `${changed} changed from the defaults` : "all defaults"})`;
 }
+if (
+  LOOSE_LIMITS &&
+  (SAVE_LIMITS.limitMs > LIMIT_CEILINGS.limitMs || SAVE_LIMITS.momentsAllowed > LIMIT_CEILINGS.momentsAllowed)
+) {
+  console.warn(
+    `WARNING: save-time limits loosened past the usual ceilings (${LOOSE_LIMITS_VAR}=1): ` +
+      `TEST_SAVE_LIMIT_MS=${SAVE_LIMITS.limitMs} (ceiling ${LIMIT_CEILINGS.limitMs}), ` +
+      `TEST_SLOW_MOMENTS=${SAVE_LIMITS.momentsAllowed} (ceiling ${LIMIT_CEILINGS.momentsAllowed}); ` +
+      `these checks will miss save waits they normally catch`,
+  );
+}
+
 
 /**
  * Prints every slow moment (with the rebuild holds behind it) and fails if a save went past the hard limit or

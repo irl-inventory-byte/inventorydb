@@ -4,7 +4,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { PAGE_LIMITS, SAVE_LIMITS, assertSaveWaits, checkLimits, describeSaveLimits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
+import {
+  LOOSE_LIMITS,
+  PAGE_LIMITS,
+  SAVE_LIMITS,
+  assertSaveWaits,
+  checkLimits,
+  describeSaveLimits,
+  readLimit,
+  readLooseOptIn,
+  slowMoments,
+  type Hold,
+  type TimedSave,
+} from "./save-waits";
 
 const save = (kind: string, start: number, ms: number): TimedSave => ({ kind, start, ms });
 const hold = (rebuild: string, from: number, to: number, waits: [string, number][] = [["DataFileWrite", 3]]): Hold => ({
@@ -177,11 +189,42 @@ function limitParsing() {
       `bound ${boundMs} with limit ${limitMs} must be refused`,
     );
   }
-  console.log("ok   save-wait check: limit values parsed, typos and contradictory limits refused");
+  // Limits loosened past the ceilings (30 s hard limit, 3 slow moments) are refused unless opted in.
+  assert.deepEqual(checkLimits({ boundMs: 2000, limitMs: 30_000, momentsAllowed: 3 }), { boundMs: 2000, limitMs: 30_000, momentsAllowed: 3 });
+  assert.throws(
+    () => checkLimits({ boundMs: 2000, limitMs: 30_001, momentsAllowed: 1 }),
+    /^Error: TEST_SAVE_LIMIT_MS=30001 is over the 30000 ms ceiling.*set TEST_SAVE_LIMITS_LOOSE=1 if this loosening is intended/,
+  );
+  assert.throws(
+    () => checkLimits({ boundMs: 2000, limitMs: 5000, momentsAllowed: 4 }),
+    /^Error: TEST_SLOW_MOMENTS=4 is over the ceiling of 3.*set TEST_SAVE_LIMITS_LOOSE=1 if this loosening is intended/,
+  );
+  assert.deepEqual(checkLimits({ boundMs: 2000, limitMs: 600_000, momentsAllowed: 1000 }, true), { boundMs: 2000, limitMs: 600_000, momentsAllowed: 1000 });
+  // The opt-in does not excuse contradictory limits.
+  assert.throws(() => checkLimits({ boundMs: 700_000, limitMs: 600_000 }, true), /must be below/);
+  // The opt-in itself: unset/blank is no, 1 is yes, anything else is refused.
+  assert.equal(readLooseOptIn(undefined), false);
+  assert.equal(readLooseOptIn(" "), false);
+  assert.equal(readLooseOptIn(" 1 "), true);
+  for (const raw of ["0", "true", "yes", "2"]) {
+    assert.throws(() => readLooseOptIn(raw), (err: Error) => err.message.startsWith(`TEST_SAVE_LIMITS_LOOSE=${JSON.stringify(raw)} is not valid`));
+  }
+  console.log("ok   save-wait check: limit values parsed, typos, contradictory and over-ceiling limits refused");
+}
+
+function looseLimits() {
+  // TEST_SAVE_LIMIT_MS=600000, TEST_SLOW_MOMENTS=1000, TEST_SAVE_LIMITS_LOOSE=1: taken as given, and the checks
+  // use them (a 10-minute limit is honoured, not capped).
+  assert.equal(LOOSE_LIMITS, true);
+  assert.deepEqual(SAVE_LIMITS, { boundMs: 2000, limitMs: 600_000, momentsAllowed: 1000 });
+  assert.equal(run([save("slow", 0, 60_000)], []).error, null);
+  console.log("ok   save-wait check: TEST_SAVE_LIMITS_LOOSE=1 allows limits past the ceilings");
 }
 
 const mode = process.env.SAVE_WAITS_TEST_MODE;
 if (mode === "default") defaultLimits();
+else if (mode === "loose") looseLimits();
+else if (mode === "loose-warning") process.exit(0); // only the warning printed at import is checked
 else if (mode === "override") overriddenLimits();
 else if (mode === "zero") zeroMoments();
 else if (mode?.startsWith("bad-")) {
@@ -198,6 +241,7 @@ else if (mode?.startsWith("bad-")) {
   delete base.TEST_PAGE_LIMIT_EXTRA_MS;
   delete base.TEST_PAGE_MOMENT_MS;
   delete base.TEST_PAGE_SLOW_MOMENTS;
+  delete base.TEST_SAVE_LIMITS_LOOSE;
   const setups: Record<string, Record<string, string>> = {
     default: {},
     override: {
@@ -209,6 +253,7 @@ else if (mode?.startsWith("bad-")) {
       TEST_PAGE_SLOW_MOMENTS: "0",
     },
     zero: { TEST_SLOW_MOMENTS: "0" },
+    loose: { TEST_SAVE_LIMIT_MS: "600000", TEST_SLOW_MOMENTS: "1000", TEST_SAVE_LIMITS_LOOSE: "1" },
   };
   for (const [name, env] of Object.entries(setups)) {
     const r = spawnSync(process.execPath, [...process.execArgv, self], {
@@ -296,5 +341,37 @@ else if (mode?.startsWith("bad-")) {
     }
   }
   console.log("ok   save-wait check: run-db-tests prints the limits in use once, marking overrides");
+  // Limits loosened past the ceilings (without the opt-in, or with a mistyped one) stop the run naming the value,
+  // the ceiling and the opt-in, instead of leaving checks that can effectively never fail.
+  const tooLoose: [Record<string, string>, string][] = [
+    [{ TEST_SAVE_LIMIT_MS: "600000" }, "TEST_SAVE_LIMIT_MS=600000 is over the 30000 ms ceiling"],
+    [{ TEST_SAVE_LIMIT_MS: "30001" }, "TEST_SAVE_LIMIT_MS=30001 is over the 30000 ms ceiling"],
+    [{ TEST_SLOW_MOMENTS: "1000" }, "TEST_SLOW_MOMENTS=1000 is over the ceiling of 3"],
+    [{ TEST_SLOW_MOMENTS: "4" }, "TEST_SLOW_MOMENTS=4 is over the ceiling of 3"],
+    [{ TEST_SAVE_LIMIT_MS: "600000", TEST_SAVE_LIMITS_LOOSE: "0" }, 'TEST_SAVE_LIMITS_LOOSE="0" is not valid'],
+    [{ TEST_SLOW_MOMENTS: "1000", TEST_SAVE_LIMITS_LOOSE: "yes" }, 'TEST_SAVE_LIMITS_LOOSE="yes" is not valid'],
+  ];
+  for (const [env, expected] of tooLoose) {
+    const r = spawnSync(process.execPath, [...process.execArgv, self], {
+      env: { ...base, ...env, SAVE_WAITS_TEST_MODE: "bad-too-loose" },
+      encoding: "utf8",
+    });
+    const out = `${r.stdout}${r.stderr}`;
+    const optInNamed = expected.startsWith("TEST_SAVE_LIMITS_LOOSE") || out.includes("set TEST_SAVE_LIMITS_LOOSE=1 if this loosening is intended");
+    if (r.status === 0 || !out.includes(expected) || !optInNamed) {
+      console.error(`save-wait check tests failed: ${JSON.stringify(env)} was not refused (exit ${r.status}):\n${out}`);
+      process.exit(1);
+    }
+  }
+  // With the opt-in, the loosened run goes ahead but says so loudly.
+  const warned = spawnSync(process.execPath, [...process.execArgv, self], {
+    env: { ...base, TEST_SAVE_LIMIT_MS: "600000", TEST_SAVE_LIMITS_LOOSE: "1", SAVE_WAITS_TEST_MODE: "loose-warning" },
+    encoding: "utf8",
+  });
+  if (warned.status !== 0 || !warned.stderr.includes("WARNING: save-time limits loosened past the usual ceilings")) {
+    console.error(`save-wait check tests failed: the opted-in loosening was not warned about (exit ${warned.status}):\n${warned.stdout}${warned.stderr}`);
+    process.exit(1);
+  }
+  console.log("ok   save-wait check: limits past the ceilings stop the run unless TEST_SAVE_LIMITS_LOOSE=1, which warns");
   console.log("save-wait check tests passed");
 }
