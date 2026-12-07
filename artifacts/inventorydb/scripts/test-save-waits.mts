@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { SAVE_LIMITS, assertSaveWaits, slowMoments, type Hold, type TimedSave } from "./save-waits";
+import { SAVE_LIMITS, assertSaveWaits, readLimit, slowMoments, type Hold, type TimedSave } from "./save-waits";
 
 const save = (kind: string, start: number, ms: number): TimedSave => ({ kind, start, ms });
 const hold = (rebuild: string, from: number, to: number, waits: [string, number][] = [["DataFileWrite", 3]]): Hold => ({
@@ -13,6 +13,7 @@ const hold = (rebuild: string, from: number, to: number, waits: [string, number]
   from,
   to,
   waits: new Map(waits),
+  holdsSaves: true,
 });
 
 /** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
@@ -123,11 +124,44 @@ function zeroMoments() {
   console.log("ok   save-wait check: TEST_SLOW_MOMENTS=0 fails on any slow moment");
 }
 
+function limitParsing() {
+  // Unset or blank: the default. Plain numbers (with stray spaces) are taken as they are.
+  assert.equal(readLimit("TEST_SAVE_LIMIT_MS", undefined, 5000), 5000);
+  assert.equal(readLimit("TEST_SAVE_LIMIT_MS", "", 5000), 5000);
+  assert.equal(readLimit("TEST_SAVE_LIMIT_MS", "  ", 5000), 5000);
+  assert.equal(readLimit("TEST_SAVE_LIMIT_MS", " 3000 ", 5000), 3000);
+  assert.equal(readLimit("TEST_SAVE_BOUND_MS", "1500.5", 2000), 1500.5);
+  assert.equal(readLimit("TEST_SLOW_MOMENTS", "0", 1, true), 0);
+  // Typos, negatives, infinities and (for moments) fractions are refused with the variable and value named.
+  for (const [name, raw, whole] of [
+    ["TEST_SAVE_LIMIT_MS", "5s", false],
+    ["TEST_SAVE_LIMIT_MS", "-1", false],
+    ["TEST_SAVE_BOUND_MS", "abc", false],
+    ["TEST_SAVE_BOUND_MS", "Infinity", false],
+    ["TEST_SAVE_BOUND_MS", "2,000", false],
+    ["TEST_SLOW_MOMENTS", "one", true],
+    ["TEST_SLOW_MOMENTS", "1.5", true],
+    ["TEST_SLOW_MOMENTS", "-2", true],
+  ] as const) {
+    assert.throws(
+      () => readLimit(name, raw, 1, whole),
+      (err: Error) => err.message.startsWith(`${name}=${JSON.stringify(raw)} is not a valid save-time limit`),
+      `${name}=${raw} must be refused`,
+    );
+  }
+  console.log("ok   save-wait check: limit values parsed, typos refused");
+}
+
 const mode = process.env.SAVE_WAITS_TEST_MODE;
 if (mode === "default") defaultLimits();
 else if (mode === "override") overriddenLimits();
 else if (mode === "zero") zeroMoments();
-else {
+else if (mode?.startsWith("bad-")) {
+  // Importing save-waits.ts must already have stopped this process; getting here means a bad value got through.
+  console.error(`bad limit accepted: ${JSON.stringify(SAVE_LIMITS)}`);
+  process.exit(0);
+} else {
+  limitParsing();
   const self = fileURLToPath(import.meta.url);
   const base = { ...process.env };
   delete base.TEST_SAVE_BOUND_MS;
@@ -148,5 +182,25 @@ else {
       process.exit(1);
     }
   }
+  // A typo in any limit stops a test run that uses SAVE_LIMITS, naming the variable and the value, instead of
+  // turning into NaN (which every save-time comparison would let through).
+  const bad: [string, string][] = [
+    ["TEST_SAVE_BOUND_MS", "2s"],
+    ["TEST_SAVE_LIMIT_MS", "5s"],
+    ["TEST_SAVE_LIMIT_MS", "-5000"],
+    ["TEST_SLOW_MOMENTS", "one"],
+  ];
+  for (const [name, value] of bad) {
+    const r = spawnSync(process.execPath, [...process.execArgv, self], {
+      env: { ...base, [name]: value, SAVE_WAITS_TEST_MODE: `bad-${name}` },
+      encoding: "utf8",
+    });
+    const out = `${r.stdout}${r.stderr}`;
+    if (r.status === 0 || !out.includes(`${name}=${JSON.stringify(value)} is not a valid save-time limit`)) {
+      console.error(`save-wait check tests failed: ${name}=${value} was not refused (exit ${r.status}):\n${out}`);
+      process.exit(1);
+    }
+  }
+  console.log("ok   save-wait check: a typo in a limit stops the run with a clear message");
   console.log("save-wait check tests passed");
 }

@@ -133,14 +133,33 @@ export function longestHold(holds: Hold[]): Hold | null {
   return holds.reduce<Hold | null>((w, h) => (!w || holdMs(h) > holdMs(w) ? h : w), null);
 }
 
+/**
+ * Reads one save-time limit from the environment: unset or blank gives `fallback`; anything else must be a
+ * plain non-negative number (a whole number when `whole`). A typo like `5s` would otherwise become NaN, every
+ * comparison against NaN is false, and the save-time checks would pass however long saves waited, so it stops
+ * the run instead.
+ */
+export function readLimit(name: string, raw: string | undefined, fallback: number, whole = false): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || n < 0 || (whole && !Number.isInteger(n))) {
+    throw new Error(
+      `${name}=${JSON.stringify(raw)} is not a valid save-time limit: expected ${
+        whole ? "a whole number of 0 or more" : "a number of milliseconds, 0 or more"
+      } (e.g. ${name}=${fallback}), or leave it unset for the default ${fallback}`,
+    );
+  }
+  return n;
+}
+
 /** The save-time limits every rebuild test uses (env overrides: TEST_SAVE_BOUND_MS, TEST_SAVE_LIMIT_MS, TEST_SLOW_MOMENTS). */
 export const SAVE_LIMITS = {
   /** Saves over this are "slow"; overlapping slow saves are one slow moment. */
-  boundMs: Number(process.env.TEST_SAVE_BOUND_MS || 2000),
+  boundMs: readLimit("TEST_SAVE_BOUND_MS", process.env.TEST_SAVE_BOUND_MS, 2000),
   /** No save may take longer than this, ever. */
-  limitMs: Number(process.env.TEST_SAVE_LIMIT_MS || 5000),
+  limitMs: readLimit("TEST_SAVE_LIMIT_MS", process.env.TEST_SAVE_LIMIT_MS, 5000),
   /** Slow moments tolerated per scenario. */
-  momentsAllowed: Number(process.env.TEST_SLOW_MOMENTS || 1),
+  momentsAllowed: readLimit("TEST_SLOW_MOMENTS", process.env.TEST_SLOW_MOMENTS, 1, true),
 };
 
 /**
