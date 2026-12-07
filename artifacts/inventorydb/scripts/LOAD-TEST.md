@@ -31,3 +31,25 @@ How the movement-totals checks were measured at full scale. Everything runs agai
 - Pages while the comparison runs on its own: unchanged (dashboard ~0.55 s, rig dashboard ~0.58 s).
 - A full repair in the server under two page-load loops: ~3.5 min; dashboards ~2.2–2.5 s meanwhile because the
   repair switches the copies off for its duration (counts add up hourly rows), not because of the comparison.
+
+## Results (2026-12-07, 14.9M events): repair with pages kept on the copies during the comparison
+Setup as above (multiply ~4 min here; totals rebuild + copies fill 9 min, item summaries 14 min). Corrupted on
+purpose: one `event_totals_all` row +7, one `event_totals_hubs_all` row −3, and a bogus per-day row for today in
+`event_totals_days_from` (so the 10-minute check finds it and runs `repair`, which compares the all-time copies
+too). Two `/dashboard` loops ran throughout (2,873 loads, all 200).
+
+| Window | Loads | Median | p90 | Max |
+|---|---|---|---|---|
+| Idle, before any check (04:49–04:55) | ~1,450 | ~0.47 s | ~0.62 s | 1.06 s |
+| Check of the last two days, finding the bad day (04:55–04:59:45) | ~1,050 | ~0.55 s | — | 1.88 s |
+| Repair: compare `event_totals_hubs_all` (18.5 s, 61 pieces) | 62 | 0.55 s | 0.70 s | 0.91 s |
+| Repair: compare `event_totals_all` (92 s, 295 pieces, longest 1.6 s) | 272 | 0.65 s | 0.83 s | 1.12 s |
+| Repair: writing the differences (~0.2 s, copies off) | 2 | 0.64 s | — | 0.64 s |
+| Whole repair (111 s) | 336 | 0.62 s | 0.82 s | 1.12 s |
+| After (05:02–05:04) | 452 | 0.54 s | 0.70 s | 1.19 s |
+
+- The repair took 111 s, held saves at most 79 ms, and left all copies equal to the hourly tables (bogus row at 0).
+- Dashboards stayed at ~0.55–0.65 s for the whole repair (previously ~2.2–2.5 s): the comparison's own disk reads
+  add ~0.1–0.15 s to the median over idle, the copies-off window is too short to see.
+- The all-time comparison takes ~3.5x longer inside the server than standalone (92 s vs ~26 s) because it gives way
+  to queued page loads.
