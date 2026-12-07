@@ -1,5 +1,5 @@
-// Checks that db/schema.sql can be re-applied safely, the way every merge (scripts/post-merge.sh) and every
-// test run (scripts/apply-schema.mts) re-apply it to databases that already have the tables:
+// Checks that db/schema.sql can be re-applied safely, the way every merge (scripts/post-merge.sh) and
+// `npm run db:schema` (scripts/apply-schema.mts) re-apply it to databases that already have the tables:
 //   1. on an empty scratch database, applied twice (the second run must change nothing and not fail);
 //   2. on a scratch database built from the previous committed schema.sql, applied once (an upgrade).
 // Those applies are one multi-statement query, i.e. one transaction (like apply-schema.mts), so "create index

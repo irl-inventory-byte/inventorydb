@@ -1,6 +1,6 @@
-// Brings the database at DATABASE_URL up to db/schema.sql before the tests run (skipped without one).
-// The file is plain "create/alter ... if not exists", so re-running it on an up-to-date database changes nothing;
-// a fresh copy of the project gets the newest tables and columns without a manual step.
+// Brings the database at DATABASE_URL up to db/schema.sql (skipped without one). `npm run db:schema` applies it to
+// the dev database; the test command runs it against a scratch database first (scripts/run-db-tests.mts).
+// The file is plain "create/alter ... if not exists", so re-running it on an up-to-date database changes nothing.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";

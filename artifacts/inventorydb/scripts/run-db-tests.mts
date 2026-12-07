@@ -1,0 +1,110 @@
+// Runs the database tests against a throwaway scratch database, never the dev database at DATABASE_URL.
+// Creates a new database on the same server, applies db/schema.sql to it, runs each test with DATABASE_URL
+// pointing at it, and drops it at the end (also when a test fails or the run is interrupted).
+// Scratch databases left by a run that was killed outright (kill -9) are dropped by a later run once they are
+// a few hours old (younger ones may belong to a run still going). Skipped without DATABASE_URL.
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+
+const TESTS = ["test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts"];
+const PREFIX = "inventorydb_test_";
+const STALE_MS = 6 * 3600_000;
+
+if (!process.env.DATABASE_URL) {
+  console.log("run-db-tests: skipped (no DATABASE_URL)");
+  process.exit(0);
+}
+const devUrl = process.env.DATABASE_URL;
+const scratch = `${PREFIX}${Date.now()}_${process.pid}`;
+const scratchUrl = (() => {
+  const u = new URL(devUrl);
+  u.pathname = `/${scratch}`;
+  return u.toString();
+})();
+
+/** One statement on the server's dev database connection (used only for create/drop database). */
+async function admin(sql: string): Promise<pg.QueryResult> {
+  const client = new pg.Client({ connectionString: devUrl });
+  await client.connect();
+  try {
+    return await client.query(sql);
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+async function dropStale() {
+  const { rows } = await admin(`select datname from pg_database where datname like '${PREFIX}%'`);
+  for (const { datname } of rows as { datname: string }[]) {
+    const started = Number(/^inventorydb_test_(\d+)_/.exec(datname)?.[1]);
+    if (!Number.isFinite(started) || Date.now() - started < STALE_MS) continue;
+    await admin(`drop database if exists ${quote(datname)} with (force)`);
+    console.log(`run-db-tests: dropped leftover scratch database ${datname}`);
+  }
+}
+
+let created = false;
+let dropping: Promise<void> | null = null;
+function dropScratch(): Promise<void> {
+  dropping ??= (async () => {
+    if (!created) return;
+    try {
+      await admin(`drop database if exists ${quote(scratch)} with (force)`);
+      console.log(`run-db-tests: dropped scratch database ${scratch}`);
+    } catch (err) {
+      console.error(`run-db-tests: could not drop scratch database ${scratch}: ${(err as Error).message}`);
+      process.exitCode = 1;
+    }
+  })();
+  return dropping;
+}
+
+let child: ReturnType<typeof spawn> | null = null;
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.on(sig, () => {
+    child?.kill(sig);
+    void dropScratch().finally(() => process.exit(130));
+  });
+}
+
+/** Runs one script under tsx with DATABASE_URL set to the scratch database; resolves with its exit code. */
+function run(name: string): Promise<number> {
+  const file = fileURLToPath(new URL(`./${name}.mts`, import.meta.url));
+  return new Promise((resolve) => {
+    child = spawn(process.execPath, ["--import", "tsx", file], {
+      stdio: "inherit",
+      env: { ...process.env, DATABASE_URL: scratchUrl },
+    });
+    child.on("exit", (code, signal) => {
+      child = null;
+      resolve(code ?? (signal ? 1 : 0));
+    });
+    child.on("error", (err) => {
+      console.error(`run-db-tests: could not start ${name}: ${err.message}`);
+      resolve(1);
+    });
+  });
+}
+
+try {
+  await dropStale();
+  await admin(`create database ${quote(scratch)}`);
+  created = true;
+  console.log(`run-db-tests: created scratch database ${scratch}`);
+  for (const name of ["apply-schema", ...TESTS]) {
+    const code = await run(name);
+    if (code !== 0) {
+      console.error(`run-db-tests: ${name} failed (exit ${code})`);
+      process.exitCode = code;
+      break;
+    }
+  }
+} catch (err) {
+  console.error(`run-db-tests: ${(err as Error).message}`);
+  process.exitCode = 1;
+} finally {
+  await dropScratch();
+}
