@@ -311,6 +311,12 @@ export default async function AnalyticsPage({
 
         <h1>More analytics</h1>
 
+        <p>
+          <Link href="/dashboard/headcount" className={styles.link}>
+            Headcount &amp; transactions by hour, weekday and week →
+          </Link>
+        </p>
+
         <TypeSwitch role={user.role} current={type} path="/dashboard/analytics" params={{ hub: one(sp.hub) }} />
 
         <form className={styles.filters} method="get">

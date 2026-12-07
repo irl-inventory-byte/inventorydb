@@ -1554,6 +1554,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
           <Link href="/dashboard/analytics" className={styles.tab}>
             Analytics
           </Link>
+          <Link href="/dashboard/headcount" className={styles.tab}>
+            Headcount
+          </Link>
           <Link href="/dashboard/events" className={styles.tab}>
             Events
           </Link>
