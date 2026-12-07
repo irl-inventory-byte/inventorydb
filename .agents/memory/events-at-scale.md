@@ -54,3 +54,11 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Span upkeep after a save must cover from the earliest to 366 days after the LATEST changed day (an event moved by over a year changes both ends), plus the check-out just before the earliest change.
 - A rebuild that rewrites the day rows clears their prev-use days, so span reads must be switched off until the spans are refilled.
 - SQL gotcha in tests: `select … except all A union all B` parses as `(… except all A) union all B`; wrap unions in a subquery.
+## Rebuilding summary tables without a slow window
+- Rebuild into side copies and swap them in, rather than in place; reads keep using the old rows meanwhile.
+**Why:** an in-place rebuild after a layout change made field usage fall back to raw events (4–12 s at 3.5M events) for minutes after a deploy; with side copies it stayed 60–280 ms.
+**How to apply:**
+- A layout change to a summary table must keep a reader for the previous layout until the swap, or the slow window comes back.
+- Choosing a table from the state row and querying it must be one locked unit against the swap / side-copy reset, or a read can hit a renamed or freshly emptied table.
+- When testing "X waits for Y", probe for the specific lock (pg_locks), not "any session waits": background rebuilds waiting their turn give false positives.
+- Load-test gotcha: a copy of the dev DB carries a "ready" state, so events multiplied into it leave the summaries silently stale until marked stale.

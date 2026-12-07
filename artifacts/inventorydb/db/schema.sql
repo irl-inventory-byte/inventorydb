@@ -267,6 +267,11 @@ create table if not exists "fo_checkouts_state" (
 alter table "fo_checkouts_state" add column if not exists "days_v2" boolean not null default false;
 -- fo_use_spans (and prev_d) match fo_use_days for this gen (set by a rebuild); until then field usage reads the days.
 alter table "fo_checkouts_state" add column if not exists "spans_gen" integer not null default 0;
+-- While a rebuild fills the side copies fo_checkouts_next / fo_use_days_next (created and swapped in by the app):
+-- next_gen = the gen it is building for (0 = none; saves keep the side copies too while set), next_from = the
+-- check-out days built so far (>= next_from; '' = all, null = none yet).
+alter table "fo_checkouts_state" add column if not exists "next_gen" integer not null default 0;
+alter table "fo_checkouts_state" add column if not exists "next_from" text;
 
 -- Per-item summaries of the events, kept by the app in the same transaction as every write to events, items or
 -- qc_checks (src/lib/store/item-summaries.ts, rig-board.ts), so pages need not look through each item's history:

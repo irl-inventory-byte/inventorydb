@@ -5,7 +5,8 @@
 // Test rows use ids starting with TF- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
-import { FO_COLS, FoCheckouts, foTypesSync, lockItems } from "../src/lib/store/fo-checkouts";
+import type { PoolClient } from "pg";
+import { FO_COLS, FoCheckouts, READ_LOCK, foTypesSync, lockItems, type FoReadable } from "../src/lib/store/fo-checkouts";
 import { refreshSpans } from "../src/lib/store/fo-spans";
 import { typeSql } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
@@ -210,7 +211,9 @@ try {
     ["2026-01-01", "2026-12-31"], ["2025-11-18", "2026-11-19"], ["2026-11-14", "2026-11-17"], ["2026-11-17", "2027-01-05"],
     ["2025-11-20", "2026-11-21"], ["2026-02-01", "2026-03-02"], ["2026-02-02", "2026-11-16"], ["2025-12-01", "2026-03-01"],
   ].map(([f, t]) => ({ since: `${f}T00:00:00+05:30`, until: `${t}T00:00:00+05:30`, itemTypes: ["sd_card", "rig", "mobile"] }));
-  const daysOnly = Object.assign(Object.create(Object.getPrototypeOf(a.fo)), a.fo, { spansUsable: async () => false });
+  const daysOnly = Object.assign(Object.create(Object.getPrototypeOf(a.fo)), a.fo, {
+    read: <T,>(fn: (r: FoReadable, db: PoolClient) => Promise<T | null>) => a.fo.read((r, db) => fn({ ...r, spans: false }, db)),
+  });
   const viaDays = Object.assign(Object.create(Object.getPrototypeOf(a)), a, { fo: daysOnly }) as PostgresBackend;
   for (const f of spanFilters) {
     const fromSpans = sortRows((await a.foUse(f, now)).filter((r) => r.item_id.startsWith("TF-")));
@@ -218,6 +221,127 @@ try {
     assert.deepEqual(fromSpans, fromDays, `foUse from spans ${JSON.stringify(f)}`);
   }
   console.log("ok   span reads match the day rows");
+
+  // Field usage while a rebuild fills the side copies and swaps them in: the same numbers before, during and
+  // after, and never from the raw events while the live tables still match them (a layout change only).
+  {
+    const wholeDays = filters.filter((f) => !f.since || f.since.endsWith("T00:00:00+05:30")).filter((f) => !("itemIds" in f));
+    const read = async () => Promise.all(wholeDays.map(async (f) => sortRows((await b.foUse(f, now)).filter((r) => r.item_id.startsWith("TF-")))));
+    const want = await read();
+    const indexNames = async () =>
+      (await pool.query("select tablename, indexname from pg_indexes where tablename in ('fo_checkouts', 'fo_use_days') order by 1, 2")).rows;
+    const namesBefore = await indexNames();
+    let used = new Set<string>();
+    b.fo.onRead = (src) => void used.add(src);
+    const during = async (label: string, allowRaw: boolean) => {
+      used = new Set<string>();
+      a.fo.afterPiece = async () => {
+        assert.deepEqual(await read(), want, `${label}: field usage mid-rebuild`);
+        if (!allowRaw) assert.ok(!used.has("raw"), `${label}: read the raw events mid-rebuild`);
+      };
+      try {
+        await a.fo.rebuild({ force: true });
+      } finally {
+        a.fo.afterPiece = null;
+      }
+      assert.ok(await a.fo.ready(), `${label}: ready after the rebuild`);
+      assert.deepEqual(await read(), want, `${label}: field usage after the swap`);
+      assert.deepEqual(await indexNames(), namesBefore, `${label}: index names kept`);
+      return used;
+    };
+    /** The replacing step waits for the paused read (on the read lock, see FoCheckouts.read). */
+    const someoneWaits = async (what: string) => {
+      for (let k = 0; ; k++) {
+        const w = await pool.query(
+          "select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted and objid = $1 and objsubid = 1",
+          [READ_LOCK],
+        );
+        if (w.rows[0].n > 0) return;
+        assert.ok(k < 400, `${what} never waited for the paused read`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    };
+    /**
+     * A read of the side copies paused between choosing them and its query while `replace` runs: `replace`
+     * must wait for it, and the read must neither fail nor see the tables replaced.
+     */
+    const pausedRead = async (label: string, replace: () => Promise<void>) => {
+      const covering = wholeDays.find((f) => f.since)!;
+      const wantOne = want[wholeDays.indexOf(covering)];
+      let resume!: () => void;
+      let chose!: () => void;
+      const chosen = new Promise<void>((r) => (chose = r));
+      b.fo.afterChoose = async () => {
+        b.fo.afterChoose = null;
+        chose();
+        await new Promise<void>((r) => (resume = r));
+      };
+      used = new Set<string>();
+      const reading = b.foUse(covering, now);
+      await chosen;
+      const replacing = replace();
+      try {
+        await someoneWaits(label);
+      } finally {
+        resume();
+      }
+      const got = sortRows((await reading).filter((r) => r.item_id.startsWith("TF-")));
+      assert.deepEqual(got, wantOne, `${label}: the paused read`);
+      assert.deepEqual([...used], ["next"], `${label}: the paused read used the side copies`);
+      await replacing;
+    };
+    try {
+      // A deploy that changed fo_use_days' layout: its rows lack item types and open check-outs until rebuilt.
+      await pool.query("update fo_checkouts_state set days_v2 = false");
+      await pool.query("update fo_use_days set item_type = '', open_n = 0, open_s = 0 where item_id like 'TF-%'");
+      const v1 = await during("layout change", false);
+      assert.ok(v1.has("v1") && v1.has("next"), `layout change: read the old layout, then the side copies (${[...v1]})`);
+      // Events changed outside the app: raw only until the side copies cover the range.
+      await FoCheckouts.markStale(pool);
+      const stale = await during("stale tables", true);
+      assert.ok(stale.has("next"), `stale tables: read the side copies once they covered the range (${[...stale]})`);
+      // A forced rebuild of ready tables: the live tables keep answering.
+      const forced = await during("forced rebuild", false);
+      assert.ok([...forced].every((s) => s === "live" || s === "checkouts"), `forced rebuild reads the live tables (${[...forced]})`);
+
+      // Races: the swap, and a new rebuild starting fresh side copies after one was cut short, while a read
+      // that chose the side copies has not run its query yet.
+      await FoCheckouts.markStale(pool);
+      let rebuilding: Promise<void> | null = null;
+      await new Promise<void>((started, failed) => {
+        a.fo.afterPiece = async (done, total) => {
+          if (done < total) return;
+          a.fo.afterPiece = null;
+          // Every piece built; the swap comes once this returns.
+          void pausedRead("swap", () => rebuilding!).then(started, failed);
+        };
+        rebuilding = a.fo.rebuild({ force: true });
+        rebuilding.catch(failed);
+      });
+      assert.ok(await a.fo.ready(), "ready after the paused swap");
+      await FoCheckouts.markStale(pool);
+      // A rebuild cut short after its last piece (like a restart): its side copies stay, covering every day.
+      a.fo.afterPiece = async (done, total) => {
+        if (done === total) throw new Error("cut short");
+      };
+      await assert.rejects(a.fo.rebuild({ force: true }), /cut short/);
+      a.fo.afterPiece = null;
+      await pausedRead("fresh side copies", () => a.fo.rebuild({ force: true }));
+      assert.ok(await a.fo.ready(), "ready after the restarted rebuild");
+      assert.deepEqual(await read(), want, "field usage after the restarted rebuild");
+      console.log("ok   reads paused across a swap / a restarted rebuild");
+    } finally {
+      b.fo.onRead = null;
+      b.fo.afterChoose = null;
+      a.fo.afterPiece = null;
+    }
+    const left = await pool.query("select to_regclass('fo_use_days_next') as d, to_regclass('fo_checkouts_next') as c, next_gen from fo_checkouts_state");
+    assert.deepEqual(left.rows[0], { d: null, c: null, next_gen: 0 }, "side copies gone after the swap");
+  }
+  // The swapped-in day rows got their prev_d and spans back (same() compares them with a fresh fill).
+  assert.ok(await a.fo.spansReady(), "spans filled again after the swaps");
+  await same("after rebuilds with side copies");
+  console.log("ok   field usage during rebuilds");
 
   // An item's type changes / its items row is deleted: field usage by type follows.
   await a.upsert("items", [item("TF-I4", "rig")]);

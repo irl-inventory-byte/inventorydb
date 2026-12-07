@@ -26,9 +26,10 @@ import { refreshSpans } from "./fo-spans";
  * needs neither items nor fo_checkouts and comes from one covering index (item_type, day).
  *
  * `fo_checkouts_state` says whether the table can be trusted, like event_totals_state: anything that writes
- * events behind the app's back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes for
- * that gen, field usage is worked out from the events (correct, just slow). A rebuild goes one day of
- * check-outs at a time, each briefly holding saves (events and items locked SHARE, the same order as saves).
+ * events behind the app's back (the Supabase copy in move.ts) bumps `gen`; `days_v2` says fo_use_days is in
+ * the current layout. A rebuild builds side copies and swaps them in (see FoCheckouts), so reads stay fast
+ * meanwhile; only the date ranges it has not reached yet, after events were changed outside the app, are
+ * worked out from the events (correct, just slow).
  */
 
 type Db = Pool | PoolClient;
@@ -37,6 +38,12 @@ type Db = Pool | PoolClient;
 const FO_LOCK_CLASS = 81_520;
 /** One rebuild at a time across server processes (bigint key space, separate from the per-item locks). */
 const REBUILD_LOCK = 815_204_772;
+/**
+ * Held shared by a read from its look at fo_checkouts_state until its query has run (FoCheckouts.read), and
+ * exclusively by the steps that replace tables a read may have picked (swapping the side copies in, starting
+ * fresh side copies), so a read never queries a table renamed, dropped or emptied after it chose it.
+ */
+export const READ_LOCK = 815_204_773;
 
 /** The fo_use_days key columns (besides day). */
 export const FO_DAY_COLS = ["item_id", "to_id", "to_person", "hub", "from_hub"];
@@ -60,11 +67,11 @@ const OPEN_SQL = (r: string) => `${r}.next_at is null and ${TIME_OK(`${r}.occurr
  * the item's current type, and the open ones (time so far = open_n * now - open_s; whole seconds, so adding
  * and taking away the same check-out leaves exactly 0).
  */
-const DAYS_CTE = (name: string, rows: string, sign: 1 | -1) => {
+const DAYS_CTE = (name: string, rows: string, sign: 1 | -1, days: string) => {
   const key = ["day", ...FO_DAY_COLS].join(", ");
   const groups = [1, ...FO_DAY_COLS.map((_, i) => i + 2), FO_DAY_COLS.length + 2].join(", ");
   return `${name} as (
-    insert into fo_use_days as t (${key}, item_type, uses, secs, open_n, open_s)
+    insert into ${days} as t (${key}, item_type, uses, secs, open_n, open_s)
     select substr(r.occurred_at, 1, 10), ${FO_DAY_COLS.map((c) => `r.${c}`).join(", ")}, ${ITEM_TYPE_SQL("i")},
       ${sign} * count(*)::int,
       ${sign} * coalesce(sum(${SECS_SQL("r")}), 0)::float8,
@@ -76,6 +83,27 @@ const DAYS_CTE = (name: string, rows: string, sign: 1 | -1) => {
       open_n = t.open_n + excluded.open_n, open_s = t.open_s + excluded.open_s, item_type = excluded.item_type
     returning 1)`;
 };
+
+/** The live tables, and the side copies a rebuild fills before swapping them in (see FoCheckouts). */
+export interface FoTables {
+  checkouts: string;
+  days: string;
+}
+export const LIVE: FoTables = { checkouts: "fo_checkouts", days: "fo_use_days" };
+export const NEXT: FoTables = { checkouts: "fo_checkouts_next", days: "fo_use_days_next" };
+
+/**
+ * The tables a save must keep up to date: the live ones, and the side copies while a rebuild fills them
+ * (next_gen set). Read inside the save's transaction after it locked events / items ROW EXCLUSIVE, so a
+ * rebuild that starts later builds every piece after this save commits (a piece locks them SHARE).
+ */
+async function writeTargets(db: PoolClient): Promise<FoTables[]> {
+  const res = await db.query<{ on: boolean }>(
+    `select next_gen <> 0 and to_regclass('${NEXT.checkouts}') is not null and to_regclass('${NEXT.days}') is not null as on
+     from fo_checkouts_state where id = 1`,
+  );
+  return res.rows[0]?.on ? [LIVE, NEXT] : [LIVE];
+}
 
 /**
  * After any write to items (in this transaction, after the write, so this transaction holds the items rows):
@@ -89,29 +117,42 @@ export async function foTypesSync(db: PoolClient, itemIds: string[]): Promise<vo
   const ids = [...new Set(itemIds)];
   if (!ids.length) return;
   await lockItems(db, ids);
-  await db.query(
-    `with want as (
-       select x.id, coalesce((select ${typeSql("i")} from items i where i.item_id = x.id), '') as t
-       from unnest($1::text[]) as x(id)),
-     stale as (
-       select w.id, w.t from want w
-       cross join lateral (select f.item_type from fo_use_days f where f.item_id = w.id limit 1) f
-       where f.item_type <> w.t),
-     spans as (update fo_use_spans u set item_type = s.t from stale s where u.item_id = s.id and u.item_type <> s.t)
-     update fo_use_days f set item_type = s.t from stale s where f.item_id = s.id and f.item_type <> s.t`,
-    [ids],
-  );
+  for (const t of await writeTargets(db)) {
+    // The spans are kept for the live day rows only (a rebuild fills them after its swap).
+    const spans = t === LIVE ? ", spans as (update fo_use_spans u set item_type = s.t from stale s where u.item_id = s.id and u.item_type <> s.t)" : "";
+    await db.query(
+      `with want as (
+         select x.id, coalesce((select ${typeSql("i")} from items i where i.item_id = x.id), '') as t
+         from unnest($1::text[]) as x(id)),
+       stale as (
+         select w.id, w.t from want w
+         cross join lateral (select f.item_type from ${t.days} f where f.item_id = w.id limit 1) f
+         where f.item_type <> w.t)${spans}
+       update ${t.days} f set item_type = s.t from stale s where f.item_id = s.id and f.item_type <> s.t`,
+      [ids],
+    );
+  }
+}
+
+/** An item and its history deleted (in that transaction): its rows go from every table saves keep. */
+export async function foDeleteItem(db: PoolClient, itemId: string): Promise<void> {
+  await lockItems(db, [itemId]);
+  for (const t of await writeTargets(db)) {
+    await db.query(`delete from ${t.checkouts} where item_id = $1`, [itemId]);
+    await db.query(`delete from ${t.days} where item_id = $1`, [itemId]);
+  }
+  await db.query("delete from fo_use_spans where item_id = $1", [itemId]);
 }
 
 export const FO_COLS = ["event_id", "item_id", "occurred_at", "seq", "to_id", "to_person", "hub", "from_hub", "next_at", "next_seq"];
 
 /**
  * Rows for the FO check-outs among events `c` matching `cond`: each with its next movement (the same lookup
- * PostgresBackend.foUse made before this table existed).
+ * PostgresBackend.foUse made before this table existed), written to tables `t`.
  */
-const COMPUTE_SQL = (from: string, cond: string) => `
+const COMPUTE_SQL = (from: string, cond: string, t: FoTables) => `
   with ins as (
-  insert into fo_checkouts (${FO_COLS.join(", ")})
+  insert into ${t.checkouts} (${FO_COLS.join(", ")})
   select c.event_id, c.item_id, c.occurred_at, c._seq, c.to_id, c.to_person, c.hub, c.from_hub, nx.occurred_at, nx._seq
   from ${from}
   left join lateral (
@@ -123,7 +164,7 @@ const COMPUTE_SQL = (from: string, cond: string) => `
   on conflict (event_id) do update set
     ${FO_COLS.slice(1).map((c) => `${c} = excluded.${c}`).join(", ")}
   returning *),
-  ${DAYS_CTE("days", "ins", 1)}
+  ${DAYS_CTE("days", "ins", 1, t.days)}
   select count(*) from days`;
 
 /** An event a save touched (before or after the change): its item and time. */
@@ -146,29 +187,35 @@ export async function refreshFo(db: PoolClient, changes: FoChange[]): Promise<vo
   const items = res.rows.map((r) => r.item_id);
   const los = res.rows.map((r) => r.lo);
   await lockItems(db, items);
-  const gone = await db.query<{ event_id: string; item_id: string; occurred_at: string; before: boolean }>(
-    `with gone as (
-       delete from fo_checkouts f using unnest($1::text[], $2::text[]) as ch(item_id, lo)
-       where f.item_id = ch.item_id and (f.occurred_at >= ch.lo or f.next_at is null or f.next_at >= ch.lo)
-       returning f.*, f.occurred_at < ch.lo as before),
-     ${DAYS_CTE("days", "gone", -1)}
-     select event_id, item_id, occurred_at, before from gone where (select count(*) from days) >= 0`,
-    [items, los],
-  );
-  await db.query(
-    COMPUTE_SQL(
-      "events c join unnest($1::text[], $2::text[]) as ch(item_id, lo) on c.item_id = ch.item_id",
-      "c.occurred_at >= ch.lo or c.event_id = any($3)",
-    ),
-    [items, los, gone.rows.map((r) => r.event_id)],
-  );
-  await db.query("delete from fo_use_days where item_id = any($1) and uses = 0", [items]);
+  // The side copies (while a rebuild fills them) the same way: a piece built later recomputes its range anyway.
+  const spanDays: { item_id: string; day: string }[] = [];
+  for (const t of await writeTargets(db)) {
+    const gone = await db.query<{ event_id: string; item_id: string; occurred_at: string; before: boolean }>(
+      `with gone as (
+         delete from ${t.checkouts} f using unnest($1::text[], $2::text[]) as ch(item_id, lo)
+         where f.item_id = ch.item_id and (f.occurred_at >= ch.lo or f.next_at is null or f.next_at >= ch.lo)
+         returning f.*, f.occurred_at < ch.lo as before),
+       ${DAYS_CTE("days", "gone", -1, t.days)}
+       select event_id, item_id, occurred_at, before from gone where (select count(*) from days) >= 0`,
+      [items, los],
+    );
+    await db.query(
+      COMPUTE_SQL(
+        "events c join unnest($1::text[], $2::text[]) as ch(item_id, lo) on c.item_id = ch.item_id",
+        "c.occurred_at >= ch.lo or c.event_id = any($3)",
+        t,
+      ),
+      [items, los, gone.rows.map((r) => r.event_id)],
+    );
+    await db.query(`delete from ${t.days} where item_id = any($1) and uses = 0`, [items]);
+    if (t === LIVE) for (const r of gone.rows) if (r.before) spanDays.push({ item_id: r.item_id, day: r.occurred_at });
+  }
   // Day rows changed only at the changed times and at check-outs whose next movement changed: the item's
   // last one before a changed time, which is either between the changed times or before the first one (then
-  // among the rows taken away from before it). The spans follow over those days.
+  // among the rows taken away from before it). The spans (of the live day rows) follow over those days.
   await refreshSpans(db, [
     ...changes.map((c) => ({ item_id: String(c.item_id ?? ""), day: String(c.occurred_at ?? "") })),
-    ...gone.rows.filter((r) => r.before).map((r) => ({ item_id: r.item_id, day: r.occurred_at })),
+    ...spanDays,
   ]);
 }
 
@@ -200,32 +247,123 @@ export interface FoStatus {
   lastError: string;
 }
 
-/** Whether fo_checkouts can be used, and rebuilding it. */
+/** What field usage can read right now (see FoCheckouts.use). */
+export interface FoReadable {
+  /** fo_checkouts matches the events (it may still be in an older day-table layout). */
+  checkouts: boolean;
+  /** ...and fo_use_days is in the current layout (item_type, open_n, open_s filled): everything is ready. */
+  days: boolean;
+  /** ...and fo_use_spans (and prev_d) match the day rows, so long ranges of item types can be read from them. */
+  spans: boolean;
+  /**
+   * While a rebuild fills the side copies: they are complete for check-out days >= this ('' = all days), or
+   * null when they cannot be read (nothing built yet, or events were changed outside the app since it began).
+   */
+  nextFrom: string | null;
+}
+
+/** Whether the side copies answer a read of check-out days >= `from` (undefined = from the start). */
+export function nextCovers(r: FoReadable, from: string | undefined): boolean {
+  if (r.nextFrom === null) return false;
+  return r.nextFrom === "" || (from !== undefined && from >= r.nextFrom);
+}
+
+const STATE_SQL = `select gen = built_gen as checkouts, gen = built_gen and days_v2 as days,
+  gen = built_gen and days_v2 and spans_gen = gen as spans,
+  case when next_gen = gen then next_from end as next_from, built_at from fo_checkouts_state where id = 1`;
+
+/**
+ * Whether fo_checkouts can be used, and rebuilding it.
+ *
+ * A rebuild fills side copies (fo_checkouts_next, fo_use_days_next, created like the live tables) one day of
+ * check-outs at a time, newest day first, while every save keeps both the live tables and the side copies up
+ * to date. Meanwhile reads keep using the live tables when they still match the events (after a layout change
+ * of fo_use_days, through the older reader that adds open check-outs from fo_checkouts), or the side copies
+ * for date ranges they already cover (so after the events were changed outside the app, recent ranges are
+ * fast again within a few pieces). At the end the side copies replace the live tables in one short
+ * transaction (saves held), so the read never falls back to the raw events because of a layout change.
+ */
 export class FoCheckouts {
   private rebuildRun: Promise<void> | null = null;
   private progress: FoStatus["rebuilding"] = null;
   private lastError = "";
   private skipIfReady = true;
+  /** Tests only: awaited after each rebuild piece (so a read can run mid-rebuild). */
+  afterPiece: ((done: number, total: number) => Promise<void>) | null = null;
 
   constructor(private pool: Pool) {}
 
-  async ready(): Promise<boolean> {
-    const res = await this.pool.query<{ ok: boolean }>("select gen = built_gen and days_v2 as ok from fo_checkouts_state where id = 1");
-    return res.rows[0]?.ok === true;
+  private async state(db: Db = this.pool): Promise<FoReadable & { builtAt: string }> {
+    const res = await db.query<{ checkouts: boolean; days: boolean; spans: boolean; next_from: string | null; built_at: string }>(STATE_SQL);
+    const r = res.rows[0];
+    return {
+      checkouts: r?.checkouts === true,
+      days: r?.days === true,
+      spans: r?.spans === true,
+      nextFrom: r?.next_from ?? null,
+      builtAt: r?.built_at ?? "",
+    };
   }
 
-  /** Called before each read: when not ready, a rebuild starts in the background and false is returned. */
-  async usable(): Promise<boolean> {
-    let ok = false;
+  async ready(): Promise<boolean> {
+    return (await this.state()).days;
+  }
+
+  /** Tests only: awaited by read() after it chose, before its query (so a swap can be tried in between). */
+  afterChoose: (() => Promise<void>) | null = null;
+  /** Tests only: told which tables each field usage read used. */
+  onRead: ((source: string) => void) | null = null;
+
+  /**
+   * Run `fn` with what can be read now, in one transaction holding READ_LOCK shared, so the tables it picks
+   * stay the ones the state describes until its query has run (a swap or a fresh start of the side copies
+   * waits for it; reads after those see the new state). `fn` returns null to read the raw events instead,
+   * which happens after the transaction (it must not hold up a swap). When not ready, a rebuild starts in
+   * the background.
+   */
+  async read<T>(fn: (r: FoReadable, db: PoolClient) => Promise<T | null>): Promise<T | null> {
+    const client = await this.pool.connect();
     try {
-      ok = await this.ready();
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock_shared($1)", [READ_LOCK]);
+      let r: FoReadable;
+      try {
+        r = await this.state(client);
+      } catch (err) {
+        // e.g. the table is not there yet (schema not applied): work from the events.
+        this.lastError = String(err instanceof Error ? err.message : err);
+        await client.query("rollback").catch(() => undefined);
+        return null;
+      }
+      // Also when only the spans need filling (e.g. just after the update that added them, or after a swap).
+      if (!r.days || !r.spans) void this.rebuild().catch(() => undefined);
+      if (this.afterChoose) await this.afterChoose();
+      const out = await fn(r, client);
+      await client.query("commit");
+      return out;
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Called before a read of the live fo_checkouts only (never renamed away: a swap replaces it under the same
+   * name, waiting for queries already using it). When not ready, a rebuild starts in the background.
+   */
+  async use(): Promise<FoReadable> {
+    let r: FoReadable;
+    try {
+      r = await this.state();
     } catch (err) {
       // e.g. the table is not there yet (schema not applied): work from the events.
       this.lastError = String(err instanceof Error ? err.message : err);
-      return false;
+      return { checkouts: false, days: false, spans: false, nextFrom: null };
     }
-    if (!ok) void this.rebuild().catch(() => undefined);
-    return ok;
+    if (!r.days) void this.rebuild().catch(() => undefined);
+    return r;
   }
 
   /** Whether fo_use_spans (and prev_d) match the day rows, so long field usage ranges can be read from them. */
@@ -236,32 +374,13 @@ export class FoCheckouts {
     return res.rows[0]?.ok === true;
   }
 
-  /**
-   * Called before a read from fo_use_spans (after usable() said the day rows can be used): when the spans are
-   * not set up for this gen yet (e.g. just after an update added them), they are filled in the background and
-   * false is returned (read the day rows meanwhile).
-   */
-  async spansUsable(): Promise<boolean> {
-    let ok = false;
-    try {
-      ok = await this.spansReady();
-    } catch (err) {
-      this.lastError = String(err instanceof Error ? err.message : err);
-      return false;
-    }
-    if (!ok) void this.rebuild().catch(() => undefined);
-    return ok;
-  }
-
   async status(): Promise<FoStatus> {
     let ready = false;
     let builtAt = "";
     try {
-      const res = await this.pool.query<{ ok: boolean; built_at: string }>(
-        "select gen = built_gen and days_v2 as ok, built_at from fo_checkouts_state where id = 1",
-      );
-      ready = res.rows[0]?.ok === true;
-      builtAt = res.rows[0]?.built_at ?? "";
+      const st = await this.state();
+      ready = st.days;
+      builtAt = st.builtAt;
     } catch (err) {
       this.lastError = String(err instanceof Error ? err.message : err);
     }
@@ -276,7 +395,7 @@ export class FoCheckouts {
     );
   }
 
-  /** Rebuild every row from the events, one day of check-outs at a time. One at a time per process. */
+  /** Rebuild every row from the events into the side copies, then swap them in. One at a time per process. */
   rebuild(opts: { force?: boolean } = {}): Promise<void> {
     if (opts.force) this.skipIfReady = false;
     if (!this.rebuildRun) {
@@ -302,8 +421,6 @@ export class FoCheckouts {
           return;
         }
         await this.pool.query("insert into fo_checkouts_state (id, gen, built_gen) values (1, 1, 0) on conflict (id) do nothing");
-        // The day rows are written afresh (prev_d empty) until buildSpans runs: read them, not the spans, meanwhile.
-        await this.pool.query("update fo_checkouts_state set spans_gen = 0 where id = 1");
         const gen = Number((await this.pool.query<{ gen: number }>("select gen from fo_checkouts_state where id = 1")).rows[0].gen);
         const range = await this.pool.query<{ lo: string | null; hi: string | null }>(
           "select min(occurred_at) as lo, max(occurred_at) as hi from events",
@@ -323,20 +440,25 @@ export class FoCheckouts {
           for (let i = 0; i + 1 < bounds.length; i++) pieces.push([bounds[i], bounds[i + 1]]);
           pieces.push([bounds[bounds.length - 1], null]);
         }
+        // Newest first: the side copies cover [from of the last piece built, ...), so recent ranges (what the
+        // dashboard asks for) can be read from them early.
+        pieces.reverse();
         const started = Date.now();
         this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
         console.log(`[fo checkouts] rebuilding ${pieces.length} pieces`);
+        await this.startNext(gen);
         for (const [from, to] of pieces) {
-          await this.rebuildPiece(from, to);
+          await this.rebuildPiece(from, to, gen);
           this.progress.done++;
+          if (this.afterPiece) await this.afterPiece(this.progress.done, pieces.length);
         }
-        const res = await this.pool.query(
-          "update fo_checkouts_state set built_gen = $1, built_at = $2, days_v2 = true where id = 1 and gen = $1",
-          [gen, new Date().toISOString()],
-        );
-        if (res.rowCount) await this.buildSpans(gen);
-        this.lastError = res.rowCount ? "" : "Events were changed outside the app during the rebuild; it will run again.";
-        console.log(`[fo checkouts] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${res.rowCount ? "" : " (stale again)"}`);
+        // Statistics for the planner before reads use the new tables (it should pick the covering index).
+        await this.pool.query(`analyze ${NEXT.checkouts}, ${NEXT.days}`);
+        const swapped = await this.swapIn(gen);
+        // The swapped-in day rows have no prev_d yet: the spans (off since the swap) are filled again from them.
+        if (swapped) await this.buildSpans(gen);
+        this.lastError = swapped ? "" : "Events were changed outside the app during the rebuild; it will run again.";
+        console.log(`[fo checkouts] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${swapped ? "" : " (stale again)"}`);
       } finally {
         await lock.query("select pg_advisory_unlock($1)", [REBUILD_LOCK]).catch(() => undefined);
       }
@@ -391,12 +513,41 @@ export class FoCheckouts {
     console.log(`[fo checkouts] spans filled in ${Math.round((Date.now() - started) / 1000)} s${res.rowCount ? "" : " (stale again)"}`);
   }
 
-  /** Recompute the rows of check-outs whose occurred_at is in [from, to) (text bounds; null = open). */
-  private async rebuildPiece(from: string | null, to: string | null): Promise<void> {
+  /**
+   * Run `fn` in a transaction that holds saves (events and items locked SHARE, the same order as saves), and
+   * with `replaces`, also reads that chose tables (READ_LOCK, see FoCheckouts.read).
+   */
+  private async held<T>(fn: (client: PoolClient) => Promise<T>, replaces = false): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
       await client.query("lock table events, items in share mode");
+      if (replaces) await client.query("select pg_advisory_xact_lock($1)", [READ_LOCK]);
+      const out = await fn(client);
+      await client.query("commit");
+      return out;
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Fresh, empty side copies (any left by an interrupted rebuild are dropped); saves start keeping them. */
+  private async startNext(gen: number): Promise<void> {
+    await this.held(async (client) => {
+      for (const [live, next] of [[LIVE.checkouts, NEXT.checkouts], [LIVE.days, NEXT.days]]) {
+        await client.query(`drop table if exists ${next}`);
+        await client.query(`create table ${next} (like ${live} including all)`);
+      }
+      await client.query("update fo_checkouts_state set next_gen = $1, next_from = null where id = 1", [gen]);
+    }, true);
+  }
+
+  /** Recompute the side copies' rows of check-outs whose occurred_at is in [from, to) (text bounds; null = open). */
+  private async rebuildPiece(from: string | null, to: string | null, gen: number): Promise<void> {
+    await this.held(async (client) => {
       const params: string[] = [];
       const cond = (a: string) => {
         const c: string[] = [];
@@ -406,17 +557,66 @@ export class FoCheckouts {
       };
       if (from !== null) params.push(from);
       if (to !== null) params.push(to);
-      await client.query(`delete from fo_checkouts f where ${cond("f")}`, params);
+      // Rows a save already put in this range (it keeps the side copies too) are recomputed with the rest.
+      await client.query(`delete from ${NEXT.checkouts} f where ${cond("f")}`, params);
       // Day totals of the same check-outs (the piece bounds are whole days, so the day key splits the same way).
-      await client.query(`delete from fo_use_days f where ${cond("f").replace(/f\.occurred_at/g, "f.day")}`, params);
-      await client.query(COMPUTE_SQL("events c", cond("c")), params);
-      await client.query("commit");
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
+      await client.query(`delete from ${NEXT.days} f where ${cond("f").replace(/f\.occurred_at/g, "f.day")}`, params);
+      await client.query(COMPUTE_SQL("events c", cond("c"), NEXT), params);
+      // Everything from this piece's start on is now built (pieces go newest first).
+      await client.query("update fo_checkouts_state set next_from = $1 where id = 1 and next_gen = $2", [from ?? "", gen]);
+    });
+  }
+
+  /**
+   * The side copies become the live tables (the old ones are dropped), with the live tables' index names, in
+   * one transaction holding saves. False (and the side copies dropped) when events were changed outside the
+   * app since the rebuild began: it has to run again.
+   */
+  private async swapIn(gen: number): Promise<boolean> {
+    return this.held(async (client) => {
+      const cur = await client.query<{ gen: number }>("select gen from fo_checkouts_state where id = 1 for update");
+      if (Number(cur.rows[0]?.gen) !== gen) {
+        await client.query(`drop table if exists ${NEXT.checkouts}, ${NEXT.days}`);
+        await client.query("update fo_checkouts_state set next_gen = 0, next_from = null where id = 1");
+        return false;
+      }
+      await client.query(`lock table ${LIVE.checkouts}, ${LIVE.days}, ${NEXT.checkouts}, ${NEXT.days} in access exclusive mode`);
+      await swapTable(client, LIVE.checkouts, NEXT.checkouts);
+      await swapTable(client, LIVE.days, NEXT.days);
+      await client.query(
+        // The new day rows have no prev_d yet: span reads stay off until buildSpans has filled them.
+        "update fo_checkouts_state set built_gen = $1, built_at = $2, days_v2 = true, spans_gen = 0, next_gen = 0, next_from = null where id = 1",
+        [gen, new Date().toISOString()],
+      );
+      return true;
+    }, true);
+  }
+}
+
+/**
+ * Drop table `live` and rename `next` to it, renaming each of next's indexes (and so the primary key
+ * constraint) to the name of the live index with the same definition, so the schema stays exactly as
+ * db/schema.sql creates it (its "create index if not exists" finds them by name).
+ */
+async function swapTable(client: PoolClient, live: string, next: string): Promise<void> {
+  const indexes = async (table: string) =>
+    (
+      await client.query<{ name: string; def: string }>(
+        `select c.relname as name, pg_get_indexdef(i.indexrelid) as def
+         from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = $1::regclass`,
+        [table],
+      )
+    ).rows;
+  // The definition without the index and table names: "CREATE [UNIQUE ]INDEX name ON table USING ...".
+  const shape = (def: string) => def.replace(/^CREATE (UNIQUE )?INDEX \S+ ON \S+ /, "$1");
+  const names = new Map((await indexes(live)).map((ix) => [shape(ix.def), ix.name]));
+  const fresh = await indexes(next);
+  const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
+  await client.query(`drop table ${live}`);
+  await client.query(`alter table ${next} rename to ${live}`);
+  for (const ix of fresh) {
+    const name = names.get(shape(ix.def));
+    if (name && name !== ix.name) await client.query(`alter index ${ident(ix.name)} rename to ${ident(name)}`);
   }
 }
 

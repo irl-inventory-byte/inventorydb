@@ -16,7 +16,7 @@ import type {
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
 import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotals, hourStart, itemTypeOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
 import { spanPlan } from "./fo-spans";
-import { FoCheckouts, foTypesSync, lockEvents, lockItems, refreshFo, type FoChange } from "./fo-checkouts";
+import { FoCheckouts, LIVE, NEXT, foDeleteItem, foTypesSync, lockEvents, nextCovers, refreshFo, type FoChange } from "./fo-checkouts";
 
 import { ItemSummaries, eventKeys, lockChecks, summaries, summaryFor, type LatestKind } from "./item-summaries";
 import { readBoard } from "./rig-board";
@@ -547,7 +547,8 @@ export class PostgresBackend implements TableBackend {
     if (isEmptyQuery(f) || (opts.itemIds && !opts.itemIds.length)) return [];
     // Each item's latest FO check-out (field usage): from fo_checkouts, not by walking back each item's history.
     const fo = opts.by === "time" && !opts.first && isFoCheckout(f) ? foFilter(f) : null;
-    if (fo && (await this.fo.usable())) {
+    // (fo_checkouts' own layout has not changed, so it serves while only fo_use_days is being rebuilt.)
+    if (fo && (await this.fo.use()).checkouts) {
       const params: unknown[] = [];
       const outer: string[] = [];
       if (opts.itemIds) {
@@ -637,35 +638,54 @@ export class PostgresBackend implements TableBackend {
   async foUse(f: EventFilter, now: string): Promise<FoUseStats[]> {
     if (isEmptyQuery(f)) return [];
     const fo = foFilter(f);
-    if (fo && (await this.fo.usable())) {
-      const days = wholeDays(fo);
-      if (days) return this.foUseDays(fo, days, now);
-      // From fo_checkouts: each check-out's next movement was stored when it was saved.
-      const params: unknown[] = [];
-      const where = eventWhere(fo, params, "c");
-      params.push(now);
-      const nowP = `$${params.length}`;
-      const sql = `
-        select c.item_id,
-          count(*)::int as uses,
-          coalesce(sum(greatest(0, extract(epoch from (coalesce(c.next_at, ${nowP})::timestamptz - c.occurred_at::timestamptz)))), 0)::float8 as secs,
-          count(distinct case when c.to_id <> '' then c.to_id else c.to_person end)::int as fos
-        from fo_checkouts c${whereSql(where)}
-        group by c.item_id`;
-      return this.foRows(sql, params);
-    }
-    return this.foUseRaw(f, now);
+    // The table is chosen and read in one transaction (FoCheckouts.read), so a rebuild swapping its side copies
+    // in meanwhile cannot rename or empty the table between the choice and the query.
+    const out = !fo
+      ? null
+      : await this.fo.read(async (use, db) => {
+          const days = wholeDays(fo);
+          if (days) {
+            if (use.days) return this.foUseDays(db, fo, days, now, LIVE.days, use.spans);
+            // While a rebuild fills the side copies: from them once they cover the range (newest days first),
+            if (nextCovers(use, days.from)) return this.foUseDays(db, fo, days, now, NEXT.days, false);
+            // ...else from the live tables in their older layout, when those still match the events.
+            if (use.checkouts) return this.foUseDaysV1(db, fo, days, now);
+          }
+          if (!use.checkouts) return null;
+          // From fo_checkouts: each check-out's next movement was stored when it was saved.
+          const params: unknown[] = [];
+          const where = eventWhere(fo, params, "c");
+          params.push(now);
+          const nowP = `$${params.length}`;
+          const sql = `
+            select c.item_id,
+              count(*)::int as uses,
+              coalesce(sum(greatest(0, extract(epoch from (coalesce(c.next_at, ${nowP})::timestamptz - c.occurred_at::timestamptz)))), 0)::float8 as secs,
+              count(distinct case when c.to_id <> '' then c.to_id else c.to_person end)::int as fos
+            from ${LIVE.checkouts} c${whereSql(where)}
+            group by c.item_id`;
+          return this.foRows(sql, params, db, "checkouts");
+        });
+    return out ?? this.foUseRaw(f, now);
   }
 
   /**
    * foUse over whole IST days, from the day totals (fo_use_days) alone: the finished check-outs' stored seconds,
    * plus the time so far of the check-outs still open (kept on the same rows).
    */
-  private async foUseDays(f: EventFilter, days: { from?: string; to?: string }, now: string): Promise<FoUseStats[]> {
+  private async foUseDays(
+    db: PoolClient,
+    f: EventFilter,
+    days: { from?: string; to?: string },
+    now: string,
+    table: string,
+    spans: boolean,
+  ): Promise<FoUseStats[]> {
     const { since: _s, until: _u, itemTypes, ...rest } = f;
-    // Only item types and days: from the few per-item span rows covering the range (fo-spans.ts), when set up.
-    const plan = itemTypes && Object.values(rest).every((v) => v === undefined) ? spanPlan(days.from, days.to) : null;
-    if (plan && itemTypes && (await this.fo.spansUsable())) {
+    // Only item types and days: from the few per-item span rows covering the range (fo-spans.ts), when they
+    // match the live day rows (`spans`; kept for those only, so never with the side copies).
+    const plan = spans && itemTypes && Object.values(rest).every((v) => v === undefined) ? spanPlan(days.from, days.to) : null;
+    if (plan && itemTypes) {
       // Spans in range order; each FO counted once, in the first span it used the item in (see fo-spans.ts).
       // Open check-outs (at most one per item) run until now, never below 0, as for the day rows.
       const sql = `
@@ -675,7 +695,7 @@ export class PostgresBackend implements TableBackend {
         from unnest($1::int2[], $2::int[]) as p(lvl, start)
         join fo_use_spans u on u.item_type = any($5) and u.lvl = p.lvl and u.start = p.start
         group by u.item_id having sum(u.uses) > 0`;
-      return this.foRows(sql, [plan.lvls, plan.starts, plan.from, now, [...new Set(itemTypes)]]);
+      return this.foRows(sql, [plan.lvls, plan.starts, plan.from, now, [...new Set(itemTypes)]], db, "spans");
     }
     const params: unknown[] = [];
     const where: string[] = [];
@@ -705,10 +725,47 @@ export class PostgresBackend implements TableBackend {
       from (
         select c.item_id, case when c.to_id <> '' then c.to_id else c.to_person end as fo, sum(c.uses) as uses, sum(c.secs) as secs,
           sum(greatest(0, c.open_n * extract(epoch from $${params.length}::timestamptz) - c.open_s)) filter (where c.open_n <> 0) as open
-        from fo_use_days c${whereSql(where)}
+        from ${table} c${whereSql(where)}
         group by 1, 2) g
       group by g.item_id having sum(g.uses) > 0`;
-    return this.foRows(sql, params);
+    return this.foRows(sql, params, db, table === NEXT.days ? "next" : "live");
+  }
+
+  /**
+   * foUseDays from fo_use_days in its first layout (only uses / secs; item_type and the open check-outs not
+   * filled yet), as read before that layout changed: item types through items, and the check-outs still open
+   * from fo_checkouts. Used while a rebuild brings the day rows to the current layout, so field usage stays
+   * fast (instead of reading the raw events) right after a deploy that changed it.
+   */
+  private async foUseDaysV1(db: PoolClient, f: EventFilter, days: { from?: string; to?: string }, now: string): Promise<FoUseStats[]> {
+    const { since: _s, until: _u, ...rest } = f;
+    const params: unknown[] = [];
+    const where = eventWhere(rest, params, "c");
+    if (days.from) {
+      params.push(days.from);
+      where.push(`c.day >= $${params.length}`);
+    }
+    if (days.to) {
+      params.push(days.to);
+      where.push(`c.day < $${params.length}`);
+    }
+    where.push("c.uses <> 0");
+    const openWhere = eventWhere(f, params, "c");
+    openWhere.push("c.next_at is null");
+    params.push(now);
+    // One statement, so both parts see the same snapshot: a check-out closed by a save in between is either
+    // still open in both (time until now) or closed in both (its stored duration), never lost or counted twice.
+    const sql = `
+      with d as (
+        select c.item_id, sum(c.uses)::int as uses, sum(c.secs)::float8 as secs,
+          count(distinct case when c.to_id <> '' then c.to_id else c.to_person end)::int as fos
+        from ${LIVE.days} c${whereSql(where)} group by c.item_id),
+      o as (
+        select c.item_id, sum(greatest(0, extract(epoch from ($${params.length}::timestamptz - c.occurred_at::timestamptz))))::float8 as secs
+        from ${LIVE.checkouts} c${whereSql(openWhere)} group by c.item_id)
+      select d.item_id, d.uses, (d.secs + coalesce(o.secs, 0))::float8 as secs, d.fos
+      from d left join o on o.item_id = d.item_id where d.uses > 0`;
+    return this.foRows(sql, params, db, "v1");
   }
 
   /** The same numbers straight from the events (while fo_checkouts is rebuilt, or for other filters). */
@@ -730,11 +787,12 @@ export class PostgresBackend implements TableBackend {
       ) nx on true
       ${whereSql(where)}
       group by c.item_id`;
-    return this.foRows(sql, params);
+    return this.foRows(sql, params, this.pool, "raw");
   }
 
-  private async foRows(sql: string, params: unknown[]): Promise<FoUseStats[]> {
-    const res = await this.pool.query(sql, params);
+  private async foRows(sql: string, params: unknown[], db: Pool | PoolClient, source: string): Promise<FoUseStats[]> {
+    this.fo.onRead?.(source);
+    const res = await db.query(sql, params);
     return res.rows.map((r: Record<string, unknown>) => ({
       item_id: String(r.item_id),
       uses: Number(r.uses),
@@ -1073,10 +1131,7 @@ export class PostgresBackend implements TableBackend {
       await applyTotals(client, "e.item_id = $1", [itemId], -1);
       const batches = await batchesOf(client, "e.item_id = $1", [itemId]);
       const ev = await client.query("delete from events where item_id = $1", [itemId]);
-      await lockItems(client, [itemId]);
-      await client.query("delete from fo_checkouts where item_id = $1", [itemId]);
-      await client.query("delete from fo_use_days where item_id = $1", [itemId]);
-      await client.query("delete from fo_use_spans where item_id = $1", [itemId]);
+      await foDeleteItem(client, itemId);
       // Lost/broken investigation notes and proof photos belong to the item too ("delete totally").
       await client.query("delete from lost_notes where item_id = $1", [itemId]);
       await client.query("delete from lost_attachments where item_id = $1", [itemId]);
