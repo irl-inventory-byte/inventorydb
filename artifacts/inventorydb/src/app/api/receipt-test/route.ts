@@ -7,7 +7,8 @@ import { istTimestamp } from "@/lib/time";
 // Admin-only check for the receipt archive.
 // Open /api/receipt-test in the browser to save the latest send's receipt,
 // or /api/receipt-test?batch=b-xxxx for a specific batch.
-// Shows exactly which step fails (PDF, Drive upload or Sheet).
+// Shows exactly which step fails (PDF, Drive upload or Sheet); an email failure is reported as an error
+// too, even though the receipt is still archived.
 export async function GET(request: Request) {
   await requireRole("admin");
 
@@ -35,6 +36,16 @@ export async function GET(request: Request) {
 
   try {
     const result = await saveReceipt(batch, `${proto}://${host}`);
+    if (result.emailError) {
+      // The PDF and Sheets row were still saved; only the email step failed, so report that clearly.
+      return Response.json({
+        ok: false,
+        batch,
+        error: result.emailError,
+        archived: "The receipt was still saved to Drive and the Receipts sheet.",
+        ...result,
+      });
+    }
     return Response.json({ ok: true, batch, ...result });
   } catch (error) {
     return Response.json({

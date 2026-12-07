@@ -126,6 +126,18 @@ function googleAuth() {
   });
 }
 
+function googleClients() {
+  const auth = googleAuth();
+  return { drive: google.drive({ version: "v3", auth }), sheets: google.sheets({ version: "v4", auth }) };
+}
+
+/** Swappable pieces of saveReceipt, so tests can run it without real email or Google calls. */
+export type SaveReceiptDeps = {
+  send?: typeof sendReceiptEmail;
+  retryPauseMs?: number;
+  google?: () => ReturnType<typeof googleClients>;
+};
+
 /* ------------------------------------------------------------------ */
 /* Penalties                                                           */
 /* ------------------------------------------------------------------ */
@@ -654,6 +666,8 @@ export async function archiveReceipt(
   options?: { extraRecipients?: { id: string; name: string }[] },
 ) {
   try {
+    // An email failure is already logged inside saveReceipt (and a settings mistake raises the admin
+    // notice); the receipt is still archived, so there is nothing more to do with result.emailError.
     await saveReceipt(batchId, baseUrl, options);
   } catch (error) {
     console.error(`[receipt-archive] Could not archive batch ${batchId}:`, error);
@@ -672,6 +686,7 @@ export async function saveReceipt(
   batchId: string,
   baseUrl: string,
   options?: { extraRecipients?: { id: string; name: string }[] },
+  deps: SaveReceiptDeps = {},
 ) {
   let step = "reading the batch";
   try {
@@ -729,8 +744,12 @@ export async function saveReceipt(
     // This runs BEFORE the Drive upload / Sheets logging below on purpose: those two Google API calls
     // are the slowest part of this whole function (several seconds each), and the person waiting for
     // their receipt email shouldn't wait on back-office archiving that doesn't concern them. If the
-    // archiving further down fails, the email has already gone out — that's the intended trade-off.
-    step = "emailing the receipt to the person who now holds the items";
+    // archiving further down fails, the email has already gone out — that is the intended trade-off.
+    // An email failure (a settings mistake, the mail server refusing, a person's acknowledgment row not
+    // saving) must not stop the archiving below: it is recorded here — and a settings mistake is also
+    // stored for the admin notice by sendReceiptEmailWithRetry — and returned as `emailError`, while the
+    // PDF still goes to Drive and the row still goes to the Receipts sheet. Each recipient group is
+    // tried on its own, so one failing send does not skip the others.
     const allReturned = summary.items.length > 0 && penalties.returnedCount === summary.items.length;
     const toRole = roleOf.get(summary.toId);
     const fromRole = roleOf.get(summary.fromId);
@@ -746,23 +765,42 @@ export async function saveReceipt(
       !allReturned &&
       toCanEmail;
 
-    let acknowledgment: { yesUrl: string } | undefined;
-    if (canAcknowledge) {
-      const ack = await createAcknowledgment({
-        batchId,
-        action: summary.action,
-        toId: summary.toId,
-        toPerson: summary.toName,
-        fromId: summary.fromId,
-        fromPerson: summary.fromName,
-        itemCount: summary.items.length,
-      });
-      // One click marks it acknowledged immediately — no second "Confirm" step, no "No" option.
-      acknowledgment = { yesUrl: `${baseUrl}/handover/ack/${encodeURIComponent(ack.token)}` };
-    }
+    const send = (opts: Parameters<typeof sendReceiptEmail>[0]) =>
+      sendReceiptEmailWithRetry(opts, deps.send, deps.retryPauseMs);
+    const emailErrors: string[] = [];
+    const sentTo: string[] = [];
+    const missing: string[] = [];
+    let peopleTab = "";
+    const tryEmail = async (what: string, run: () => Promise<ReceiptEmailResult>) => {
+      try {
+        const result = await run();
+        sentTo.push(...result.sentTo);
+        missing.push(...result.missing);
+        if (!peopleTab) peopleTab = result.tab;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        emailErrors.push(`Failed while ${what}: ${message}`);
+        console.error(`[receipt-archive] Email for batch ${batchId} failed while ${what} (still archiving to Drive and Sheets):`, error);
+      }
+    };
 
-    const email: ReceiptEmailResult = toCanEmail
-      ? await sendReceiptEmailWithRetry({
+    if (toCanEmail) {
+      await tryEmail("emailing the receipt to the person who now holds the items", async () => {
+        let acknowledgment: { yesUrl: string } | undefined;
+        if (canAcknowledge) {
+          const ack = await createAcknowledgment({
+            batchId,
+            action: summary.action,
+            toId: summary.toId,
+            toPerson: summary.toName,
+            fromId: summary.fromId,
+            fromPerson: summary.fromName,
+            itemCount: summary.items.length,
+          });
+          // One click marks it acknowledged immediately — no second "Confirm" step, no "No" option.
+          acknowledgment = { yesUrl: `${baseUrl}/handover/ack/${encodeURIComponent(ack.token)}` };
+        }
+        return send({
           summary,
           title: ACTION_TITLE[summary.action] ?? "Batch record",
           pdf,
@@ -770,8 +808,9 @@ export async function saveReceipt(
           receiptUrl,
           totalPenalty: rupeeTotal(penalties.total),
           acknowledgment,
-        })
-      : { sentTo: [], missing: [], tab: "" };
+        });
+      });
+    }
 
     // On a receive, the person who handed the items over gets the same receipt too — just as a copy
     // for their own records, with no acknowledgment ask (that's only for whoever is now holding the
@@ -782,42 +821,41 @@ export async function saveReceipt(
     // see app/ic/actions.ts's transferFoToFo, or an admin moving an item straight from one FO/IFO to
     // another on the Corrections screen) is recorded as — the FO giving the item up is just as much a
     // party to that move as the one receiving it, even though nothing was formally "received" here.
-    const sentTo = [...email.sentTo];
-    const missing = [...email.missing];
     if (
       (summary.action === "receive" || summary.action === "correct") &&
       (summary.fromId || summary.fromName) &&
       summary.fromId !== summary.toId &&
       fromCanEmail
     ) {
-      const fromEmail = await sendReceiptEmailWithRetry({
-        summary,
-        title: ACTION_TITLE[summary.action] ?? "Batch record",
-        pdf,
-        fileName,
-        receiptUrl,
-        totalPenalty: rupeeTotal(penalties.total),
-        people: [{ id: summary.fromId, name: summary.fromName }],
-      });
-      sentTo.push(...fromEmail.sentTo);
-      missing.push(...fromEmail.missing);
+      await tryEmail("emailing a copy to the person who handed the items over", () =>
+        send({
+          summary,
+          title: ACTION_TITLE[summary.action] ?? "Batch record",
+          pdf,
+          fileName,
+          receiptUrl,
+          totalPenalty: rupeeTotal(penalties.total),
+          people: [{ id: summary.fromId, name: summary.fromName }],
+        }),
+      );
     }
 
     // Extra recipients (e.g. the IC who recorded this transfer) — always emailed a plain copy
     // regardless of role, since they asked to be named here explicitly rather than being inferred
     // from the batch's From/To parties.
     if (options?.extraRecipients?.length) {
-      const extraEmail = await sendReceiptEmailWithRetry({
-        summary,
-        title: ACTION_TITLE[summary.action] ?? "Batch record",
-        pdf,
-        fileName,
-        receiptUrl,
-        totalPenalty: rupeeTotal(penalties.total),
-        people: options.extraRecipients,
-      });
-      sentTo.push(...extraEmail.sentTo);
-      missing.push(...extraEmail.missing);
+      const extra = options.extraRecipients;
+      await tryEmail("emailing a copy to the extra recipients", () =>
+        send({
+          summary,
+          title: ACTION_TITLE[summary.action] ?? "Batch record",
+          pdf,
+          fileName,
+          receiptUrl,
+          totalPenalty: rupeeTotal(penalties.total),
+          people: extra,
+        }),
+      );
     }
 
     if (missing.length > 0) {
@@ -828,9 +866,7 @@ export async function saveReceipt(
     // so it happens after. Still awaited: the caller (archiveReceipt) needs it done before this
     // function returns, and saveReceipt's own callers rely on a complete result or a thrown error.
     step = "signing in to Google";
-    const auth = googleAuth();
-    const drive = google.drive({ version: "v3", auth });
-    const sheets = google.sheets({ version: "v4", auth });
+    const { drive, sheets } = (deps.google ?? googleClients)();
 
     const folderId = process.env.RECEIPTS_DRIVE_FOLDER_ID || DEFAULT_FOLDER_ID;
     const spreadsheetId = process.env.RECEIPTS_SHEET_ID || DEFAULT_SHEET_ID;
@@ -898,7 +934,9 @@ export async function saveReceipt(
       pdfLink,
       emailedTo: [...new Set(sentTo)],
       noEmailFor: [...new Set(missing)],
-      peopleTab: email.tab || "not found",
+      peopleTab: peopleTab || "not found",
+      /** Set when any receipt email failed; the receipt was still archived to Drive and the Receipts sheet. */
+      emailError: emailErrors.length > 0 ? emailErrors.join(" | ") : undefined,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

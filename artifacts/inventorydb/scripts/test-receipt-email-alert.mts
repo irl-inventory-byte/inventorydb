@@ -148,3 +148,81 @@ assert.equal(posted.length, 3, "a problem that comes back after emails went out 
 assert.match(posted[2], /b-9/);
 setEmailAlertPoster(undefined);
 console.log("ok   receipt email: one Slack message when it starts and when it clears; Slack failures never affect saves");
+
+// 6. A failing email never stops the receipt being archived: the PDF still goes to Drive and the row still
+// goes to the Receipts sheet, the failure comes back as emailError, and a settings mistake still raises the notice.
+{
+  const { saveReceipt } = await import("../src/lib/receipt-archive");
+  setEmailAlertPoster(async () => {}); // keep the notice's Slack posts away from real Slack
+  type Deps = NonNullable<Parameters<typeof saveReceipt>[3]>;
+  await store.appendRows("people", [
+    { person_id: "p-ravi", name: "Ravi Patil", role: "fo", hub: "kadapa", linked_user: "", active: "true", mobile: "9999999999" },
+    { person_id: "p-mihir", name: "Mihir Joshi", role: "fo", hub: "kadapa", linked_user: "", active: "true", mobile: "9999999998" },
+  ] as never);
+  await store.appendRows("items", [
+    { item_id: "SD-9", item_type: "sd_card", home_hub: "kadapa", current_hub: "kadapa", status: "with_fo", current_holder: "p-ravi",
+      last_event_id: "e-9", updated_at: "", attributes: "", prism_no: "P-9", brand: "SanDisk", model: "Extreme", price: "7500" },
+  ] as never);
+  await store.appendRows("events", [
+    { event_id: "e-9", batch_id: "b-mail", item_id: "SD-9", action: "receive", from_person: "Mihir Joshi", to_person: "Ravi Patil",
+      from_id: "p-mihir", to_id: "p-ravi", hub: "kadapa", from_hub: "kadapa", status_after: "with_fo",
+      occurred_at: "2026-12-07T10:00:00+05:30", recorded_at: "2026-12-07T10:00:00+05:30", recorded_by: "ravi@example.com", note: "" },
+  ] as never);
+
+  const uploads: string[] = [];
+  const rows: unknown[][] = [];
+  const fakeGoogle = (() => ({
+    drive: { files: { create: async (req: { requestBody: { name: string } }) => { uploads.push(req.requestBody.name); return { data: { id: "f1", webViewLink: "https://drive.example/f1" } }; } } },
+    sheets: { spreadsheets: {
+      get: async () => ({ data: { sheets: [{ properties: { title: "Receipts" } }] } }),
+      batchUpdate: async () => ({}),
+      values: {
+        get: async () => ({ data: { values: [["Batch ID"]] } }),
+        update: async () => ({}),
+        append: async (req: { requestBody: { values: unknown[][] } }) => { rows.push(...req.requestBody.values); return {}; },
+      },
+    } },
+  })) as unknown as Deps["google"];
+
+  let sends = 0;
+  const result = await saveReceipt("b-mail", "https://app.example", undefined, {
+    google: fakeGoogle,
+    retryPauseMs: 0,
+    send: async () => { sends++; throw new EmailSettingsError("Receipt email needs SMTP_USER and SMTP_PASS in Vercel settings."); },
+  });
+  assert.equal(sends, 2, "both the holder's email and the hand-over copy are tried, each once (settings errors aren't retried)");
+  assert.equal(uploads.length, 1, "the PDF is still uploaded to Drive");
+  assert.equal(rows.length, 1, "the Receipts sheet row is still added");
+  assert.equal(rows[0][0], "b-mail");
+  assert.equal(result.pdfLink, "https://drive.example/f1");
+  assert.deepEqual(result.emailedTo, []);
+  assert.ok(result.emailError);
+  assert.match(result.emailError, /Failed while emailing the receipt to the person who now holds the items: Receipt email needs SMTP_USER and SMTP_PASS/);
+  assert.match(result.emailError, /Failed while emailing a copy to the person who handed the items over/);
+  assert.equal((await readEmailSettingsProblem())?.batchId, "b-mail", "the admin notice still records the failure");
+
+  // One recipient group failing doesn't skip the other, and a working email leaves emailError unset.
+  let n = 0;
+  const partial = await saveReceipt("b-mail", "https://app.example", undefined, {
+    google: fakeGoogle,
+    retryPauseMs: 0,
+    send: async (o) => {
+      n++;
+      if (o.people) return { sentTo: ["mihir@example.com"], missing: [], tab: "people" };
+      throw new Error("socket hang up");
+    },
+  });
+  assert.equal(n, 3, "the failing send is retried once; the other still goes out");
+  assert.deepEqual(partial.emailedTo, ["mihir@example.com"]);
+  assert.match(partial.emailError ?? "", /^Failed while emailing the receipt to the person who now holds the items: socket hang up$/);
+  assert.equal(rows.length, 2);
+
+  const fine = await saveReceipt("b-mail", "https://app.example", undefined, {
+    google: fakeGoogle,
+    send: async () => ({ sentTo: ["ravi@example.com"], missing: [], tab: "people" }),
+  });
+  assert.equal(fine.emailError, undefined);
+  assert.equal(rows.length, 3);
+  console.log("ok   receipt email: a failing email still archives the receipt to Drive and Sheets, and reports the error");
+  setEmailAlertPoster(undefined);
+}
