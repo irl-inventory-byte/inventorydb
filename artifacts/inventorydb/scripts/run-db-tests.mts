@@ -3,11 +3,12 @@
 // pointing at it, and drops it at the end (also when a test fails or the run is interrupted).
 // Scratch databases left by a run that was killed outright (kill -9) are dropped by a later run once they are
 // a few hours old (younger ones may belong to a run still going). Skipped without DATABASE_URL.
+// Optional arguments name the tests to run (e.g. `tsx scripts/run-db-tests.mts test-hold-slow-save`); default: all.
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
-const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together"];
+const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save"];
 const PREFIX = "inventorydb_test_";
 const STALE_MS = 6 * 3600_000;
 
@@ -94,7 +95,7 @@ try {
   await admin(`create database ${quote(scratch)}`);
   created = true;
   console.log(`run-db-tests: created scratch database ${scratch}`);
-  for (const name of ["apply-schema", ...TESTS]) {
+  for (const name of ["apply-schema", ...(process.argv.length > 2 ? TESTS.filter((t) => process.argv.includes(t)) : TESTS)]) {
     const code = await run(name);
     if (code !== 0) {
       console.error(`run-db-tests: ${name} failed (exit ${code})`);
