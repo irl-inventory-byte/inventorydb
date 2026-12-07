@@ -15,8 +15,9 @@ How the movement-totals checks were measured at full scale. Everything runs agai
    the copies fill, ~16 min field usage, ~8 min item summaries).
 4. **Production build inside the workspace** (Turbopack rejects a `node_modules` outside its root): copy the app to
    a gitignored folder (e.g. `tmp/ltbuild`), symlink `node_modules`, `npm run build`, start with
-   `DATABASE_URL=…/lt15m AUTH_URL=http://localhost:5099 npx next start -p 5099` under `setsid`. `next dev` timings
-   are 10x slower and hide what you measure.
+   `DATABASE_URL=…/lt15m AUTH_URL=http://localhost:5099 NODE_OPTIONS=--max-old-space-size=8192 npx next start -p 5099`
+   under `setsid` (the cache-busting dashboard loops of step 5 fill the page cache with ~200 renders of ~10–13 MB
+   each, which overruns the default heap). `next dev` timings are 10x slower and hide what you measure.
 5. **Signed-in page loads**: mint a session cookie with `encode` from `@auth/core/jwt` (`secret: AUTH_SECRET`,
    `salt` = cookie name `authjs.session-token`, token with an admin's `email`). Add an unknown query parameter
    (`/dashboard?lt=$RANDOM`) to bypass the dashboard page cache. Time with
@@ -164,8 +165,8 @@ What this shows:
   save is writing (below the 1 s deadlock_timeout), then rolls back and retries. Chunks are sized by time (20–100 ms,
   100–2,000 rows). Saves of other rows never wait; a save of the same row waits at most one chunk.
 - Only a recount from the events (full rebuild, one day per hold) still holds saves.
-- The results just above measured the one-held-write version, before this change. This change has not been
-  re-measured at 15M yet; expected: no save queueing during a repair's, fill's or prune's writes.
+- The results just above measured the one-held-write version, before this change. A repair's writes were
+  re-measured at 15M in the next section; fills and prunes under saves have not been.
 
 ## Results (2026-12-07, 14.9M events): note edits no longer redo field usage; totals taken last
 An event save now recomputes field usage only for events whose item, time, action, status, FO or hubs changed, and
@@ -190,6 +191,61 @@ same database. Save times in ms; "lock waits" = ungranted `pg_locks` entries, sa
 - Gotcha: the index definitions saved from `pg_indexes` have no trailing `;`; without one psql fails them all
   and every later step crawls (field usage rebuild stuck on its first piece).
 
+## Results (2026-12-07, 14.9M events): saves during a repair that also fixes hourly rows
+Same setup as above (multiply ~8 min; totals rebuild + copies fill 15 min, field usage 21 min incl. spans 6 min,
+item summaries ~55 min in all: it ran alongside save loops and started over after the crash noted at the end), timing logs added only to the build's copy
+(`[LT check]` start/end of each check, `[LT repair]` phases, `[LT apply]` every write try). Three save loops and two
+`/dashboard` loops; the save loops ran at ~2.8 saves/s (~4.2 new events/s, ~3.6 lakh/day): saves were slower than in
+the runs above across all windows, so the loops managed fewer. 2,738 saves and ~4,700 dashboard loads,
+**none failed**.
+
+Corrupted on purpose, after a clean two-day check (4 s) and a prune: the usual three (an `event_totals_all` row +7, an
+`event_totals_hubs_all` row −3, a bogus per-day row for today in `event_totals_days_from`), plus wrong hourly rows in
+the current IST hour, where the saves were landing: an `event_totals` row of the save script's check-outs +4, and a
+bogus `event_totals_hubs` row (n = 2). The next 10-minute check found the hour and ran `repair`, which wrote twice:
+the hour fixes, then the copies.
+
+| Window | New: median / p90 / max | Edit: median / p90 / max | Dashboard median / p90 / max |
+|---|---|---|---|
+| Before (11.5 min, incl. a clean two-day check and a prune) | 357 / 792 / 25,234 | 474 / 2,235 / 27,691 | 0.50 s / 0.67 s / 3.6 s |
+| Two-day check finding the hour (5.5 s) | 298 / 848 / 848 | 653 / 1,380 / 4,535 | 0.52 s / 0.70 s / 0.74 s |
+| Hour fixes: read the difference + write (0.33 s) | 3,349 (2) | 4,535 (2) | 0.48 s / — / 0.50 s (4) |
+| Compare `event_totals_hubs_all` (14.1 s, 54 pieces) | 717 / 3,153 / 3,349 | 624 / 4,535 / 5,442 | 0.59 s / 0.83 s / 1.03 s |
+| Compare `event_totals_all` + per-day (89.6 s, 290 pieces, longest 1.3 s) | 576 / 1,881 / 5,747 | 747 / 2,900 / 15,188 | 0.52 s / 0.70 s / 3.9 s |
+| Copies: write (0.22 s) | 5,505 (2) | 2,246 (1) | 0.60 s / — / 0.72 s (4) |
+| Whole repair (109.6 s from check start) | 555 / 1,881 / 5,747 | 653 / 2,900 / 15,188 | 0.52 s / 0.71 s / 3.9 s |
+| After (4 min) | 413 / 1,019 / 5,505 | 592 / 2,361 / 9,281 | 0.51 s / 0.67 s / 1.1 s |
+
+The two writes, from the build's timing log (neither holds saves any more, so there is no `pg_locks` wait):
+- Hour fixes: the difference (2 rows, one per hourly table) was read in 126 ms without locks. The write got its row
+  locks on the **first try** (50 ms limit, no timeout): 200 ms from `begin` to the end of the work, commit 39 ms. Rows
+  were locked for at most ~190 ms (first write to commit, including deleting that hour's rows left at 0, which
+  removed the bogus hubs row).
+- Copies: compared in 104 s in all; the 3 differing rows were written on the **first try**: 215 ms from `begin`
+  (the first write ran ~160 ms in, the gap being the busy server's event loop), commit 4 ms, so the rows were locked
+  ~55 ms. The copies stayed in use throughout (`copies_built` never false).
+- The saves counted in the two write rows are long saves already running: the 3.3 s / 3.1 s check-outs ended 0.4–0.6 s
+  after a 4.5 s note edit of a 50-event handover that had started 1.5 s before the hour fixes, and the 5.5 s / 2.2 s
+  saves around the copies write started 2–3.5 s before it. The next saves (a 9.3 s edit of a 29-event handover
+  starting 0.5 s after the copies commit, and a 3.6 s check-out behind it) began after the writes had committed, so
+  they cannot have waited for them; such saves appear in the before window too. Only a save of the same hourly row
+  (same hour, people, hub, type, recorder) could have waited for the hour-fix write, for at most ~0.2 s. The copy rows
+  mended (receive rows and the bogus per-day row) are not touched by check-outs or note edits.
+
+Afterwards (loops stopped): both hourly tables equalled the events over **every** hour (`totalsMatchEvents`,
+142 s), all four copies equalled their hourly tables row by row (`totalsCopiesMatch`), the bogus rows were at 0 /
+gone, and `copies_built` was true.
+
+What this shows:
+- **A repair that also fixes hours does not slow saves or dashboards.** Both writes got their locks on the first try
+  and held rows for ~0.2 s and ~0.06 s; dashboards stayed ~0.5 s in every window, as before the repair.
+- The comparison adds ~100–250 ms to median saves, a little more than in earlier runs; the multi-second saves are
+  note edits of past handovers and the check-outs waiting behind them, the same before, during and after.
+
+Gotcha found on the way: the first try of this run crashed the server (`JavaScript heap out of memory`, default 4 GB
+heap) ~17 min after the dashboard loops started. Each unique `/dashboard?lt=…` render is kept in the page cache
+(up to 200 entries) and one entry is ~10–13 MB (RSS went +1.35 GB over 100 fresh loads), so the load test's cache
+bypass fills ~2.5–4 GB. The measured run used `NODE_OPTIONS=--max-old-space-size=8192`.
 ## Results (2026-12-07, 14.9M events): saves while the receipts and field usage rebuilds run together
 Three save loops from step 7 throughout (~5 lakh events a day of new check-outs, plus note edits of handovers 1–60
 days old), the two rebuilds forced at once with step 8. Windows of 5–35 minutes while both rebuilds ran; save times
