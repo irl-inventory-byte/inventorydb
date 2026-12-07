@@ -228,6 +228,8 @@ export async function sendReceiptEmail(options: {
   const fieldOfficerSopUrl = `${origin}/api/docs/field-officer-sop`;
   const foDebuggingSopUrl = `${origin}/api/docs/fo-debugging-sop`;
   const powerBankFieldGuideUrl = `${origin}/api/docs/power-bank-field-guide`;
+  const foEtiquetteGuideUrl = `${origin}/api/docs/fo-etiquette-guide`;
+  const foGrievanceEscalationUrl = `${origin}/api/docs/fo-grievance-escalation`;
 
   const recipients = (options.people ?? [{ id: summary.toId, name: summary.toName }]).filter(
     (r) => r.id || r.name,
@@ -280,6 +282,8 @@ export async function sendReceiptEmail(options: {
     `Power Bank Field Guide: ${powerBankFieldGuideUrl}`,
     `Field Officer SOP: ${fieldOfficerSopUrl}`,
     `FO Debugging SOP: ${foDebuggingSopUrl}`,
+    `FO Etiquette Guide: ${foEtiquetteGuideUrl}`,
+    `FO Grievance & Escalation: ${foGrievanceEscalationUrl}`,
     ...(acknowledgment
       ? [
           "",
@@ -313,6 +317,10 @@ export async function sendReceiptEmail(options: {
     <a href="${escapeHtml(fieldOfficerSopUrl)}">Field Officer SOP</a>
     &middot;
     <a href="${escapeHtml(foDebuggingSopUrl)}">FO Debugging SOP</a>
+    &middot;
+    <a href="${escapeHtml(foEtiquetteGuideUrl)}">FO Etiquette Guide</a>
+    &middot;
+    <a href="${escapeHtml(foGrievanceEscalationUrl)}">FO Grievance &amp; Escalation</a>
   </p>
   ${
     acknowledgment
