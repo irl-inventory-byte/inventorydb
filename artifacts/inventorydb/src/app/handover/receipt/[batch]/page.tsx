@@ -157,9 +157,14 @@ async function baseUrl() {
 
 export default async function ReceiptPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ batch: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  // Opened from the Receipts list: go back there (with its filters and page), not to Send.
+  const backRaw = (await searchParams)?.back;
+  const back = typeof backRaw === "string" && backRaw.startsWith("/handover/receipts") ? backRaw : "";
   const me = await requireRole(...VIEW_ROLES);
 
   const { batch } = await params;
@@ -260,7 +265,7 @@ export default async function ReceiptPage({
     <main className={styles.page}>
       {/* Hidden in printed/PDF output. */}
       <p className={`${styles.back} ${styles.noPrint}`}>
-        <Link href="/handover/send">← Send items</Link>
+        {back ? <Link href={back}>← Receipts</Link> : <Link href="/handover/send">← Send items</Link>}
       </p>
 
       <div className={styles.receipt}>

@@ -388,7 +388,7 @@ export default async function ReceiptsPage({
                     <td>
                       {/* Everyone: view and download. */}
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                        <Link href={`/handover/receipt/${enc}`} style={actionLink}>
+                        <Link href={`/handover/receipt/${enc}?${new URLSearchParams({ back: here })}`} style={actionLink}>
                           View
                         </Link>
                         <a href={`/api/receipt-pdf/${enc}`} style={actionLink} download>
