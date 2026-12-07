@@ -13,45 +13,54 @@ export const SLACK_CHANNEL = process.env.SLACK_ATTENTION_CHANNEL || "irl-ops-inv
 export const SLACK_HOURS = [2, 8, 11, 15, 18];
 /** settings row that remembers the last slot posted, so a restart never posts the same slot twice. */
 const LAST_SLOT_KEY = "slack_attention_last_slot";
-/** Lines per city message; the rest is "+N more" with a link. */
-const MAX_LINES = 40;
 
 type Delayed = AttentionReport["delayed"][number];
 
-/** One Slack message (mrkdwn) per city with late items, biggest city first. Pure. */
-export function cityMessages(delayed: Delayed[], when: string, baseUrl: string): { city: string; text: string }[] {
+/** Rows per Slack message: long cities are split over several messages. */
+const ROWS_PER_MESSAGE = 50;
+
+const pad = (v: string, w: number) => (v.length > w ? v.slice(0, w - 1) + "…" : v.padEnd(w));
+
+/**
+ * One table per city, one row per late item held by an FO or IFO:
+ *   FO/IFO | Contact | Item type | Item ID | Delay
+ * Long cities are split into several messages. Pure.
+ */
+export function cityMessages(
+  delayed: Delayed[],
+  mobileOfItem: Map<string, string>,
+  when: string,
+  baseUrl: string,
+): { city: string; text: string }[] {
   const byCity = new Map<string, Delayed[]>();
   for (const r of delayed) {
+    if (r.role !== "FO" && r.role !== "IFO") continue;
     const c = r.city || "Unknown";
     const list = byCity.get(c);
     if (list) list.push(r);
     else byCity.set(c, [r]);
   }
-  return [...byCity.entries()]
-    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-    .map(([city, rows]) => {
-      // One line per person (or hub): their late items by type, e.g. "3 SD cards, 2 Rigs".
-      const groups = new Map<string, { person: string; role: string; issue: string; types: Map<string, number>; hours: number }>();
-      for (const r of rows) {
-        const k = `${r.person}|${r.role}|${r.issue}`;
-        let g = groups.get(k);
-        if (!g) groups.set(k, (g = { person: r.person, role: r.role, issue: r.issue, types: new Map(), hours: 0 }));
-        g.types.set(r.type, (g.types.get(r.type) ?? 0) + 1);
-        g.hours = Math.max(g.hours, r.hours);
-      }
-      const what = (types: Map<string, number>) =>
-        [...types.entries()].map(([t, n]) => `${n} ${t}${n === 1 ? "" : "s"}`).join(", ");
-      const lines = [...groups.values()]
-        .sort((a, b) => b.hours - a.hours || a.person.localeCompare(b.person))
-        .map((g) => `• ${g.person} (${g.role}) – ${what(g.types)} – ${g.issue} – ${howLong(g.hours)}`);
-      const shown = lines.slice(0, MAX_LINES);
-      if (lines.length > shown.length) shown.push(`…and ${lines.length - shown.length} more`);
-      const link = baseUrl ? `\n<${baseUrl}/attention?${new URLSearchParams({ city })}|Open in app>` : "";
-      return {
-        city,
-        text: `*${city} – ${rows.length} item${rows.length === 1 ? "" : "s"} need attention* (${when})\n${shown.join("\n")}${link}`,
-      };
-    });
+  const out: { city: string; text: string }[] = [];
+  const cities = [...byCity.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  for (const [city, rows] of cities) {
+    rows.sort((a, b) => a.person.localeCompare(b.person) || b.hours - a.hours || a.id.localeCompare(b.id));
+    const table = rows.map(
+      (r) =>
+        `${pad(`${r.person} (${r.role})`, 26)} | ${pad(mobileOfItem.get(r.id) || "—", 10)} | ${pad(r.type, 10)} | ${pad(r.id, 18)} | ${howLong(r.hours)}`,
+    );
+    const head = `${pad("FO/IFO", 26)} | ${pad("Contact", 10)} | ${pad("Item type", 10)} | ${pad("Item ID", 18)} | Delay`;
+    const parts = Math.ceil(table.length / ROWS_PER_MESSAGE);
+    for (let i = 0; i < parts; i++) {
+      const chunk = table.slice(i * ROWS_PER_MESSAGE, (i + 1) * ROWS_PER_MESSAGE);
+      const title =
+        i === 0
+          ? `*${city}* – ${rows.length} item${rows.length === 1 ? "" : "s"} with FO/IFO need attention (${when})`
+          : `*${city}* (continued ${i + 1}/${parts})`;
+      const link = i === parts - 1 && baseUrl ? `\n<${baseUrl}/attention?${new URLSearchParams({ city })}|Open in app>` : "";
+      out.push({ city, text: `${title}\n\`\`\`\n${head}\n${chunk.join("\n")}\n\`\`\`${link}` });
+    }
+  }
+  return out;
 }
 
 async function slack(connectors: ReplitConnectors, path: string, body: Record<string, unknown>) {
@@ -72,11 +81,14 @@ export async function postAttentionToSlack(now = new Date()): Promise<number> {
   const report = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
   const host = (process.env.REPLIT_DOMAINS ?? "").split(",")[0];
   const when = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(now);
-  const messages = cityMessages(report.delayed, when, host ? `https://${host}` : "");
+  const holderOf = new Map(items.map((i) => [i.item_id, i.current_holder]));
+  const mobileOf = new Map(people.map((p) => [p.person_id, p.mobile]));
+  const mobileOfItem = new Map(report.delayed.map((r) => [r.id, mobileOf.get(holderOf.get(r.id) ?? "") ?? ""]));
+  const messages = cityMessages(report.delayed, mobileOfItem, when, host ? `https://${host}` : "");
   const connectors = new ReplitConnectors();
   const channel = SLACK_CHANNEL.replace(/^#/, "");
   if (messages.length === 0) {
-    await slack(connectors, "/chat.postMessage", { channel, text: `Nothing needs attention right now (${when}).`, mrkdwn: true });
+    await slack(connectors, "/chat.postMessage", { channel, text: `No FO/IFO items need attention right now (${when}).`, mrkdwn: true });
     return 1;
   }
   for (const m of messages) {
