@@ -1,0 +1,152 @@
+// Checks the slow-save check in save-waits.ts on its own (no database): the rebuild save-time tests trust
+// assertSaveWaits / slowMoments to fail when saves really keep stalling, so feed them made-up saves and holds.
+// SAVE_LIMITS reads its env overrides once at import, so each limits setup runs in a child process of this file.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { SAVE_LIMITS, assertSaveWaits, slowMoments, type Hold, type TimedSave } from "./save-waits";
+
+const save = (kind: string, start: number, ms: number): TimedSave => ({ kind, start, ms });
+const hold = (rebuild: string, from: number, to: number, waits: [string, number][] = [["DataFileWrite", 3]]): Hold => ({
+  rebuild,
+  pid: 4242,
+  from,
+  to,
+  waits: new Map(waits),
+});
+
+/** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
+function run(saves: TimedSave[], holds: Hold[], label = "made-up scenario") {
+  const printed: string[] = [];
+  const log = console.log;
+  console.log = (...args: unknown[]) => void printed.push(args.join(" "));
+  try {
+    assertSaveWaits(saves, holds, label);
+    return { printed, error: null as Error | null };
+  } catch (err) {
+    return { printed, error: err as Error };
+  } finally {
+    console.log = log;
+  }
+}
+
+const fast = Array.from({ length: 50 }, (_, i) => save("check-out", i * 100, 40 + (i % 7) * 10));
+
+function defaultLimits() {
+  assert.deepEqual(SAVE_LIMITS, { boundMs: 2000, limitMs: 5000, momentsAllowed: 1 });
+
+  // Nothing slow (or nothing at all): passes, prints nothing.
+  assert.deepEqual(run(fast, []), { printed: [], error: null });
+  assert.deepEqual(run([], [hold("events", 0, 10_000)]), { printed: [], error: null });
+  // Exactly at the bound is not slow.
+  assert.equal(slowMoments([save("a", 0, 2000)], [], 2000).length, 0);
+
+  // Overlapping slow saves (an environment stall hitting the saves in flight together) are one moment, even
+  // when chained: b starts inside a, c starts inside b but after a ended. One moment is tolerated.
+  const stall = [save("a", 1000, 2500), save("b", 3000, 2200), save("c", 5100, 2100)];
+  const ms = slowMoments([...fast, ...stall].reverse(), [], 2000);
+  assert.equal(ms.length, 1);
+  assert.deepEqual(ms[0].saves.map((s) => s.kind), ["a", "b", "c"]);
+  assert.equal(ms[0].from, 1000);
+  assert.equal(ms[0].to, 7200);
+  const one = run([...fast, ...stall], []);
+  assert.equal(one.error, null);
+  assert.equal(one.printed.length, 1);
+  assert.match(one.printed[0], /slow moment \(over 2000 ms; made-up scenario\): a 2500 ms, b 2200 ms, c 2100 ms; overlapping holds: none seen/);
+
+  // Two separate slow moments fail, naming both and the scenario.
+  const twice = run([...fast, save("first", 1000, 2500), save("second", 9000, 2300)], []);
+  assert.ok(twice.error, "two separate slow moments must fail");
+  assert.match(twice.error.message, /saves went over 2000 ms at 2 separate moments \(at most 1; made-up scenario\)/);
+  assert.match(twice.error.message, /first 2500 ms/);
+  assert.match(twice.error.message, /second 2300 ms/);
+  assert.equal(twice.printed.length, 2);
+  // A slow save starting right after the previous one ended is a new moment, not the same one.
+  assert.equal(slowMoments([save("x", 0, 2100), save("y", 2101, 2100)], [], 2000).length, 2);
+
+  // One save over the 5 s hard limit fails on its own (a hold that never ends), even as the only slow moment.
+  const stuck = run([...fast, save("stuck check-out", 2000, 5001)], [hold("event_totals", 1500, 7500)]);
+  assert.ok(stuck.error, "a save over the hard limit must fail");
+  assert.match(stuck.error.message, /a save \(stuck check-out\) waited 5001 ms \(limit 5000 ms; made-up scenario\)/);
+  assert.match(stuck.error.message, /event_totals held saves 6000 ms/);
+  // Exactly at the limit is allowed.
+  assert.equal(run([save("edge", 0, 5000)], []).error, null);
+
+  // Holds overlapping a moment are named in the message (rebuild, how long, what it waited on); holds that
+  // ended before or started after the moment are not.
+  const holds = [
+    hold("receipts", 900, 1400, [["DataFileWrite", 5], ["", 2]]), // overlaps the first moment's start
+    hold("", 2000, 2600, [["WALSync", 1]]), // inside the first moment, no rebuild key
+    hold("field_usage", 100, 999), // ended before it (1000)
+    hold("item_summaries", 3500, 4000), // after it ended (3500), before the second
+    hold("event_totals", 8000, 9500, [["WALWrite", 4]]), // overlaps the second moment
+  ];
+  const named = run([...fast, save("first", 1000, 2500), save("second", 9000, 2300)], holds);
+  assert.ok(named.error);
+  const [firstLine, secondLine] = named.error.message.split("\n").slice(1);
+  assert.match(firstLine, /first 2500 ms; overlapping holds: receipts held saves 500 ms \(DataFileWrite×5 running×2\); \(no rebuild key\) held saves 600 ms \(WALSync×1\)$/);
+  assert.match(secondLine, /second 2300 ms; overlapping holds: event_totals held saves 1500 ms \(WALWrite×4\)$/);
+  assert.doesNotMatch(named.error.message, /field_usage|item_summaries/);
+  assert.match(named.printed[0], /receipts held saves 500 ms/);
+  assert.match(named.printed[1], /event_totals held saves 1500 ms/);
+
+  console.log("ok   save-wait check: default limits (one moment tolerated, two fail, 5 s limit, holds named)");
+}
+
+function overriddenLimits() {
+  // TEST_SAVE_BOUND_MS=1000, TEST_SAVE_LIMIT_MS=3000, TEST_SLOW_MOMENTS=2
+  assert.deepEqual(SAVE_LIMITS, { boundMs: 1000, limitMs: 3000, momentsAllowed: 2 });
+
+  // The bound: 1.5 s saves are slow now; two separate moments are allowed, a third fails.
+  const two = run([...fast, save("a", 0, 1500), save("b", 5000, 1500)], []);
+  assert.equal(two.error, null);
+  assert.equal(two.printed.length, 2);
+  assert.match(two.printed[0], /over 1000 ms/);
+  const three = run([...fast, save("a", 0, 1500), save("b", 5000, 1500), save("c", 9000, 1200)], []);
+  assert.ok(three.error, "three moments must fail when two are allowed");
+  assert.match(three.error.message, /saves went over 1000 ms at 3 separate moments \(at most 2;/);
+
+  // The limit: 3.5 s now fails although it is under the default 5 s.
+  const over = run([save("slow", 0, 3500)], []);
+  assert.ok(over.error, "a save over the overridden limit must fail");
+  assert.match(over.error.message, /waited 3500 ms \(limit 3000 ms;/);
+
+  console.log("ok   save-wait check: env overrides honoured");
+}
+
+function zeroMoments() {
+  // TEST_SLOW_MOMENTS=0: even one slow moment fails.
+  assert.equal(SAVE_LIMITS.momentsAllowed, 0);
+  const one = run([...fast, save("a", 0, 2500)], []);
+  assert.ok(one.error, "one slow moment must fail when none are allowed");
+  assert.match(one.error.message, /at 1 separate moments \(at most 0;/);
+  console.log("ok   save-wait check: TEST_SLOW_MOMENTS=0 fails on any slow moment");
+}
+
+const mode = process.env.SAVE_WAITS_TEST_MODE;
+if (mode === "default") defaultLimits();
+else if (mode === "override") overriddenLimits();
+else if (mode === "zero") zeroMoments();
+else {
+  const self = fileURLToPath(import.meta.url);
+  const base = { ...process.env };
+  delete base.TEST_SAVE_BOUND_MS;
+  delete base.TEST_SAVE_LIMIT_MS;
+  delete base.TEST_SLOW_MOMENTS;
+  const setups: Record<string, Record<string, string>> = {
+    default: {},
+    override: { TEST_SAVE_BOUND_MS: "1000", TEST_SAVE_LIMIT_MS: "3000", TEST_SLOW_MOMENTS: "2" },
+    zero: { TEST_SLOW_MOMENTS: "0" },
+  };
+  for (const [name, env] of Object.entries(setups)) {
+    const r = spawnSync(process.execPath, [...process.execArgv, self], {
+      env: { ...base, ...env, SAVE_WAITS_TEST_MODE: name },
+      stdio: "inherit",
+    });
+    if (r.status !== 0) {
+      console.error(`save-wait check tests failed (${name} limits)`);
+      process.exit(1);
+    }
+  }
+  console.log("save-wait check tests passed");
+}
