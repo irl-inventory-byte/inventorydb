@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import { COPY_PAGING, DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
-import { totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
+import { foMatchesEvents, totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
 import type { Pool } from "pg";
 
 if (!process.env.DATABASE_URL) {
@@ -649,6 +649,66 @@ try {
   await same("simultaneous receipt edits", [HOUR, PREV]);
   const burstAll = await a.countEvents({}, []);
   assert.equal(burstAll[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the burst");
+
+  // A note-only edit of a past handover leaves the totals rows and field usage alone, so a check-out of
+  // another item counted in the same totals rows does not wait for it. The edit is paused just before its
+  // last step (the receipt rows), still inside its transaction; before, it already held those rows there.
+  const pausePool = createPool(process.env.DATABASE_URL!);
+  let armed = false;
+  let paused!: () => void;
+  const reached = new Promise<void>((r) => (paused = r));
+  let unpause!: () => void;
+  const gate = new Promise<void>((r) => (unpause = r));
+  const connect = pausePool.connect.bind(pausePool) as () => Promise<import("pg").PoolClient>;
+  (pausePool as unknown as { connect: () => Promise<import("pg").PoolClient> }).connect = async () => {
+    const client = await connect();
+    const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+    (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query = async (...args: unknown[]) => {
+      if (armed && typeof args[0] === "string" && args[0].includes("hashtext(b) & 63")) {
+        armed = false;
+        paused();
+        await gate;
+      }
+      return query(...args);
+    };
+    return client;
+  };
+  const c = new PostgresBackend(pausePool);
+  try {
+    const handItems = Array.from({ length: 20 }, (_, k) => `TT-H${k}`);
+    await a.append("items", [...handItems, "TT-H99"].map((id) => item(id, "rig")));
+    const hand = handItems.map((id, k) => ev(`TT-H-E${k}`, id, { batch_id: "TT-HB", occurred_at: at(30), note: "old note" }));
+    await a.append("events", hand);
+    await a.fo.rebuild({ force: true });
+    const foBefore = await pool.query("select count(*)::int as n from fo_checkouts where item_id like 'TT-H%'");
+    armed = true;
+    const edit = c.upsert("events", hand.map((e) => ({ ...e, note: "new note" })));
+    await Promise.race([reached, edit.then(() => { throw new Error("the note edit never reached its receipt step"); })]);
+    // Same hour, people, hubs and type as the handover: the same hourly, per-day and all-time totals rows.
+    const checkout = a.append("events", [ev("TT-H-X", "TT-H99", { batch_id: "TT-HX", occurred_at: at(31) })]);
+    const waited = await Promise.race([
+      checkout.then(() => false),
+      new Promise<boolean>((r) => setTimeout(() => r(true), 5000)),
+    ]);
+    unpause();
+    await edit;
+    await checkout;
+    assert.equal(waited, false, "a check-out waited for a note-only edit of another handover");
+    console.log("ok   a check-out does not wait for a note-only edit of a past handover");
+    const notes = await pool.query("select distinct note from events where batch_id = 'TT-HB'");
+    assert.deepEqual(notes.rows.map((r) => r.note), ["new note"], "the note edit was saved");
+    const foAfter = await pool.query("select count(*)::int as n from fo_checkouts where item_id like 'TT-H%'");
+    assert.equal(foAfter.rows[0].n, foBefore.rows[0].n + 1, "field usage rows: the handover's kept, the check-out's added");
+    await foMatchesEvents(pool, "note-only edit, field usage", "TT-");
+    await same("note-only edit and a check-out at the same time");
+    // An edit of the same handover that does change who it went to still moves its totals and field usage.
+    await a.upsert("events", hand.map((e) => ({ ...e, note: "new note", to_id: "TT-P2", to_person: "Ravi" })));
+    await foMatchesEvents(pool, "handover edited to another person, field usage", "TT-");
+    await same("handover edited to another person");
+  } finally {
+    unpause();
+    await pausePool.end();
+  }
 } finally {
   await cleanup();
   await same("cleaned up", [HOUR, PREV]);

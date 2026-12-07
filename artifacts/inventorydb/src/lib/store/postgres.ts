@@ -37,6 +37,15 @@ import { ReceiptHeads, batchesOf, refreshBatches, typeMask } from "./receipt-hea
 const CHUNK = 500; // rows per insert statement (well under Postgres's 65,535 parameter limit)
 const SEARCH_LOOKUP_MAX = 20_000; // Receipts search: up to this many matching batches are looked up by id
 
+/**
+ * The event columns the event totals (their hour, item type and every TotalCol) and the FO check-outs (which
+ * events are check-outs, their next movement, FO and hubs) are worked out from. An edit that changes none of
+ * them (a receipt note, recorded_at) leaves both as they are.
+ */
+const MOVE_COLS = [
+  "item_id", "occurred_at", "action", "status_after", "hub", "from_hub",
+  "from_id", "from_person", "to_id", "to_person", "recorded_by",
+] as const;
 const tabs = Object.keys(TABS) as TabName[];
 const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
 const EVENT_COLS = TABS.events.map((c) => `e.${ident(c)}`).join(", ");
@@ -278,6 +287,30 @@ export class PostgresBackend implements TableBackend {
     return res.rows;
   }
 
+  /**
+   * The ids of `rows` (events about to be upserted) that are new or change a column the event totals or the
+   * FO check-outs depend on. Call after lockEvents, so the stored values cannot change before the write.
+   */
+  private async movedEvents(client: PoolClient, tab: TabName, rows: Row[]): Promise<string[]> {
+    // The stored row after the upsert: the last row given for each id (see insert), as text.
+    const want = new Map<string, string[]>();
+    const columns = TABS[tab];
+    const at = MOVE_COLS.map((c) => (columns as readonly string[]).indexOf(c));
+    for (const r of this.clean(tab, rows)) {
+      want.delete(r[0]);
+      want.set(r[0], at.map((i) => r[i]));
+    }
+    const res = await client.query<Record<string, string | null>>(
+      `select event_id, ${MOVE_COLS.map(ident).join(", ")} from events where event_id = any($1)`,
+      [[...want.keys()]],
+    );
+    const stored = new Map(res.rows.map((r) => [String(r.event_id), MOVE_COLS.map((c) => String(r[c] ?? ""))]));
+    return [...want].filter(([id, v]) => {
+      const s = stored.get(id);
+      return !s || v.some((x, i) => x !== s[i]);
+    }).map(([id]) => id);
+  }
+
   /** Insert or update rows of `tab`, keeping event totals, FO check-outs and item summaries in step. */
   private async write(tab: TabName, rows: Row[], onConflict: "error" | "update") {
     if (tab === "events") {
@@ -286,18 +319,25 @@ export class PostgresBackend implements TableBackend {
         // An updated event's old item and time (its FO check-out rows may change too), read once no other
         // save of the same event is in progress.
         if (onConflict === "update") await lockEvents(client, ids);
-        const old = onConflict === "update" ? await this.eventPlaces(client, ids) : [];
+        // Only events that are new or whose counted columns change touch the totals and field usage. An edit
+        // of just the note (or recorded_at) of a big past handover would otherwise take its counts away and
+        // add them back on the shared totals rows and recompute field usage of all its items from then on
+        // (seconds at 5 lakh events a day), while other saves wait for those rows and item locks.
+        const moved = onConflict === "update" ? await this.movedEvents(client, tab, rows) : ids;
+        const old = moved.length && onConflict === "update" ? await this.eventPlaces(client, moved) : [];
         const before = onConflict === "update" ? await eventKeys(client, ids) : [];
         // An updated event first leaves the totals it was in (no-op for new events), then joins its new ones.
         // Receipts: the batches the events were in (an edit could move one) and are in now.
         const batches = rows.map((r) => String(r.batch_id ?? ""));
         if (onConflict === "update") {
-          await applyTotals(client, "e.event_id = any($1)", [ids], -1);
+          if (moved.length) await applyTotals(client, "e.event_id = any($1)", [moved], -1);
           batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
         }
         await this.insert(client, tab, rows, onConflict);
-        await applyTotals(client, "e.event_id = any($1)", [ids], 1);
-        await refreshFo(client, [...old, ...(await this.eventPlaces(client, ids))]);
+        if (moved.length) {
+          await applyTotals(client, "e.event_id = any($1)", [moved], 1);
+          await refreshFo(client, [...old, ...(await this.eventPlaces(client, moved))]);
+        }
         // Item summaries after the FO check-outs: their per-item locks are always taken in that order.
         if (onConflict === "update") await summaries.eventsWritten(client, ids, before);
         else await summaries.eventsAdded(client, ids);

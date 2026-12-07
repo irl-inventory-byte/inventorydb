@@ -46,6 +46,14 @@ const WAIT_MS = 120_000;
 // ended under it while checked out; a real server would be gone, here the error is only logged (createPool gives
 // every connection an error listener, so the process keeps running; test-pool-errors.mts checks that).
 const poolA = createPool(process.env.DATABASE_URL);
+// Only backends of this pool are ever ended (never the dev app's or another test run's on the same server).
+const poolAPids = new Set<number>();
+poolA.on("connect", (client) => {
+  client.query<{ pid: number }>("select pg_backend_pid() as pid").then(
+    (res) => void poolAPids.add(res.rows[0].pid),
+    () => undefined,
+  );
+});
 // The fresh one (as after a restart): the second start of the killed rebuild, the other saves, page reads, and
 // the test's own queries.
 const pool = createPool(process.env.DATABASE_URL);
@@ -148,10 +156,15 @@ async function isReady(db: PostgresBackend, kind: Kind): Promise<boolean> {
   return kind !== "totals" || (await db.totals.status()).copiesBuilt;
 }
 
-/** The backend holding a single-key advisory lock (keys here are below 2^31: classid 0, objsubid 1). */
+/**
+ * The backend of this (scratch) database holding a single-key advisory lock (keys here are below 2^31: classid 0,
+ * objsubid 1). Advisory locks are per database: the dev app or another test run on the same server can hold the
+ * same key in its own database, and must never be picked.
+ */
 async function holderOf(key: number, db: Pool = pool): Promise<number | null> {
   const res = await db.query<{ pid: number }>(
-    "select pid from pg_locks where locktype = 'advisory' and granted and classid = 0 and objid = $1 and objsubid = 1",
+    `select pid from pg_locks where locktype = 'advisory' and granted and classid = 0 and objid = $1 and objsubid = 1
+       and database = (select oid from pg_database where datname = current_database())`,
     [key],
   );
   return res.rows[0]?.pid ?? null;
@@ -162,12 +175,14 @@ async function holderOf(key: number, db: Pool = pool): Promise<number | null> {
  * would: no rollback, unlock or release runs on it. Resolves when the backend is gone.
  */
 async function killMidPiece(pid: number): Promise<{ query: string }> {
+  if (!poolAPids.has(pid)) throw new Error(`backend ${pid} is not a connection of the dying test pool; not ending it`);
   const deadline = performance.now() + WAIT_MS;
   for (;;) {
     if (performance.now() > deadline) throw new Error(`timed out waiting for backend ${pid} to be inside a piece`);
     const res = await pool.query<{ query: string; killed: boolean }>(
       `select query, pg_terminate_backend(pid) as killed from pg_stat_activity
-       where pid = $1 and backend_xid is not null and state in ('active', 'idle in transaction')`,
+       where pid = $1 and datname = current_database() and backend_xid is not null
+         and state in ('active', 'idle in transaction')`,
       [pid],
     );
     if (res.rows[0]?.killed) {
@@ -382,7 +397,42 @@ async function scenario(killed: Kind) {
   console.log(`ok   ${label} killed mid-piece: not ready, key free; started again by a fresh backend it finished right`);
 }
 
+/**
+ * The same rebuild key held in another database on this server (as the dev app's own rebuild would be) is not
+ * picked by holderOf, refused by killMidPiece, and its backend stays alive.
+ */
+async function otherDatabaseIgnored() {
+  const other = `${(await pool.query<{ d: string }>("select current_database() as d")).rows[0].d}_other`.slice(0, 63);
+  const q = (n: string) => `"${n.replace(/"/g, '""')}"`;
+  await pool.query(`drop database if exists ${q(other)} with (force)`);
+  await pool.query(`create database ${q(other)}`);
+  const url = new URL(process.env.DATABASE_URL!);
+  url.pathname = `/${other}`;
+  const outside = createPool(url.toString());
+  const client = await outside.connect();
+  try {
+    const key = KEYS.totals;
+    await client.query("select pg_advisory_lock($1)", [key]);
+    const pid = (await client.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0].pid;
+    assert.equal(await holderOf(key), null, "a rebuild key held in another database is not this test's");
+    await assert.rejects(killMidPiece(pid), /not a connection of the dying test pool/);
+    // Even past the pool check, the end query only matches this database's backends.
+    const ended = await pool.query(
+      `select pg_terminate_backend(pid) from pg_stat_activity where pid = $1 and datname = current_database()`,
+      [pid],
+    );
+    assert.equal(ended.rowCount, 0, "the end query does not match another database's backend");
+    assert.equal((await client.query<{ ok: number }>("select 1 as ok")).rows[0].ok, 1, "the other database's backend is alive");
+    console.log("ok   a rebuild key held in another database is ignored and its backend left alone");
+  } finally {
+    client.release();
+    await outside.end().catch(() => undefined);
+    await pool.query(`drop database if exists ${q(other)} with (force)`);
+  }
+}
+
 try {
+  await otherDatabaseIgnored();
   await cleanup();
   await seed();
   console.log(`ok   seeded ${BATCHES * 2} events in ${BATCHES} batches`);

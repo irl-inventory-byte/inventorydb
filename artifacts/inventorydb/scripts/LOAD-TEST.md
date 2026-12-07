@@ -92,6 +92,10 @@ What this shows:
   the handover's time on (an edit of a handover a few years back took ~150 s). It holds the hot totals rows and the
   per-item field usage locks meanwhile, so saves touching the same rows or items wait for it (seen in `pg_locks`:
   a new check-out's totals update waiting on an edit's transaction, which waited on another edit's item lock).
+  Changed since (not yet re-measured at 15M): an edit that changes no counted column (only the note or
+  `recorded_at`) no longer touches the totals rows or recomputes field usage; it only refreshes the event copies
+  in the item summaries and the receipt rows of its handover. Edits that change items, people, hubs, actions or
+  times still do both. So the "Edit" columns in these tables show the old behaviour.
 
 ### Change after these results: one held write, no copies-off window
 - A repair (or fill) whose differences fit in one chunk (`FIX_CHUNK`, 2,000 rows; the repairs above had 3) now
