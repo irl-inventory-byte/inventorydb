@@ -220,10 +220,12 @@ try {
   assert.equal(third?.kind, "recent", "the daily check is not due again within the day");
   await third.run;
 
-  // The rule while a repair mends the copies: pages keep counting from them during the (long, at millions of events)
-  // comparison, showing the numbers they showed before the check; counts switch to the hourly rows only while the
-  // differences are applied, then back. A pool stand-in logs every statement in order and, at the first and last
-  // comparison piece, reads whether counts would use the copies (as a page load would at that moment).
+  // The rule while a repair mends the copies: pages keep counting from the copies during the (long, at millions of events)
+  // comparison, showing the numbers they showed before the check. Differences that fit in one held transaction are
+  // written together with marking the copies usable, so counts never leave the copies; bigger ones switch counts to
+  // the hourly rows only while they are applied, then back. A pool stand-in logs every statement in order and, at
+  // each comparison piece, reads whether counts would use the copies (as a page load would at that moment).
+  const isWrite = (q: string) => /^(begin|commit|rollback|lock table events, items|select set_config\('lock_timeout'|select pid, virtualtransaction)/.test(q);
   {
     const log: string[] = [];
     const seenDuring: boolean[] = [];
@@ -252,19 +254,47 @@ try {
     assert.deepEqual(await mender.checkRecent(), [HOUR], "the wrong hour is recounted");
     assert.ok(seenDuring.length > 0, "the repair compared the whole copies");
     assert.ok(seenDuring.every(Boolean), "pages kept counting from the copies while they were compared");
-    const off = log.findIndex((q) => q.includes("set copies_built = false"));
+    assert.ok(!log.some((q) => q.includes("set copies_built = false")), "a small repair never switches the copies off");
     const on = log.findIndex((q) => q.includes("set copies_built = true"));
     const lastCompare = log.findLastIndex((q) => /copy_drift/.test(q) || q.includes("coalesce(a.n, 0) - coalesce(h.n, 0)"));
-    assert.ok(off > lastCompare, "copies switched off only after every comparison finished");
-    assert.ok(on > off, "copies switched back on after the differences were applied");
-    const between = log.slice(off + 1, on).filter((q) => !/^(begin|commit|rollback|lock table events, items|select set_config\('lock_timeout')/.test(q));
+    assert.ok(on > lastCompare, "copies marked mended after every comparison finished");
+    // The copies' differences and the mark are one held transaction: atomic, so pages see old or mended numbers.
+    const lockAt = log.slice(0, on).findLastIndex((q) => q.startsWith("lock table events, items"));
+    const txn = log.slice(lockAt + 1, on);
+    assert.ok(!txn.some((q) => q === "commit" || q === "rollback"), "the mark is in the same transaction as the writes");
+    const copyWrites = txn.filter((q) => /^insert into event_totals_(hubs_all|all|days_from|days_to) .*json_to_recordset/.test(q));
+    assert.equal(copyWrites.length, 2, `both wrong copies written in the held transaction that marks them usable: ${txn.join(" | ")}`);
+    assert.equal((await a.totals.usable()).copies, true, "copies in use again after the repair");
+    await same("copies mended; pages used them during the comparison");
+    console.log(`ok   copies used throughout a small repair (${seenDuring.length} comparison pieces), written and marked in one held transaction`);
+
+    // Differences bigger than one held transaction: counts leave the copies only while they are written, chunk by chunk.
+    log.length = 0;
+    seenDuring.length = 0;
+    const chunk = FIX_CHUNK.rows;
+    FIX_CHUNK.rows = 1;
+    try {
+      await pool.query("update event_totals_all set n = n + 1 where ctid in (select ctid from event_totals_all order by n desc limit 2)");
+      await pool.query("update event_totals_days_to set n = n + 1 where day = $1 and ctid = (select ctid from event_totals_days_to where day = $1 limit 1)", [HOUR.slice(0, 10)]);
+      assert.deepEqual(await mender.checkRecent(), [], "no hour to recount when only copies are wrong");
+    } finally {
+      FIX_CHUNK.rows = chunk;
+    }
+    assert.ok(seenDuring.length > 0 && seenDuring.every(Boolean), "pages kept counting from the copies while they were compared");
+    const off = log.findIndex((q) => q.includes("set copies_built = false"));
+    const onAgain = log.findIndex((q) => q.includes("set copies_built = true"));
+    const lastCmp = log.findLastIndex((q) => /copy_drift/.test(q) || q.includes("coalesce(a.n, 0) - coalesce(h.n, 0)"));
+    assert.ok(off > lastCmp, "copies switched off only after every comparison finished");
+    assert.ok(onAgain > off, "copies switched back on after the differences were applied");
+    const between = log.slice(off + 1, onAgain).filter((q) => !isWrite(q));
     assert.ok(
       between.every((q) => /json_to_recordset/.test(q)),
       `only the differences are written while the copies are off: ${between.filter((q) => !/json_to_recordset/.test(q)).join(" | ")}`,
     );
-    assert.equal((await a.totals.usable()).copies, true, "copies in use again after the repair");
-    await same("copies mended; pages used them during the comparison");
-    console.log(`ok   copies used during the repair's comparison (${seenDuring.length} pieces), off only for ${between.length} write(s)`);
+    assert.equal(between.length, 3, "one row per held transaction");
+    assert.equal((await a.totals.usable()).copies, true, "copies in use again after the chunked repair");
+    await same("copies mended in several chunks");
+    console.log(`ok   a bigger repair switches the copies off only for its ${between.length} writes`);
   }
 
   // First use after the copies were added (or emptied): they are filled from the hourly tables, with saves
@@ -358,10 +388,10 @@ try {
   assert.ok(held.length > 0, "the fill applied its rows in transactions that hold saves");
   const most = Math.max(...held.map((h) => h.rows));
   // A fixed cap, so raising FIX_CHUNK (bigger held transactions) fails here too.
-  assert.ok(FIX_CHUNK <= 2_000, `FIX_CHUNK is ${FIX_CHUNK}: held transactions of more than 2,000 rows make saves wait`);
-  assert.ok(most <= FIX_CHUNK, `a held transaction applied ${most} rows (at most ${FIX_CHUNK})`);
+  assert.ok(FIX_CHUNK.rows <= 2_000, `FIX_CHUNK is ${FIX_CHUNK.rows}: held transactions of more than 2,000 rows make saves wait`);
+  assert.ok(most <= FIX_CHUNK.rows, `a held transaction applied ${most} rows (at most ${FIX_CHUNK.rows})`);
   const applied = held.reduce((s, h) => s + h.rows, 0);
-  if (applied > FIX_CHUNK) assert.ok(held.length > 1, `${applied} rows applied in a single held transaction`);
+  if (applied > FIX_CHUNK.rows) assert.ok(held.length > 1, `${applied} rows applied in a single held transaction`);
   const longestHold = Math.max(...held.map((h) => h.ms));
   assert.ok(fillEnd < Infinity, "the fill marked the copies filled");
   const stepMs = steps.filter((st) => st.start < fillEnd).map((st) => st.ms);

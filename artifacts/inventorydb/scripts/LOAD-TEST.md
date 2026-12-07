@@ -92,3 +92,14 @@ What this shows:
   the handover's time on (an edit of a handover a few years back took ~150 s). It holds the hot totals rows and the
   per-item field usage locks meanwhile, so saves touching the same rows or items wait for it (seen in `pg_locks`:
   a new check-out's totals update waiting on an edit's transaction, which waited on another edit's item lock).
+
+### Change after these results: one held write, no copies-off window
+- A repair (or fill) whose differences fit in one chunk (`FIX_CHUNK`, 2,000 rows; the repairs above had 3) now
+  writes them and marks the copies usable in **one** transaction that holds saves. That is atomic, so `copies_built`
+  is never set false and dashboards keep reading the copies throughout (no ~2.5 s window). A repair that also
+  recounts hours holds saves twice (hour fixes, then the copies); before, it was once per chunk plus once for the mark.
+- Before each lock try, a hold first waits for the saves writing at that moment by polling `pg_locks` (no lock
+  request, so new saves are not queued behind it), then tries with the bounded waits. The final unlimited try can no
+  longer queue saves behind a multi-second edit that was already running.
+- Not re-measured at 15M yet; expected: write phase = one hold (~0.4–1.2 s of queued saves once, instead of ~9 s),
+  dashboards unchanged at ~0.45 s through the repair.

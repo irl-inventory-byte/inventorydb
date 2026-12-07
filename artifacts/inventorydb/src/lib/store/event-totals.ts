@@ -20,10 +20,13 @@ import { REBUILD_LOCKS } from "./rebuild-locks";
  * each full rebuild, and again once a repair of the regular check has finished); until then counts add up the hourly rows.
  *
  * Correctness rule while a repair mends the copies: pages keep counting from the copies during the comparison (minutes
- * at millions of events, under page load), so they show the same numbers as before the check found them off; counts
- * switch to adding up the hourly rows (exact, ~5x slower) only while the differences are being written (a few
- * short transactions), then back to the mended copies. Measured at ~15M events: dashboards ~0.55 s during the
- * comparison instead of ~2.5 s for its whole ~3.5 min.
+ * at millions of events, under page load), so they show the same numbers as before the check found them off. When
+ * the differences fit in one held transaction (FIX_CHUNK, the usual case), they are written and the copies marked
+ * usable in that one transaction, so pages never stop using the copies (they see the old numbers or the mended
+ * ones, nothing in between). Only bigger differences (e.g. a first fill) are written in several transactions; counts
+ * then add up the hourly rows (exact, ~5x slower) until the last one. Measured at ~15M events: dashboards ~0.55 s
+ * during the comparison instead of ~2.5 s for its whole ~3.5 min; with saves always in flight, the old
+ * copies-off write phase took ~9 s (dashboards ~2.5 s meanwhile), see scripts/LOAD-TEST.md.
  *
  * `event_totals_state` says whether the totals can be trusted: anything that writes events behind the app's
  * back (the Supabase copy in move.ts) bumps `gen`, and until a rebuild finishes for that gen, pages count the
@@ -207,13 +210,20 @@ const CHECK_EVERY_MS = 10 * 60_000;
 export const COPY_PAGING = { first: 10_000, min: 1_000, max: 40_000 };
 /** Rows of a copy read per piece when looking for its zero rows (pruneNow). */
 const PRUNE_PAGE = 20_000;
-/** Differing rows applied per transaction that holds saves (fixRows): a few milliseconds each. */
-export const FIX_CHUNK = 2_000;
+/**
+ * Differing rows applied per transaction that holds saves (fixRows, pruneNow): a few milliseconds each. Mutable only
+ * so tests can force several chunks.
+ */
+export const FIX_CHUNK = { rows: 2_000 };
 /**
  * How long a transaction that holds saves (holdingSaves) waits for the saves already writing, per try (ms); after
  * these it waits without limit. Saves arriving meanwhile queue behind the request, so this bounds their extra wait.
  */
 const HOLD_LOCK_WAITS: readonly number[] = [25, 50, 100, 200];
+/** Before each try, how long at most to wait (without queueing saves) for the saves already writing to finish. */
+const SAVES_IN_FLIGHT_WAIT_MS = 30_000;
+/** Lock modes a save (or another writer) holds on events / items that conflict with a hold's SHARE lock. */
+const WRITE_MODES = ["RowExclusiveLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"];
 /** The first check waits this long after the server starts, so it doesn't slow the first page loads. */
 const FIRST_CHECK_AFTER_MS = 2 * 60_000;
 /** The check of every copy over all of history (checkCopies): once a day, the first time 30 minutes after start. */
@@ -450,8 +460,6 @@ export class EventTotals {
     const drift: Drift = [];
     for (const c of COPIES) drift.push(await this.copyTableDrift(lock, c));
     const differ = drift.reduce((sum, d) => sum + d.rows.length, 0);
-    // Counts stop using the copies while they are being mended (a no-op on first use, where it is already false).
-    if (differ) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
     const longestHold = await this.fixRows(drift, { copiesBuilt: true });
     console.log(
       `[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, held saves at most ${longestHold} ms`,
@@ -507,7 +515,7 @@ export class EventTotals {
         const lastRow = res.rows.find((r) => r.last === 1);
         if (!lastRow) break;
         const zero = res.rows.filter((r) => r.last === 0).map((r) => Object.fromEntries(cols.map((col) => [col, r[col]])));
-        for (let i = 0; i < zero.length; i += FIX_CHUNK) {
+        for (let i = 0; i < zero.length; i += FIX_CHUNK.rows) {
           await this.yieldToPages();
           const t = Date.now();
           await this.holdingSaves(async (client) => {
@@ -515,7 +523,7 @@ export class EventTotals {
               `delete from ${c.table} t
                using json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")})
                where ${cols.map((col) => `t.${col} = x.${col}`).join(" and ")} and t.n = 0`,
-              [JSON.stringify(zero.slice(i, i + FIX_CHUNK))],
+              [JSON.stringify(zero.slice(i, i + FIX_CHUNK.rows))],
             );
             removed += del.rowCount ?? 0;
           });
@@ -542,19 +550,48 @@ export class EventTotals {
    * Run `fn` in a transaction that holds saves (events and items locked against writes).
    *
    * Taking the lock waits for the saves already writing, and every save that starts meanwhile queues behind that
-   * request, so a slow save in flight would make the others wait for it plus the hold. The wait is therefore
-   * bounded (HOLD_LOCK_WAITS): on timeout the request is withdrawn, the queued saves go ahead, and it is tried
-   * again after a pause; only the last try waits as long as it takes.
+   * request, so a slow save in flight would make the others wait for it plus the hold. So before each try, the
+   * saves writing at that moment are waited for without requesting the lock (savesInFlightDone: new saves go
+   * ahead meanwhile), and the try itself only waits a bounded time (HOLD_LOCK_WAITS); on timeout the request is
+   * withdrawn and the queued saves go ahead. Only the last try waits as long as it takes, and then only for
+   * saves that started after the previous wait, never behind a long save (an edit of a big past handover takes
+   * 5–15 s at 15M events) that was already writing.
+   *
+   * With saves always in flight (~4/s at 15M events) the bounded tries rarely succeed, so callers should hold
+   * saves as few times as possible (fixRows writes small differences in one held transaction).
    */
   private async holdingSaves(fn: (client: PoolClient) => Promise<void>): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const wait = HOLD_LOCK_WAITS[attempt];
+      await this.savesInFlightDone();
       try {
         return await this.holdingSavesOnce(fn, wait);
       } catch (err) {
         if (wait === undefined || (err as { code?: string } | null)?.code !== "55P03") throw err;
-        await sleep(wait);
       }
+    }
+  }
+
+  /**
+   * Wait (at most SAVES_IN_FLIGHT_WAIT_MS) until the transactions writing to events or items right now have ended,
+   * polling pg_locks instead of requesting a lock, so saves that start meanwhile are not queued. Later transactions
+   * of the same connections don't count (matched by virtual transaction id).
+   */
+  private async savesInFlightDone(): Promise<void> {
+    const sql = `select pid, virtualtransaction as vx from pg_locks
+                 where locktype = 'relation' and granted and pid <> pg_backend_pid()
+                   and database = (select oid from pg_database where datname = current_database())
+                   and relation in ('events'::regclass, 'items'::regclass) and mode = any($1)`;
+    const inFlight = async () => {
+      const res = await this.pool.query<{ pid: number; vx: string }>(sql, [WRITE_MODES]);
+      return new Set(res.rows.map((r) => `${r.pid}/${r.vx}`));
+    };
+    let waiting = await inFlight();
+    const until = Date.now() + SAVES_IN_FLIGHT_WAIT_MS;
+    while (waiting.size && Date.now() < until) {
+      await sleep(15);
+      const now = await inFlight();
+      waiting = new Set([...waiting].filter((k) => now.has(k)));
     }
   }
 
@@ -747,7 +784,6 @@ export class EventTotals {
         else if (rows.length) off.add(table);
       }
       if (!off.size) return; // a save moved things between the paced reads: nothing is actually wrong
-      await this.pool.query("update event_totals_state set copies_built = false where id = 1");
       const held = await this.fixRows(drift, { copiesBuilt: true });
       mended = [...off].sort();
       this.lastRepair = `${new Date().toISOString()}: mended the copies of ${mended.join(", ")}`;
@@ -976,37 +1012,61 @@ export class EventTotals {
   }
 
   /**
-   * Take differences found by hourDrift / copyDrift off their tables, holding saves for at most FIX_CHUNK rows at a
-   * time (a difference holds while saves go on, so it can be applied in any number of pieces). `hours`: hourly rows of
-   * these hours left at zero are removed. `copiesBuilt`: then mark the copies usable. Returns the longest hold in ms.
+   * Take differences found by hourDrift / copyDrift off their tables (a difference holds while saves go on, so it can
+   * be applied in any number of pieces). `hours`: hourly rows of these hours left at zero are removed.
+   * `copiesBuilt`: the drift is the copies'; they are marked usable once it is applied. Returns the longest hold in ms.
+   *
+   * At most FIX_CHUNK rows (the usual case: a repair finds a handful): everything, including marking the copies
+   * usable, in one transaction that holds saves. That is atomic, so pages keep counting from the copies throughout
+   * (old numbers until it commits, mended ones after), and saves are held once, not once per table. More rows: saves
+   * are held for FIX_CHUNK rows at a time, and since the copies are part-mended in between, counts stop using them
+   * (copies_built false) until the last chunk marks them usable again. Nothing to write: no hold at all.
    */
   private async fixRows(drift: Drift, opts: { hours?: string[]; copiesBuilt?: boolean }): Promise<number> {
-    const chunks: { table: string; cols: string[]; rows: Record<string, string>[] }[] = [];
+    type Part = { table: string; cols: string[]; rows: Record<string, string>[] };
+    const chunks: Part[][] = [];
+    let current: Part[] = [];
+    let size = 0;
     for (const { table, cols, rows } of drift) {
-      for (let i = 0; i < rows.length; i += FIX_CHUNK) chunks.push({ table, cols, rows: rows.slice(i, i + FIX_CHUNK) });
+      for (let i = 0; i < rows.length; ) {
+        if (size === FIX_CHUNK.rows) {
+          chunks.push(current);
+          current = [];
+          size = 0;
+        }
+        const take = rows.slice(i, i + FIX_CHUNK.rows - size);
+        current.push({ table, cols, rows: take });
+        size += take.length;
+        i += take.length;
+      }
     }
+    if (current.length) chunks.push(current);
+    if (!chunks.length && !opts.hours?.length) {
+      // Nothing differs: the copies already equal the hourly rows (saves keep them so), no need to hold saves.
+      if (opts.copiesBuilt) await this.pool.query("update event_totals_state set copies_built = true where id = 1 and not copies_built");
+      return 0;
+    }
+    if (!chunks.length) chunks.push([]);
+    // Several transactions: the copies are part-mended in between (a no-op on first use, where it is already false).
+    if (chunks.length > 1 && opts.copiesBuilt) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
     let longest = 0;
-    const hold = async (fn: (client: PoolClient) => Promise<void>) => {
+    for (const [k, chunk] of chunks.entries()) {
+      const last = k === chunks.length - 1;
       await this.yieldToPages();
       const t = Date.now();
-      await this.holdingSaves(fn);
-      longest = Math.max(longest, Date.now() - t);
-    };
-    for (const { table, cols, rows } of chunks) {
-      const list = cols.join(", ");
-      const pos = cols.map((_, i) => i + 1).join(", ");
-      await hold(async (client) => {
-        await client.query(
-          `insert into ${table} as t (${list}, n)
-           select ${list}, -d from json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")}, d bigint)
-           order by ${pos}
-           on conflict (${list}) do update set n = t.n + excluded.n`,
-          [JSON.stringify(rows)],
-        );
-      });
-    }
-    if (opts.hours?.length || opts.copiesBuilt) {
-      await hold(async (client) => {
+      await this.holdingSaves(async (client) => {
+        for (const { table, cols, rows } of chunk) {
+          const list = cols.join(", ");
+          const pos = cols.map((_, i) => i + 1).join(", ");
+          await client.query(
+            `insert into ${table} as t (${list}, n)
+             select ${list}, -d from json_to_recordset($1::json) as x(${cols.map((col) => `${col} text`).join(", ")}, d bigint)
+             order by ${pos}
+             on conflict (${list}) do update set n = t.n + excluded.n`,
+            [JSON.stringify(rows)],
+          );
+        }
+        if (!last) return;
         for (const h of opts.hours ?? []) {
           for (const { table } of TOTAL_TABLES) {
             await client.query(`delete from ${table} where hour >= $1 and hour < $2 and n = 0`, [h, addHours(h, 1)]);
@@ -1014,6 +1074,7 @@ export class EventTotals {
         }
         if (opts.copiesBuilt) await client.query("update event_totals_state set copies_built = true where id = 1");
       });
+      longest = Math.max(longest, Date.now() - t);
     }
     return longest;
   }
@@ -1029,8 +1090,8 @@ export class EventTotals {
    * history.
    *
    * Pages keep using the copies while they are compared (they show the numbers they showed before the check: the hour
-   * fixes change only the hourly rows); copies_built is set false only once the differences are known, for the
-   * short time they are being applied (fixRows), so dashboards add up the hourly rows for seconds, not minutes.
+   * fixes change only the hourly rows), and while the differences are written when they fit in one held transaction
+   * (fixRows); only bigger differences switch counts to the hourly rows, for the seconds they take to write.
    */
   private async repair(lock: PoolClient, suspects: string[], copiesSuspect: boolean, sinceDay: string): Promise<string[]> {
     const found = new Set<string>();
@@ -1055,8 +1116,6 @@ export class EventTotals {
       }
       // Compared while pages still count from the copies (see the class comment).
       const drift = await this.copyDrift(lock, [...days].sort());
-      // Counts stop using the copies only while the differences are applied (fixRows marks them usable again).
-      if (drift.some((d) => d.rows.length)) await this.pool.query("update event_totals_state set copies_built = false where id = 1");
       longestHold = Math.max(longestHold, await this.fixRows(drift, { copiesBuilt: true }));
       console.log(
         `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, held saves at most ${longestHold} ms`,
