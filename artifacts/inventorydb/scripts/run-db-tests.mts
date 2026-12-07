@@ -4,9 +4,14 @@
 // Scratch databases left by a run that was killed outright (kill -9) are dropped by a later run once they are
 // a few hours old (younger ones may belong to a run still going). Skipped without DATABASE_URL.
 // Optional arguments name the tests to run (e.g. `tsx scripts/run-db-tests.mts test-hold-slow-save`); default: all.
+// The rebuild tests tolerate one "slow moment" (saves over the usual bound) per scenario and print each one
+// (save-waits.ts). Their output is passed through as is, and the slow moment lines are also collected so the
+// run ends with a summary (count per test, longest save and longest hold with its rebuild) even when it
+// passes: a creeping rise in slow moments shows up here before it turns into failures.
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { parseSlowMoment, type ParsedSlowMoment } from "./save-waits";
 
 const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-hold-watcher", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save"];
 const PREFIX = "inventorydb_test_";
@@ -71,16 +76,37 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
+/** Slow moments printed by each test, in run order (tests that printed none are absent). */
+const slowMoments = new Map<string, ParsedSlowMoment[]>();
+const ran: string[] = [];
+
 /** Runs one script under tsx with DATABASE_URL set to the scratch database; resolves with its exit code. */
 function run(name: string): Promise<number> {
   const file = fileURLToPath(new URL(`./${name}.mts`, import.meta.url));
+  ran.push(name);
   return new Promise((resolve) => {
     child = spawn(process.execPath, ["--import", "tsx", file], {
-      stdio: "inherit",
+      stdio: ["inherit", "pipe", "inherit"],
       env: { ...process.env, DATABASE_URL: scratchUrl },
+    });
+    let pending = "";
+    const collect = (line: string) => {
+      const m = parseSlowMoment(line);
+      if (!m) return;
+      const list = slowMoments.get(name) ?? [];
+      list.push(m);
+      slowMoments.set(name, list);
+    };
+    child.stdout!.on("data", (chunk: Buffer) => {
+      process.stdout.write(chunk);
+      pending += chunk.toString("utf8");
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      lines.forEach(collect);
     });
     child.on("exit", (code, signal) => {
       child = null;
+      if (pending) collect(pending);
       resolve(code ?? (signal ? 1 : 0));
     });
     child.on("error", (err) => {
@@ -114,5 +140,32 @@ try {
   console.error(`run-db-tests: ${(err as Error).message}`);
   process.exitCode = 1;
 } finally {
+  printSlowMomentSummary();
   await dropScratch();
+}
+
+/** The end-of-run summary of the slow moments the tests printed (also after a failure). */
+function printSlowMomentSummary() {
+  const all = [...slowMoments.values()].flat();
+  if (!all.length) {
+    console.log(`run-db-tests: slow moments: none (${ran.length} script(s) run)`);
+    return;
+  }
+  console.log(`run-db-tests: slow moments (saves over the usual bound; one per scenario tolerated): ${all.length} in total`);
+  for (const [name, list] of slowMoments) {
+    const scenarios = new Set(list.map((m) => m.scenario));
+    const worst = list.reduce((w, m) => (m.saveMs > w.saveMs ? m : w));
+    console.log(
+      `  ${name}: ${list.length} slow moment(s) in ${scenarios.size} scenario(s); longest save ${worst.saveMs} ms (${worst.scenario})`,
+    );
+  }
+  const holds = [...slowMoments].flatMap(([name, list]) =>
+    list.flatMap((m) => m.holds.filter((h) => h.holdsSaves).map((h) => ({ ...h, name, scenario: m.scenario }))),
+  );
+  const longest = holds.reduce<(typeof holds)[number] | null>((w, h) => (!w || h.ms > w.ms ? h : w), null);
+  console.log(
+    longest
+      ? `  longest hold behind a slow moment: ${longest.rebuild} held saves ${longest.ms} ms (${longest.name}: ${longest.scenario})`
+      : "  longest hold behind a slow moment: none seen (no rebuild held saves during them)",
+  );
 }

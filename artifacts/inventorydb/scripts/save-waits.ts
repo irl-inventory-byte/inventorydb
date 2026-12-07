@@ -208,7 +208,7 @@ export function assertSaveWaits(saves: TimedSave[], holds: Hold[], label: string
   if (!saves.length) return;
   const worst = saves.reduce((w, s) => (s.ms > w.ms ? s : w));
   const moments = slowMoments(saves, holds, boundMs);
-  for (const m of moments) console.log(`     slow moment (over ${boundMs} ms; ${label}): ${m.text}`);
+  for (const m of moments) console.log(`     ${SLOW_MOMENT_TAG} (over ${boundMs} ms; ${label}): ${m.text}`);
   if (worst.ms > limitMs) {
     throw new Error(
       `a save (${worst.kind}) waited ${Math.round(worst.ms)} ms (limit ${limitMs} ms; ${label}): ` +
@@ -221,6 +221,30 @@ export function assertSaveWaits(saves: TimedSave[], holds: Hold[], label: string
         moments.map((m) => m.text).join("\n  "),
     );
   }
+}
+
+/** Every printed slow moment line starts with this (scripts/run-db-tests.mts collects them; keep in step with parseSlowMoment). */
+export const SLOW_MOMENT_TAG = "slow moment";
+
+export interface ParsedSlowMoment {
+  /** The scenario label the test passed to assertSaveWaits. */
+  scenario: string;
+  /** Longest save in the moment, ms. */
+  saveMs: number;
+  /** Rebuild transactions that overlapped the moment (describeHold); holdsSaves false = worked without holding saves. */
+  holds: { rebuild: string; holdsSaves: boolean; ms: number }[];
+}
+
+/** Reads back a line printed by assertSaveWaits; null for any other line. */
+export function parseSlowMoment(line: string): ParsedSlowMoment | null {
+  const m = new RegExp(`${SLOW_MOMENT_TAG} \\(over \\d+ ms; (.*?)\\): (.*)$`).exec(line);
+  if (!m) return null;
+  const [savesPart, holdsPart = ""] = m[2].split("; overlapping holds: ");
+  const saveMs = Math.max(0, ...[...savesPart.matchAll(/ (\d+) ms(?:,|$)/g)].map((x) => Number(x[1])));
+  const holds = [
+    ...holdsPart.matchAll(/(?:^|; )(\S+|\(no rebuild key\)) (held saves|worked \(not holding saves\)) (\d+) ms/g),
+  ].map((x) => ({ rebuild: x[1], holdsSaves: x[2] === "held saves", ms: Number(x[3]) }));
+  return { scenario: m[1], saveMs, holds };
 }
 
 /**
