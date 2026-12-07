@@ -8,7 +8,18 @@ import { savePerson } from "./actions";
 import { PERSON_ROLES } from "./filters";
 
 /** Every field applies immediately: text fields on blur (if changed), selects and checkboxes on change. No Save button. */
-export default function PersonRow({ person, hubs, keep = "" }: { person: Person; hubs: Hub[]; keep?: string }) {
+export default function PersonRow({
+  person,
+  hubs,
+  keep = "",
+  foOnly = false,
+}: {
+  person: Person;
+  hubs: Hub[];
+  keep?: string;
+  /** IC view: the role can only be FO. */
+  foOnly?: boolean;
+}) {
   const formRef = useRef<HTMLFormElement>(null);
   const submit = () => formRef.current?.requestSubmit();
 
@@ -19,7 +30,7 @@ export default function PersonRow({ person, hubs, keep = "" }: { person: Person;
       <input type="hidden" name="keep" value={keep} />
       <input name="name" defaultValue={person.name} required onBlur={(e) => e.target.value !== person.name && submit()} />
       <select name="role" defaultValue={person.role} onChange={submit}>
-        {PERSON_ROLES.map(([v, label]) => (
+        {PERSON_ROLES.filter(([v]) => !foOnly || v === "fo").map(([v, label]) => (
           <option key={v} value={v}>
             {label}
           </option>

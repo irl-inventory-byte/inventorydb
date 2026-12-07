@@ -102,9 +102,9 @@ const WORK: Tile[] = [
     title: "City / Hub Audit",
     desc: "Every SD card, rig and mobile with no activity for 1+ day, by city and hub.",
     icon: "pin",
-    // VIEW_ROLES minus "internal" — Internal doesn't get this tile (per request), but still gets
+    // VIEW_ROLES minus "internal" and "ic" — neither gets this tile (per request), but both still get
     // Dashboard and Receipts, which stay on the full VIEW_ROLES list.
-    roles: VIEW_ROLES.filter((r) => r !== "internal"),
+    roles: VIEW_ROLES.filter((r) => r !== "internal" && r !== "ic"),
   },
   {
     href: "/handover/send",
@@ -147,7 +147,8 @@ const WORK: Tile[] = [
     title: "Manage people",
     desc: "The IMs, IFOs, FOs and rig team.",
     icon: "users",
-    roles: ["admin", "im"],
+    // IC: sees and adds FOs only (see admin/people).
+    roles: ["admin", "im", "ic"],
   },
 ];
 
@@ -374,7 +375,8 @@ export default async function Home({
         <Section
           label="Work"
           tiles={workTiles.filter(
-            (t) => t.roles.includes(user.role) || (t.emails?.includes(email.toLowerCase()) ?? false),
+            // In the IC role only the IC tiles show, even for logins named in a tile's emails (e.g. Travel Desk).
+            (t) => t.roles.includes(user.role) || (user.role !== "ic" && (t.emails?.includes(email.toLowerCase()) ?? false)),
           )}
         />
 

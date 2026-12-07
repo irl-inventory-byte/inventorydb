@@ -63,12 +63,17 @@ function refreshPeoplePages() {
  * Check email against all people, including inactive records.
  */
 export async function addPerson(formData: FormData) {
-  await requireRole("admin", "im");
+  const me = await requireRole("admin", "im", "ic");
 
   const parsed = parsePerson(formData);
 
   if (!parsed.success) {
     fail(problem(formData));
+  }
+
+  // IC can only add FOs.
+  if (me.role === "ic" && parsed.data.role !== "fo") {
+    fail("invalid");
   }
 
   const store = getStore();
@@ -133,7 +138,7 @@ export async function addPerson(formData: FormData) {
  * A person can retain their own email.
  */
 export async function savePerson(formData: FormData) {
-  await requireRole("admin", "im");
+  const me = await requireRole("admin", "im", "ic");
 
   const personId = String(
     formData.get("person_id") ?? ""
@@ -165,6 +170,11 @@ export async function savePerson(formData: FormData) {
 
   if (!existing) {
     fail("person_not_found");
+  }
+
+  // IC can only edit FOs, and cannot change their role.
+  if (me.role === "ic" && (existing.role !== "fo" || input.role !== "fo")) {
+    fail("invalid");
   }
 
   // Existing inactive hub assignments may be retained.

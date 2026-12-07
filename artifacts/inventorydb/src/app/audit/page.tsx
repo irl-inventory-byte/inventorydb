@@ -27,7 +27,7 @@ export default async function AuditPage({
 }) {
   // VIEW_ROLES minus "internal" — Internal doesn't get City / Hub Audit (per request); kept in sync
   // with the tile's own roles list on the home page (src/app/page.tsx).
-  const user = await requireRole(...VIEW_ROLES.filter((r) => r !== "internal"));
+  const user = await requireRole(...VIEW_ROLES.filter((r) => r !== "internal" && r !== "ic"));
   const sp = await searchParams;
   const q = one(sp.q).trim().toLowerCase();
   const city = one(sp.city);
