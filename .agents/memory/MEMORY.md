@@ -1,3 +1,3 @@
 - [Next.js on Replit proxy](nextjs-on-replit.md) — Google key needs PEM rebuild; AUTH_URL behind proxy; Next 16.3.x blocked; dev run string; render cache; shared event rows; no Infinity column defaults (breaks Publish)
-- [Events at 5 lakh/day](events-at-scale.md) — never load events whole; summary/copy tables kept on save; lock rules; rebuild via side copies + swap; `= any` trap; year-long spans
+- [Events at 5 lakh/day](events-at-scale.md) — never load events whole; summary/copy tables kept on save; lock rules; rebuild via side copies + swap; `= any` trap; year-long spans; saves vs repair holds
 - [Email dependency compatibility](email-dependency-compatibility.md) — Auth.js's optional mail peer ranges lag patched Nodemailer; keep one patched mailer without changing Google login.

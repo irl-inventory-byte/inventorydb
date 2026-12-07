@@ -21,7 +21,11 @@ How the movement-totals checks were measured at full scale. Everything runs agai
 6. **Statement-level timing** of a check: in a `tsx` script, wrap a pool client's `query` to time each statement and
    call the private method on it. Temp tables made inside a transaction are invisible to other sessions, so measure
    their size from that same client before they are dropped.
-7. **Cleanup**: stop the server (careful: `pkill -f <pattern>` also kills the shell whose command line contains the
+7. **Saves alongside**: `DATABASE_URL=…/lt15m npx tsx scripts/load-test-saves.mts saves.jsonl stop-file` (run one
+   to three at once, stop them by creating the stop file) alternates new check-outs of 1–5 items with note edits of a
+   handover from 1–60 days ago, one JSON line per save with its time in ms. It talks to the database directly, so it
+   measures the save transactions, not the page around them.
+8. **Cleanup**: stop the server (careful: `pkill -f <pattern>` also kills the shell whose command line contains the
    pattern), terminate `lt15m` backends, `drop database lt15m`, remove the build folder.
 
 ## Results (2026-12-04, 14.9M events; 2.6M + 1.0M hourly rows)
@@ -53,3 +57,38 @@ too). Two `/dashboard` loops ran throughout (2,873 loads, all 200).
   add ~0.1–0.15 s to the median over idle, the copies-off window is too short to see.
 - The all-time comparison takes ~3.5x longer inside the server than standalone (92 s vs ~26 s) because it gives way
   to queued page loads.
+
+## Results (2026-12-07, 14.9M events): handover saves during a real repair
+Same setup and corruption as above (an all-time row +7, an all-time hubs row −3, a bogus per-day row for today), two
+`/dashboard` loops, and the save script from step 7 running throughout. Runs with one save loop (~2 saves/s) and
+with three at once (~4.4 saves/s; the new check-outs alone add events at about 5 lakh/day) with timing logs added to the
+build's hold (lock wait per try, time holding). ~7,900 saves in all, **none failed**; after each run every copy equalled
+its hourly table (row-by-row comparison of all four), and the repairs recounted no hours, so the hourly rows matched the
+events for the two days the saves landed in.
+
+Three save loops (save times in ms; "new" = a check-out of 1–5 items, "edit" = a note edit of a whole past handover):
+
+| Window | New: median / p90 / max | Edit: median / p90 / max | Dashboard median / max |
+|---|---|---|---|
+| Before the repair (12 min, incl. a clean two-day check and a prune) | 148 / 449 / 20,704 | 233 / 965 / 15,705 | 0.40 s / 8.0 s |
+| Compare `event_totals_hubs_all` (12.7 s) | 200 / 439 / 664 | 218 / 632 / 955 | 0.46 s / 0.79 s |
+| Compare `event_totals_all` (79 s) | 194 / 542 / 4,769 | 322 / 1,022 / 9,793 | 0.45 s / 1.08 s |
+| Writing the differences (8.7 s, copies off) | 1,298 / 2,549 / 2,549 | 1,601 / 2,650 / 2,650 | 2.5 s / 2.9 s |
+| After (3 min) | 160 / 397 / 6,388 | 256 / 1,206 / 10,406 | 0.41 s / 2.7 s |
+
+One loop: the repair took 58 s; saves during the comparison were new 113 ms / edit 222 ms median (no change from
+before); the write phase took 2.7 s and the one save in it 2.3 s; dashboards 0.33 s median, 2.5 s in the write phase.
+
+What this shows:
+- **The comparison doesn't slow saves.** Medians move ~50 ms (the comparison's disk reads), no save fails.
+- **The write phase does, by 1–2.5 s, and keeps the copies off far longer than without saves** (8.7 s instead of
+  ~0.2 s). With saves always in flight, every one of the bounded lock tries (25/50/100/200 ms) times out, so each of
+  the four held transactions (three differing rows in their own chunk, then "copies usable") ends in the unlimited
+  try: it waited 0.36–1.23 s for the saves already writing, and new saves queued behind it. Each hold took ~1.1–2.5 s
+  from first try to commit (`held saves at most` 2.3–2.5 s in all three repairs); the work itself was 9–106 ms.
+  Dashboards in those 8.7 s add up hourly rows (~2.5 s).
+- **The multi-second saves are not the repair's**: they happen as often before and after it. A note edit of a big
+  past handover (300–650 events) takes 5–15 s at 15M events, because an edit recomputes field usage for its items from
+  the handover's time on (an edit of a handover a few years back took ~150 s). It holds the hot totals rows and the
+  per-item field usage locks meanwhile, so saves touching the same rows or items wait for it (seen in `pg_locks`:
+  a new check-out's totals update waiting on an edit's transaction, which waited on another edit's item lock).
