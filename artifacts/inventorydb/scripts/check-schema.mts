@@ -4,6 +4,10 @@
 //   2. on scratch databases built from each of the last few distinct committed versions of schema.sql, applied
 //      once (an upgrade). The published database and older task forks can be several versions behind, and a
 //      change may depend on an intermediate version's columns or indexes, so one version back is not enough.
+//      Before the upgrade each of them is seeded with a sample of real rows copied from DATABASE_URL's tables (up
+//      to SEED_ROWS per table), so a new not-null / unique / check constraint or unique index that existing data
+//      breaks fails here instead of during post-merge; the failing statement is then named by replaying the file
+//      statement by statement (psql's error names its line itself).
 // Those applies are one multi-statement query, i.e. one transaction (like apply-schema.mts), so "create index
 // concurrently" or a non-idempotent statement ("create table" without "if not exists", an "add column" that
 // already exists) fails here.
@@ -82,6 +86,148 @@ function urlFor(db: string): string {
   return u.toString();
 }
 
+const SEED_ROWS = 2000;
+
+/** Splits schema.sql into statements (aware of quotes, comments and $tag$ bodies) with their starting lines. */
+function splitStatements(sql: string): { line: number; text: string }[] {
+  const out: { line: number; text: string }[] = [];
+  let start = 0;
+  let i = 0;
+  const push = (end: number) => {
+    const raw = sql.slice(start, end);
+    const lead = raw.length - raw.trimStart().length;
+    if (raw.trim()) out.push({ line: sql.slice(0, start + lead).split("\n").length, text: raw.trim() });
+  };
+  while (i < sql.length) {
+    const c = sql[i];
+    if (c === "-" && sql[i + 1] === "-") {
+      const nl = sql.indexOf("\n", i);
+      i = nl < 0 ? sql.length : nl + 1;
+      // a statement's text starts after leading comments
+      if (!sql.slice(start, i).replace(/--[^\n]*\n?/g, "").trim()) start = i;
+    } else if (c === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      i = end < 0 ? sql.length : end + 2;
+    } else if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === c) {
+          if (sql[j + 1] === c) j += 2;
+          else break;
+        } else j++;
+      }
+      i = j + 1;
+    } else if (c === "$") {
+      const m = /^\$[A-Za-z_]*\$/.exec(sql.slice(i));
+      if (m) {
+        const end = sql.indexOf(m[0], i + m[0].length);
+        i = end < 0 ? sql.length : end + m[0].length;
+      } else i++;
+    } else if (c === ";") {
+      push(i);
+      i++;
+      start = i;
+    } else i++;
+  }
+  push(sql.length);
+  return out;
+}
+
+/** Replays `sql` statement by statement inside a rolled-back transaction; returns the first failing statement. */
+async function findFailingStatement(db: string, sql: string): Promise<string | null> {
+  const client = new pg.Client({ connectionString: urlFor(db) });
+  await client.connect();
+  try {
+    await client.query("set client_min_messages = warning");
+    await client.query("begin");
+    for (const st of splitStatements(sql)) {
+      try {
+        await client.query(st.text);
+      } catch (err) {
+        const e = err as Error & { detail?: string };
+        const first = st.text.split("\n")[0];
+        return `statement at line ${st.line} (${first.length > 120 ? first.slice(0, 117) + "..." : first}) fails on existing rows: ${e.message}${e.detail ? ` — ${e.detail}` : ""}`;
+      }
+    }
+    return null;
+  } finally {
+    await client.query("rollback").catch(() => {});
+    await client.end().catch(() => {});
+  }
+}
+type Sample = Map<string, { cols: Set<string>; json: string; rows: number }>;
+
+const COLS_SQL = `select c.table_name as t, c.column_name as col, c.is_identity = 'YES' as ident
+                    from information_schema.columns c
+                    join information_schema.tables tb on tb.table_schema = c.table_schema and tb.table_name = c.table_name
+                   where c.table_schema = current_schema() and tb.table_type = 'BASE TABLE' and c.is_generated = 'NEVER'
+                   order by c.table_name, c.ordinal_position`;
+const qi = (s: string) => `"${s.replace(/"/g, '""')}"`;
+
+/** Reads a sample of up to SEED_ROWS rows per table from the source database (DATABASE_URL); read only. */
+async function sampleSource(source: pg.Client): Promise<Sample> {
+  const cols = new Map<string, string[]>();
+  for (const r of (await source.query(COLS_SQL)).rows) {
+    if (!cols.has(r.t)) cols.set(r.t, []);
+    cols.get(r.t)!.push(r.col);
+  }
+  const sample: Sample = new Map();
+  for (const [t, list] of cols) {
+    const est = Number((await source.query(`select reltuples from pg_class where oid = to_regclass($1)`, [qi(t)])).rows[0]?.reltuples ?? -1);
+    // big tables: a cheap block sample instead of reading the whole table
+    const from = est > SEED_ROWS * 20 ? `${qi(t)} tablesample system (${Math.min(100, (SEED_ROWS * 300) / est)})` : qi(t);
+    const { rows } = await source.query(
+      `select coalesce(json_agg(s), '[]')::text as j, count(*)::int as n from (select ${list.map(qi).join(", ")} from ${from} limit ${SEED_ROWS}) s`,
+    );
+    if (rows[0].n) sample.set(t, { cols: new Set(list), json: rows[0].j, rows: rows[0].n });
+  }
+  return sample;
+}
+
+/**
+ * Copies the sample into a scratch database for every table both have, using only the columns both have
+ * (generated columns skipped, identity sequences moved past the copied values). Rows the older schema itself
+ * rejects skip that table (reported as a warning).
+ */
+async function seedInto(db: string, sample: Sample, label: string): Promise<{ rows: number; tables: number }> {
+  const target = new pg.Client({ connectionString: urlFor(db) });
+  await target.connect();
+  let rows = 0;
+  let tables = 0;
+  try {
+    await target.query("set client_min_messages = warning");
+    const want = new Map<string, { col: string; ident: boolean }[]>();
+    for (const r of (await target.query(COLS_SQL)).rows) {
+      if (!sample.get(r.t)?.cols.has(r.col)) continue;
+      if (!want.has(r.t)) want.set(r.t, []);
+      want.get(r.t)!.push({ col: r.col, ident: r.ident });
+    }
+    for (const [t, cols] of want) {
+      const s = sample.get(t)!;
+      const list = cols.map((c) => qi(c.col)).join(", ");
+      try {
+        await target.query("begin");
+        await target.query(`insert into ${qi(t)} (${list}) select ${list} from json_populate_recordset(null::${qi(t)}, $1::json)`, [s.json]);
+        for (const c of cols.filter((c) => c.ident)) {
+          await target.query(
+            `select setval(pg_get_serial_sequence($1, $2), greatest(coalesce((select max(${qi(c.col)}) from ${qi(t)}), 0), 1))`,
+            [qi(t), c.col],
+          );
+        }
+        await target.query("commit");
+        rows += s.rows;
+        tables++;
+      } catch (err) {
+        await target.query("rollback").catch(() => {});
+        console.warn(`check-schema: ${label}: not seeded, that schema rejects the copied ${t} rows: ${(err as Error).message}`);
+      }
+    }
+  } finally {
+    await target.end().catch(() => {});
+  }
+  return { rows, tables };
+}
+
 async function apply(db: string, sql: string, label: string): Promise<void> {
   const client = new pg.Client({ connectionString: urlFor(db) });
   await client.connect();
@@ -148,6 +294,11 @@ try {
     }
   }
 
+  // One sample of the source's rows, copied into every upgrade database below.
+  const sample = await sampleSource(admin);
+  const seededTables = sample.size;
+  const seededRows = [...sample.values()].reduce((n, s) => n + s.rows, 0);
+
   let prevs: { ref: string; sql: string }[] = [];
   try {
     prevs = previousSchemas();
@@ -167,14 +318,27 @@ try {
     const { pgDb, psqlDb } = upgradeDbs[i];
     try {
       await apply(pgDb, prev.sql, `building schema version ${prev.ref}`);
-      await apply(pgDb, current, `upgrading a database built from schema version ${prev.ref}`);
+      await seedInto(pgDb, sample, `schema version ${prev.ref}`);
     } catch (err) {
       failures.push((err as Error).message);
+      return;
+    }
+    try {
+      await apply(pgDb, current, `upgrading a database built from schema version ${prev.ref} with existing rows`);
+    } catch (err) {
+      let named: string | null = null;
+      try {
+        named = await findFailingStatement(pgDb, current);
+      } catch (e) {
+        named = `(could not replay statement by statement: ${(e as Error).message})`;
+      }
+      failures.push(`${(err as Error).message}${named ? `\n    ${named}` : ""}`);
     }
     // The same upgrade, applied the way post-merge.sh does it (psql -1 -f), then once more
     // (the next merge must also succeed on the upgraded database).
     try {
       await applyWithPsql(psqlDb, prev.sql, `building schema version ${prev.ref}`);
+      await seedInto(psqlDb, sample, `schema version ${prev.ref} (psql)`);
       await applyWithPsql(psqlDb, current, `upgrading a database built from schema version ${prev.ref}`);
       await applyWithPsql(psqlDb, current, `re-applying to the database upgraded from ${prev.ref}`);
     } catch (err) {
@@ -202,12 +366,14 @@ try {
     console.error(
       "Every statement must be safe to re-run inside one transaction (tests and post-merge.sh's psql -1 -f both use one):\n" +
         "use \"if not exists\" / \"or replace\" / \"drop ... if exists\", guard data changes, never use\n" +
-        "\"create index concurrently\", and never \"commit\" part-way through the file.",
+        "\"create index concurrently\", and never \"commit\" part-way through the file.\n" +
+        "A new constraint or unique index must first fix (or skip) existing rows that break it.",
     );
     process.exitCode = 1;
   } else {
     console.log(
       `check-schema: db/schema.sql applies twice to an empty database and upgrades ${prevs.length} earlier version(s)` +
+        ` holding ${seededRows} copied rows from ${seededTables} tables` +
         ` (${prevs.map((p) => p.ref).join(", ")}), both as one query and with psql -1 -f (as post-merge.sh does)`,
     );
   }
