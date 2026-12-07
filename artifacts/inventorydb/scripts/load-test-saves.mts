@@ -6,11 +6,20 @@
 import { appendFileSync, existsSync } from "node:fs";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import type { Row } from "../src/lib/schema";
+import { readEnvNumber } from "../src/lib/env-number";
 
 const [out, stopFile] = process.argv.slice(2);
 const url = process.env.DATABASE_URL ?? "";
 if (!out || !stopFile || !/\/lt[^/]*$/.test(url)) {
   console.error("usage: DATABASE_URL=…/lt15m tsx scripts/load-test-saves.mts <out.jsonl> <stop-file>");
+  process.exit(1);
+}
+// How far back edited handovers can be (days, default 60). Read up front so a typo stops the run before any save.
+let editMaxDays: number;
+try {
+  editMaxDays = readEnvNumber("EDIT_MAX_DAYS", process.env.EDIT_MAX_DAYS, 60, { min: 1, what: "number of days" });
+} catch (err) {
+  console.error((err as Error).message);
   process.exit(1);
 }
 const pool = createPool(url);
@@ -46,7 +55,7 @@ async function newHandover(): Promise<[number, number]> {
 async function editOld(): Promise<[number, number]> {
   // A handover from a random moment 1 to 60 days ago (EDIT_MAX_DAYS overrides 60). An edit recomputes field
   // usage for its items from the handover's time on, so the cost grows with how old it is.
-  const days = 1 + Math.random() * (Number(process.env.EDIT_MAX_DAYS || 60) - 1);
+  const days = 1 + Math.random() * (editMaxDays - 1);
   const at = `${new Date(Date.now() + IST - days * 86_400_000).toISOString().slice(0, 19)}+05:30`;
   const b = await pool.query<{ batch_id: string }>(
     "select batch_id from events where occurred_at >= $1 and batch_id <> '' order by occurred_at limit 1",

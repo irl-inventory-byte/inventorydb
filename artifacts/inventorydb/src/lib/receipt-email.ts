@@ -3,6 +3,7 @@ import type { BatchSummary } from "./receipt";
 import { getStore } from "./store";
 import { formatIst } from "./time";
 import { acknowledgmentText } from "./acknowledgment-text";
+import { readEnvNumber } from "./env-number";
 
 /**
  * Emails the receipt PDF to both people on a batch: the person who sent the
@@ -178,7 +179,8 @@ function transport() {
     throw new Error("Receipt email needs SMTP_USER and SMTP_PASS in Vercel settings.");
   }
 
-  const port = Number(process.env.SMTP_PORT || 465);
+  // A typo here would otherwise become NaN and fail later as a confusing connection error.
+  const port = readEnvNumber("SMTP_PORT", process.env.SMTP_PORT, 465, { min: 1, max: 65535, whole: true, what: "email port" });
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST || "smtp.gmail.com",
     port,
