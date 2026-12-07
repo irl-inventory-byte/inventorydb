@@ -1,0 +1,133 @@
+// Shared by the DB tests that time saves while kept-table rebuilds run (test-rebuild-fail.mts).
+//
+// Why a plain "no save over 2 s" check is not enough: measured on the shared test database, saves during
+// rebuilds usually take ~40–70 ms (median) and at most ~0.7–1.5 s. The slow ones are a save queued behind a
+// rebuild piece that holds saves (`lock table events, items in share mode`) while the piece itself waits on the
+// disk (DataFileWrite/Extend, WALWrite, WALSync on commit); those piece holds ran 0.1–0.9 s. Now and then the
+// disk stalls longer and one save goes past 2 s (2.5 s seen) with nothing in the app holding it any longer
+// than usual. So the checks below separate the two:
+//  - a hard limit no save may pass (a hold that never ends, e.g. a cut-short rebuild leaving its transaction
+//    open, blows through it);
+//  - saves over the usual bound are grouped into "slow moments" (overlapping slow saves are one moment: an
+//    environment stall hits the saves in flight together); one such moment per scenario is tolerated, a second
+//    means pieces keep holding saves too long. Every slow moment is printed with the rebuild holds that
+//    overlapped it (which table's rebuild, how long, what it was waiting on), so a failure says where the wait
+//    came from.
+// The holds are watched from a connection of its own (not the app's pool), polling pg_locks every ~25 ms.
+import pg from "pg";
+import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
+
+export interface TimedSave {
+  kind: string;
+  /** performance.now() when the save started. */
+  start: number;
+  ms: number;
+}
+
+/** One transaction of a rebuild that held saves (a SHARE lock on events), as seen by the watcher. */
+export interface Hold {
+  /** Which rebuild (REBUILD_LOCKS key name), or "" if the holder held no rebuild key. */
+  rebuild: string;
+  pid: number;
+  /** performance.now() bounds (start from the server's xact_start age at first sight). */
+  from: number;
+  to: number;
+  /** Wait events seen while holding, with how many samples each (blank = running). */
+  waits: Map<string, number>;
+}
+
+const KEY_NAMES = new Map(Object.entries(REBUILD_LOCKS).map(([name, key]) => [String(key), name]));
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
+export class HoldWatcher {
+  private client: pg.Client;
+  private holds = new Map<string, Hold>();
+  private running = false;
+  private loop: Promise<void> | null = null;
+
+  constructor(url: string) {
+    this.client = new pg.Client({ connectionString: url });
+    this.client.on("error", (err) => console.error("[hold watcher] connection error:", err.message));
+  }
+
+  async start(): Promise<void> {
+    await this.client.connect();
+    this.running = true;
+    this.loop = (async () => {
+      while (this.running) {
+        await this.sample().catch((err) => console.error("[hold watcher] sample failed:", err.message));
+        await sleep(25);
+      }
+    })();
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    await this.loop;
+    await this.client.end().catch(() => undefined);
+  }
+
+  /** Forget the holds seen so far (one scenario's holds at a time). */
+  reset(): void {
+    this.holds.clear();
+  }
+
+  list(): Hold[] {
+    return [...this.holds.values()];
+  }
+
+  private async sample(): Promise<void> {
+    const t = performance.now();
+    const { rows } = await this.client.query<{ pid: number; xs: string; ms: number; we: string; key: string | null }>(
+      `select l.pid, a.xact_start::text as xs, (extract(epoch from now() - a.xact_start) * 1000)::float8 as ms,
+              coalesce(a.wait_event, '') as we,
+              (select k.objid::text from pg_locks k
+               where k.pid = l.pid and k.locktype = 'advisory' and k.granted and k.objsubid = 1
+                 and k.objid::text = any($1::text[]) limit 1) as key
+       from pg_locks l join pg_stat_activity a on a.pid = l.pid
+       where l.locktype = 'relation' and l.granted and l.mode = 'ShareLock' and l.relation = 'events'::regclass
+         and l.database = (select oid from pg_database where datname = current_database())`,
+      [[...KEY_NAMES.keys()]],
+    );
+    for (const r of rows) {
+      const id = `${r.pid}@${r.xs}`;
+      let h = this.holds.get(id);
+      if (!h) {
+        h = { rebuild: KEY_NAMES.get(r.key ?? "") ?? "", pid: r.pid, from: t - r.ms, to: t, waits: new Map() };
+        this.holds.set(id, h);
+      }
+      h.to = t;
+      h.waits.set(r.we, (h.waits.get(r.we) ?? 0) + 1);
+    }
+  }
+}
+
+const holdMs = (h: Hold) => h.to - h.from;
+export function describeHold(h: Hold): string {
+  const waits = [...h.waits].sort((x, y) => y[1] - x[1]).map(([w, n]) => `${w || "running"}×${n}`).join(" ");
+  return `${h.rebuild || "(no rebuild key)"} held saves ${Math.round(holdMs(h))} ms (${waits})`;
+}
+
+export function longestHold(holds: Hold[]): Hold | null {
+  return holds.reduce<Hold | null>((w, h) => (!w || holdMs(h) > holdMs(w) ? h : w), null);
+}
+
+/** Saves over `boundMs`, grouped into moments of overlapping saves, each with the holds that overlapped it. */
+export function slowMoments(saves: TimedSave[], holds: Hold[], boundMs: number) {
+  const slow = saves.filter((s) => s.ms > boundMs).sort((x, y) => x.start - y.start);
+  const moments: { from: number; to: number; saves: TimedSave[]; holds: Hold[] }[] = [];
+  for (const s of slow) {
+    const last = moments[moments.length - 1];
+    if (last && s.start <= last.to) {
+      last.saves.push(s);
+      last.to = Math.max(last.to, s.start + s.ms);
+    } else moments.push({ from: s.start, to: s.start + s.ms, saves: [s], holds: [] });
+  }
+  for (const m of moments) m.holds = holds.filter((h) => h.from < m.to && h.to > m.from);
+  return moments.map((m) => ({
+    ...m,
+    text:
+      `${m.saves.map((s) => `${s.kind} ${Math.round(s.ms)} ms`).join(", ")}; overlapping holds: ` +
+      (m.holds.length ? m.holds.map(describeHold).join("; ") : "none seen"),
+  }));
+}
