@@ -3,6 +3,7 @@
 // SAVE_LIMITS reads its env overrides once at import, so each limits setup runs in a child process of this file.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   LOOSE_LIMITS,
@@ -29,6 +30,77 @@ const hold = (rebuild: string, from: number, to: number, waits: [string, number]
   holdsSaves: true,
   locks: new Set(["events ShareLock", "items ShareLock"]),
 });
+
+const PAGE_CONSTANTS = ["PAGE_READ_TIMEOUT_MS", "PAGE_PHASE_MAX_MS", "PAGE_BOUND_SLACK_MS"] as const;
+
+/**
+ * checkPageLimits trusts test-rebuilds-together.mts to time its page reads with the shared constants. Reads that
+ * source and lists every place it drifts from them: a constant not imported from ./save-waits or redefined locally,
+ * a timed read (one passed to record) given another timeout, a timed-read loop with a deadline other than
+ * PAGE_PHASE_MAX_MS (or none), or page bounds built without PAGE_BOUND_SLACK_MS or with a hard-coded slack.
+ */
+function pageLimitDrift(source: string): string[] {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const problems: string[] = [];
+  const imported = /import\s*\{([^}]*)\}\s*from\s*["']\.\/save-waits["']/.exec(code)?.[1] ?? "";
+  for (const name of PAGE_CONSTANTS) {
+    if (!new RegExp(`\\b${name}\\b`).test(imported)) problems.push(`${name} is not imported from ./save-waits`);
+    if (new RegExp(`\\b(?:const|let|var)\\s+${name}\\b`).test(code)) problems.push(`${name} is redefined locally`);
+  }
+  const records = [...code.matchAll(/\brecord\(\s*\w+\s*,\s*(\w+)\s*\)/g)];
+  if (records.length === 0) problems.push("no timed page reads (record(phase, read)) found");
+  for (const m of records) {
+    const before = code.slice(0, m.index);
+    const read = [...before.matchAll(new RegExp(`\\b(?:const|let)\\s+${m[1]}\\s*=\\s*await\\s+readPages\\(([^)]*)\\)`, "g"))].at(-1);
+    const timeout = read?.[1].trim();
+    if (timeout !== "PAGE_READ_TIMEOUT_MS") {
+      problems.push(`timed page read "${m[1]}" uses readPages(${timeout ?? "?"}) instead of PAGE_READ_TIMEOUT_MS`);
+    }
+    // The loop the timed read runs in: a counted for loop ends by itself; a while loop must give up at the phase limit.
+    const loops = [...before.matchAll(/\b(while|for)\s*\(/g)];
+    const loop = loops.at(-1);
+    if (loop?.[1] !== "while") continue;
+    const body = code.slice(loop.index, m.index);
+    const deadline = /Date\.now\(\)\s*<\s*(\w+)/.exec(body)?.[1];
+    if (!deadline) {
+      problems.push(`the while loop timing "${m[1]}" has no Date.now() deadline`);
+      continue;
+    }
+    const set = [...code.slice(0, loop.index).matchAll(new RegExp(`\\b(?:const|let)\\s+${deadline}\\s*=\\s*Date\\.now\\(\\)\\s*\\+\\s*([^;\\n]+)`, "g"))].at(-1);
+    if (set?.[1].trim() !== "PAGE_PHASE_MAX_MS") {
+      problems.push(`phase deadline "${deadline}" is Date.now() + ${set?.[1].trim() ?? "?"} instead of PAGE_PHASE_MAX_MS`);
+    }
+  }
+  const boundName = /\bboundOf\s*=[^;\n]*=>\s*(\w+)\[/.exec(code)?.[1];
+  const bound = boundName && new RegExp(`\\b(?:const|let)\\s+${boundName}\\s*=([^;]+);`).exec(code)?.[1];
+  if (!bound) problems.push("page bounds (boundOf => bound[...]) not found");
+  else if (!/\bPAGE_BOUND_SLACK_MS\b/.test(bound)) problems.push(`page bounds "${bound.trim()}" do not use PAGE_BOUND_SLACK_MS`);
+  else if (/[+-]\s*\d|(?<![*/]\s*)\b\d[\d_.]*\s*[+-]/.test(bound)) problems.push(`page bounds "${bound.trim()}" add a hard-coded slack`);
+  return problems;
+}
+
+function pageLimitsInUse() {
+  const path = fileURLToPath(new URL("./test-rebuilds-together.mts", import.meta.url));
+  const source = readFileSync(path, "utf8");
+  assert.deepEqual(pageLimitDrift(source), [], "test-rebuilds-together.mts must use the shared page-limit constants");
+  // The check itself catches each kind of drift.
+  const drifts: [string, string | RegExp, string, string][] = [
+    ["timed read timeout", /readPages\(PAGE_READ_TIMEOUT_MS\)/, "readPages(10_000)", 'uses readPages(10_000) instead of PAGE_READ_TIMEOUT_MS'],
+    ["phase deadline", "Date.now() + PAGE_PHASE_MAX_MS", "Date.now() + 120_000", "instead of PAGE_PHASE_MAX_MS"],
+    ["bound slack", "t * 3 + PAGE_BOUND_SLACK_MS", "t * 3 + 300", "do not use PAGE_BOUND_SLACK_MS"],
+    ["extra slack", "t * 3 + PAGE_BOUND_SLACK_MS", "t * 3 + PAGE_BOUND_SLACK_MS + 200", "add a hard-coded slack"],
+    ["local constant", "const PAGES_LIMIT_TEXT", "const PAGE_READ_TIMEOUT_MS = 20_000;\nconst PAGES_LIMIT_TEXT", "PAGE_READ_TIMEOUT_MS is redefined locally"],
+    ["not imported", "  PAGE_BOUND_SLACK_MS,\n", "", "PAGE_BOUND_SLACK_MS is not imported"],
+    ["no deadline", /assert\.ok\(Date\.now\(\) < phase2Deadline[^\n]*\n/, "", "has no Date.now() deadline"],
+  ];
+  for (const [what, from, to, expected] of drifts) {
+    const changed = source.replace(from, to);
+    assert.notEqual(changed, source, `drift "${what}": test-rebuilds-together.mts no longer has ${from}`);
+    const found = pageLimitDrift(changed);
+    assert.ok(found.some((p) => p.includes(expected)), `drift "${what}" not caught: ${JSON.stringify(found)}`);
+  }
+  console.log("ok   save-wait check: test-rebuilds-together.mts times page reads with the limits checked at start");
+}
 
 /** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
 function run(saves: TimedSave[], holds: Hold[], label = "made-up scenario") {
@@ -256,6 +328,7 @@ else if (mode?.startsWith("bad-")) {
   process.exit(0);
 } else {
   limitParsing();
+  pageLimitsInUse();
   const self = fileURLToPath(import.meta.url);
   const base = { ...process.env };
   delete base.TEST_SAVE_BOUND_MS;

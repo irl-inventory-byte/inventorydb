@@ -270,7 +270,7 @@ try {
   const phase2: TimedSave[] = [];
   const phase2Deadline = Date.now() + PAGE_PHASE_MAX_MS;
   while (!done) {
-    assert.ok(Date.now() < phase2Deadline, "the four rebuilds did not finish within 2 minutes");
+    assert.ok(Date.now() < phase2Deadline, `the four rebuilds did not finish within ${PAGE_PHASE_MAX_MS} ms`);
     const read = await readPages(PAGE_READ_TIMEOUT_MS);
     read.times.forEach((t, i) => (slowest[i] = Math.max(slowest[i], t)));
     record(phase2, read);
