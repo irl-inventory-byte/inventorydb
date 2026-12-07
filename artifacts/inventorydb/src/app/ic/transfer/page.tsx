@@ -12,7 +12,6 @@ import FromFoPicker from "./FromFoPicker";
 import FoToFoFields, { type OverdueItem } from "./FoToFoFields";
 
 const HOUR = 60 * 60 * 1000;
-const RECEIPTS_SHOWN = 1; // only the latest receipt
 
 const ACTION_WORDS: Record<string, string> = {
   send: "Sent",
@@ -43,6 +42,7 @@ function heldItems(items: Item[], personId: string, hubs: Hub[], foCity: string)
         since: formatIst(i.updated_at),
         held: howLong(hours),
         hoursAgo: hours,
+        receipt: "",
         overdue: hours >= 48,
       };
     });
@@ -99,16 +99,30 @@ export default async function IcTransferPage({
     ? heldItems(items, fromPerson.person_id, hubs, fromCity ?? "")
     : undefined;
 
-  // This FO's latest receipts (anything they sent or received), newest first.
+  // The receipts these held items came to this FO on: for each item, the newest event that handed it
+  // to this FO. Items with none (e.g. added by an edit) just show no receipt.
+  const receivedOn = new Map<string, string>(); // item_id → batch_id
+  if (fromPerson && overdueItems?.length) {
+    const ids = overdueItems.map((i) => i.id);
+    const latest = await store.latestPerItem(
+      { itemIds: ids, toIds: [fromPerson.person_id], statuses: ["with_fo"] },
+      { by: "seq", itemIds: ids },
+    );
+    for (const [id, e] of latest) if (e.batch_id) receivedOn.set(id, String(e.batch_id));
+    for (const item of overdueItems) item.receipt = receivedOn.get(item.id) ?? "";
+  }
+  const batchIds = [...new Set(receivedOn.values())];
   const receipts = fromPerson
-    ? (await store.receipts({ people: [fromPerson.person_id], pool: {}, limit: RECEIPTS_SHOWN, offset: 0 }))
+    ? batchIds.length
+      ? await store.receipts({ batchIds, pool: {}, limit: batchIds.length, offset: 0 })
+      : { total: 0, rows: [], groups: [] }
     : undefined;
   const receiptList = receipts && (
     <div className={styles.field}>
-      <label className={styles.label}>Latest receipt of this FO</label>
+      <label className={styles.label}>Receipts of these items</label>
       <div className={styles.control} style={{ overflowX: "auto" }}>
         {receipts.rows.length === 0 ? (
-          <p className={styles.hint}>No receipts for this FO yet.</p>
+          <p className={styles.hint}>No receipts for the items this FO has now.</p>
         ) : (
           <>
             <table className={styles.table}>
@@ -122,11 +136,11 @@ export default async function IcTransferPage({
                 </tr>
               </thead>
               <tbody>
-                {receipts.rows.map(({ head, items: count }) => {
+                {receipts.rows.map(({ head, items: count }, n) => {
                   const batch = String(head.batch_id ?? "");
                   const enc = encodeURIComponent(batch);
                   return (
-                    <tr key={batch}>
+                    <tr key={`${batch}-${n}`}>
                       <td style={{ whiteSpace: "nowrap" }}>{formatIst(String(head.occurred_at ?? ""))}</td>
                       <td>{ACTION_WORDS[String(head.action)] ?? String(head.action ?? "")}</td>
                       <td>
@@ -145,12 +159,6 @@ export default async function IcTransferPage({
                 })}
               </tbody>
             </table>
-            {receipts.total > receipts.rows.length && (
-              <p className={styles.hint}>
-                This FO has {receipts.total} receipts.{" "}
-                <Link href={`/handover/receipts?${new URLSearchParams({ q: fromPerson!.name })}`}>See all on Receipts</Link>
-              </p>
-            )}
           </>
         )}
       </div>
@@ -182,7 +190,7 @@ export default async function IcTransferPage({
           <FromFoPicker fos={fos} cities={activeCities} defaultCity={fromCity} defaultFrom={fromPerson ? fromId : ""} />
           <p className={styles.hint}>
             {fromPerson
-              ? `Showing ${fromPerson.name}'s items below (red: held more than 48 hours), then their latest receipt.`
+              ? `Showing ${fromPerson.name}'s items below (red: held more than 48 hours), then the receipts they got them on.`
               : "Pick a city and FO to see their overdue items below — or skip this and type/scan item IDs directly."}
           </p>
         </div>

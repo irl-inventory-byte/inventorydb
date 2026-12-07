@@ -13,6 +13,7 @@ export interface OverdueItem {
   held: string; // "5 hours", "3 days"
   hoursAgo: number;
   overdue: boolean; // held 48h+ (shown in red)
+  receipt: string; // batch the FO received it on ("" when unknown)
 }
 
 /**
@@ -113,6 +114,7 @@ export default function FoToFoFields({
                         <th>Item tag</th>
                         <th>City</th>
                         <th>Timeline</th>
+                        <th>Receipt</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -137,6 +139,13 @@ export default function FoToFoFields({
                             <td style={red}>{item.tag}</td>
                             <td style={red}>{item.city}</td>
                             <td style={{ whiteSpace: "nowrap", ...red }}>{item.held}</td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              {item.receipt ? (
+                                <a href={`/handover/receipt/${encodeURIComponent(item.receipt)}`}>View</a>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
