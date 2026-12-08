@@ -5,6 +5,7 @@
 // The regular check (checkRecent) reads in paced pieces, one statement at a time, and waits while pages queue.
 // Item type changes racing saves of the same items also leave receipts and the item summaries / rig leaderboard
 // equal to the events.
+// A new handover holds no per-item lock while its insert runs, so a check-out of the same item does not wait for it.
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
@@ -22,6 +23,7 @@ import {
 import type { Pool } from "pg";
 import { holdsAdvisoryKey } from "./advisory-key";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
+import { FO_LOCK_CLASS } from "../src/lib/store/fo-checkouts";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-event-totals: skipped (no DATABASE_URL)");
@@ -822,6 +824,69 @@ try {
   } finally {
     unpause();
     await pausePool.end();
+  }
+
+  // New events take their items' locks right after their insert (write), not before: the insert of a big
+  // handover takes seconds (cold, at 5 lakh events a day), and with the lock first a small check-out of one of
+  // the same items waited ~4–8 s for it instead of ~0.6 s (scripts/LOAD-TEST.md). Here the handover's insert is
+  // held open by another transaction's uncommitted row with the same event id (the unique key makes the insert
+  // wait for it). While it waits, the handover must hold no per-item lock yet, and a check-out of the same item
+  // must go through. A timer rolls the blocking row back, so a regression fails the test instead of hanging it.
+  {
+    await a.append("items", ["TT-L1", "TT-L2"].map((id) => item(id, "rig")));
+    const blocker = await pool.connect();
+    let rolledBack: Promise<unknown> | null = null;
+    const rollBack = () => (rolledBack ??= blocker.query("rollback"));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await blocker.query("begin");
+      await blocker.query("insert into events (event_id, item_id) values ('TT-L-E0', 'TT-L1')");
+      const blockerPid: number = (await blocker.query("select pg_backend_pid() as pid")).rows[0].pid;
+      const big = a.append("events", [
+        ev("TT-L-E0", "TT-L1", { batch_id: "TT-LB" }),
+        ev("TT-L-E1", "TT-L2", { batch_id: "TT-LB" }),
+      ]);
+      big.catch(() => {}); // awaited below; a failure there is reported then
+      timer = setTimeout(() => void rollBack(), 15_000);
+      // The handover's connection, once it waits for the blocking row.
+      let pid = 0;
+      for (let t = 0; !pid; t++) {
+        assert.ok(t < 400, "the handover's insert never waited for the blocking row");
+        const r = await pool.query<{ pid: number; query: string }>(
+          "select pid, query from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+          [blockerPid],
+        );
+        if (r.rows.length) {
+          assert.match(r.rows[0].query, /^insert into "events"/, "the handover waits in its insert");
+          pid = r.rows[0].pid;
+        } else await new Promise((res) => setTimeout(res, 25));
+      }
+      const itemLocks = await pool.query<{ n: number }>(
+        "select count(*)::int as n from pg_locks where pid = $1 and locktype = 'advisory' and classid = $2 and objsubid = 2",
+        [pid, FO_LOCK_CLASS],
+      );
+      // A check-out of one of the handover's items, while its insert is still held.
+      const small = a.append("events", [ev("TT-L-E2", "TT-L1", { batch_id: "TT-LS", occurred_at: at(11) })]);
+      const waited = await Promise.race([
+        small.then(() => false),
+        new Promise<boolean>((r) => setTimeout(() => r(true), 5000)),
+      ]);
+      await rollBack();
+      clearTimeout(timer);
+      await big;
+      await small;
+      assert.equal(itemLocks.rows[0].n, 0, "a new handover took its items' locks before its insert");
+      assert.equal(waited, false, "a check-out waited for the insert of another handover of the same item");
+      const stored = await pool.query("select event_id from events where event_id like 'TT-L-E%' order by event_id");
+      assert.deepEqual(stored.rows.map((r) => r.event_id), ["TT-L-E0", "TT-L-E1", "TT-L-E2"], "all three events saved");
+      console.log("ok   a check-out does not wait for the insert of another handover of the same item");
+      await foMatchesEvents(pool, "check-out during another handover's insert, field usage", "TT-");
+      await same("check-out during another handover's insert");
+    } finally {
+      clearTimeout(timer);
+      await rollBack().catch(() => {});
+      blocker.release();
+    }
   }
 } finally {
   await cleanup();

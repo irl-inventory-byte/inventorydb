@@ -37,7 +37,7 @@ import { REBUILD_LOCKS, nextPieceSize } from "./rebuild-locks";
 type Db = Pool | PoolClient;
 
 /** Advisory locks: (FO_LOCK_CLASS, hashtext(item_id)) per item while its rows are recomputed. */
-const FO_LOCK_CLASS = 81_520;
+export const FO_LOCK_CLASS = 81_520;
 /**
  * One rebuild at a time across server processes (bigint key space, separate from the per-item locks); its own
  * key, so the other kept tables' rebuilds run alongside (rebuild-locks.ts).
