@@ -10,8 +10,12 @@ import { fileURLToPath } from "node:url";
 import {
   LOOSE_LIMITS,
   PAGE_LIMITS,
+  PAGE_PHASE1_ROUNDS,
+  PAGE_PHASES,
+  PAGE_READ_TIMEOUT_MS,
   SAVE_LIMITS,
   SAVE_PHASE_WAIT_MS,
+  assertPhaseSpan,
   assertSaveWaits,
   checkLimits,
   checkPageLimits,
@@ -459,6 +463,24 @@ function limitParsing() {
       `page limits ${JSON.stringify(limits)} must be refused`,
     );
   }
+  // The test's phases must run as PAGE_PHASES assumes: phase 1 exactly PAGE_PHASE1_ROUNDS back-to-back rounds,
+  // counted from the recorded reads (2 pages per round here), not from what the test says it ran.
+  const [p1, p2] = PAGE_PHASES;
+  const rounds = (n: number, readMs: number, gapMs = 0) =>
+    Array.from({ length: n }, (_, i) => [save("dashboard", i * (readMs + gapMs), readMs), save("receipts", i * (readMs + gapMs), readMs)]).flat();
+  assert.equal(assertPhaseSpan(p1, 2, rounds(PAGE_PHASE1_ROUNDS, 40)), PAGE_PHASE1_ROUNDS);
+  assertPhaseSpan(p1, 2, rounds(PAGE_PHASE1_ROUNDS, PAGE_READ_TIMEOUT_MS)); // every read at the timeout
+  // Fewer or extra fast rounds fail on the count alone, well within the span.
+  assert.throws(() => assertPhaseSpan(p1, 2, rounds(PAGE_PHASE1_ROUNDS + 1, 40)), /^Error: phase 1 .* timed 4 rounds of page reads, but PAGE_PHASES assumes 3/);
+  assert.throws(() => assertPhaseSpan(p1, 2, rounds(PAGE_PHASE1_ROUNDS - 1, 40)), /^Error: phase 1 .* timed 2 rounds of page reads, but PAGE_PHASES assumes 3/);
+  assert.throws(() => assertPhaseSpan(p1, 2, []), /timed 0 rounds/);
+  // A round that did not record every page is refused rather than miscounted.
+  assert.throws(() => assertPhaseSpan(p1, 2, rounds(PAGE_PHASE1_ROUNDS, 40).slice(1)), /recorded 5 page reads, not whole rounds of 2 pages/);
+  // A sleep between phase 1's rounds stretches the phase past what checkPageLimits allowed for.
+  assert.throws(() => assertPhaseSpan(p1, 2, rounds(PAGE_PHASE1_ROUNDS, 40, 20_000)), /^Error: phase 1 .* timed page reads over 40120 ms, but PAGE_PHASES assumes at most 30000 ms/);
+  // Phase 2 has no set round count, only its deadline plus one last read.
+  assert.equal(assertPhaseSpan(p2, 2, rounds(5000, 20, 4)), 5000);
+  assert.throws(() => assertPhaseSpan(p2, 1, [save("dashboard", 0, 20), save("dashboard", p2.longestMomentMs, 20)]), /^Error: phase 2 .* PAGE_PHASES assumes at most 130000 ms/);
   console.log("ok   save-wait check: limit values parsed, typos, contradictory and over-ceiling limits refused");
 }
 

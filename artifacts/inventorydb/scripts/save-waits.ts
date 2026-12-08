@@ -429,9 +429,10 @@ export const PAGE_PHASE_MAX_MS = 120_000;
  * number). TEST_PAGE_MOMENT_MS must be below every phase's longest moment and TEST_PAGE_SLOW_MOMENTS below every
  * phase's most moments, or the moment-length or moment-count check could never fire in that phase.
  */
-export const PAGE_PHASES: readonly { name: string; longestMomentMs: number; mostMoments: number | null; why: string }[] = [
+export const PAGE_PHASES: readonly { name: string; longestMomentMs: number; mostMoments: number | null; why: string; rounds?: number }[] = [
   {
     name: "phase 1 (all four rebuilds waiting for a save)",
+    rounds: PAGE_PHASE1_ROUNDS,
     longestMomentMs: PAGE_PHASE1_ROUNDS * PAGE_READ_TIMEOUT_MS,
     // A round's page reads all start together and overlap, so each round is at most one slow moment.
     mostMoments: PAGE_PHASE1_ROUNDS,
@@ -444,6 +445,43 @@ export const PAGE_PHASES: readonly { name: string; longestMomentMs: number; most
     why: `it stops after ${PAGE_PHASE_MAX_MS} ms plus one last read of up to ${PAGE_READ_TIMEOUT_MS} ms`,
   },
 ];
+/**
+ * Refuses a phase of timed page reads that did not run the way PAGE_PHASES assumes (checkPageLimits trusts its
+ * longestMomentMs). The rounds are counted from the reads themselves (each round times every one of the
+ * pagesPerRound pages once), so a test loop that times fewer or more rounds than a phase's set count fails here
+ * whatever the constants say; and the reads, from the first start to the last end, must span no longer than
+ * longestMomentMs. A test that adds sleeps between phase 1's rounds, changes how many it times, or stretches
+ * phase 2's deadline fails here instead of silently allowing different moments than TEST_PAGE_MOMENT_MS was
+ * checked against. Returns the number of rounds counted.
+ */
+export function assertPhaseSpan(phase: (typeof PAGE_PHASES)[number], pagesPerRound: number, reads: TimedSave[]): number {
+  if (!(pagesPerRound > 0) || reads.length % pagesPerRound !== 0) {
+    throw new Error(
+      `${phase.name} recorded ${reads.length} page reads, not whole rounds of ${pagesPerRound} pages; ` +
+        `record every page of every round`,
+    );
+  }
+  const rounds = reads.length / pagesPerRound;
+  if (phase.rounds !== undefined && rounds !== phase.rounds) {
+    throw new Error(
+      `${phase.name} timed ${rounds} rounds of page reads, but PAGE_PHASES assumes ${phase.rounds} ` +
+        `(${phase.why}); keep the test's loop and PAGE_PHASES in step`,
+    );
+  }
+  if (reads.length === 0) return 0;
+  const from = Math.min(...reads.map((r) => r.start));
+  const to = Math.max(...reads.map((r) => r.start + r.ms));
+  const span = to - from;
+  if (span > phase.longestMomentMs) {
+    throw new Error(
+      `${phase.name} timed page reads over ${Math.round(span)} ms, but PAGE_PHASES assumes at most ` +
+        `${phase.longestMomentMs} ms (${phase.why}), so slow moments longer than checkPageLimits allowed for could ` +
+        `go uncounted; keep the test's loop (no sleeps between phase 1's rounds, phase 2's deadline) and PAGE_PHASES in step`,
+    );
+  }
+  return rounds;
+}
+
 /** Every page read's usual bound is three times its usual time plus this, so no bound is below it. */
 export const PAGE_BOUND_SLACK_MS = 300;
 

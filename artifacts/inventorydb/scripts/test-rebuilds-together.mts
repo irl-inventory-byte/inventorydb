@@ -32,7 +32,9 @@ import {
   PAGE_LIMITS,
   PAGE_PHASE1_ROUNDS,
   PAGE_PHASE_MAX_MS,
+  PAGE_PHASES,
   PAGE_READ_TIMEOUT_MS,
+  assertPhaseSpan,
   assertReadWaits,
   type TimedSave,
 } from "./save-waits";
@@ -256,6 +258,8 @@ try {
     assert.deepEqual(read.results, want, "pages show the same numbers while the rebuilds wait");
     record(phase1, read);
   }
+  // The limits were checked against PAGE_PHASES (back-to-back rounds, no sleeps): refuse a loop that drifted.
+  assertPhaseSpan(PAGE_PHASES[0], PAGES.length, phase1);
   assertReadWaits(phase1, watcher.list(), boundOf, "while all four rebuilds waited for the save");
   assert.equal(inUse(), out, "page reads gave their connections back");
   console.log("ok   page reads came back within their usual time while all four rebuilds held their connections");
@@ -278,6 +282,7 @@ try {
     await sleep(20);
   }
   await settled;
+  assert.equal(assertPhaseSpan(PAGE_PHASES[1], PAGES.length, phase2), rounds, "every phase-2 round was recorded");
   assert.deepEqual(failures, [], "every rebuild finished without an error");
   console.log(`ok   ${rounds} rounds of page reads during the rebuilds, slowest: ${PAGES.map(([n], i) => `${n} ${Math.round(slowest[i])} ms`).join(", ")}`);
   assertReadWaits(phase2, watcher.list(), boundOf, "while the four rebuilds ran side by side");
