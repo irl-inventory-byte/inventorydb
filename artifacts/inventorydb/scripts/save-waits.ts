@@ -398,18 +398,22 @@ export const PAGE_PHASE1_ROUNDS = 3;
 export const PAGE_PHASE_MAX_MS = 120_000;
 /**
  * The phases of page reads in test-rebuilds-together.mts, each with the longest slow moment it can show (a read
- * past PAGE_READ_TIMEOUT_MS fails the run instead). TEST_PAGE_MOMENT_MS must be below every phase's, or the
- * moment-length check could never fire in that phase.
+ * past PAGE_READ_TIMEOUT_MS fails the run instead) and the most separate slow moments it can show (null: no fixed
+ * number). TEST_PAGE_MOMENT_MS must be below every phase's longest moment and TEST_PAGE_SLOW_MOMENTS below every
+ * phase's most moments, or the moment-length or moment-count check could never fire in that phase.
  */
-export const PAGE_PHASES: readonly { name: string; longestMomentMs: number; why: string }[] = [
+export const PAGE_PHASES: readonly { name: string; longestMomentMs: number; mostMoments: number | null; why: string }[] = [
   {
     name: "phase 1 (all four rebuilds waiting for a save)",
     longestMomentMs: PAGE_PHASE1_ROUNDS * PAGE_READ_TIMEOUT_MS,
+    // A round's page reads all start together and overlap, so each round is at most one slow moment.
+    mostMoments: PAGE_PHASE1_ROUNDS,
     why: `it times only ${PAGE_PHASE1_ROUNDS} rounds of page reads of up to ${PAGE_READ_TIMEOUT_MS} ms each`,
   },
   {
     name: "phase 2 (the four rebuilds running side by side)",
     longestMomentMs: PAGE_PHASE_MAX_MS + PAGE_READ_TIMEOUT_MS,
+    mostMoments: null,
     why: `it stops after ${PAGE_PHASE_MAX_MS} ms plus one last read of up to ${PAGE_READ_TIMEOUT_MS} ms`,
   },
 ];
@@ -422,6 +426,8 @@ export const PAGE_BOUND_SLACK_MS = 300;
  *  - a read over its bound + TEST_PAGE_LIMIT_EXTRA_MS must be possible before the read times out;
  *  - a slow moment longer than TEST_PAGE_MOMENT_MS must fit in every phase (PAGE_PHASES: phase 1's few rounds
  *    of reads, phase 2's time limit plus one last read), or that phase could never fail on a long stall;
+ *  - TEST_PAGE_SLOW_MOMENTS must be below the most separate slow moments every phase can show (phase 1's rounds
+ *    each make at most one), or that phase could never fail on too many separate slow moments;
  *  - with slow moments tolerated (TEST_PAGE_SLOW_MOMENTS above 0), a moment must be able to stay within
  *    TEST_PAGE_MOMENT_MS: every slow read is over its bound (at least 300 ms), so a moment limit at or below that
  *    fails every slow moment, and neither the tolerated moments nor the per-read limit could ever come into play.
@@ -452,6 +458,15 @@ export function checkPageLimits<T extends { limitExtraMs: number; momentMs: numb
         `and the ${momentsAllowed} tolerated slow moment(s) and TEST_PAGE_LIMIT_EXTRA_MS could never come into play ` +
         `(raise TEST_PAGE_MOMENT_MS, or set TEST_PAGE_SLOW_MOMENTS=0 to fail on any slow read; defaults are 5000 and 1)`,
     );
+  }
+  for (const phase of PAGE_PHASES) {
+    if (phase.mostMoments !== null && momentsAllowed >= phase.mostMoments) {
+      throw new Error(
+        `TEST_PAGE_SLOW_MOMENTS=${momentsAllowed} must be below ${phase.mostMoments}: ${phase.name} can show at most ` +
+          `${phase.mostMoments} separate slow moments (${phase.why}, each round at most one moment), so the ` +
+          `slow-moment count check could never catch anything there (lower TEST_PAGE_SLOW_MOMENTS; default 1)`,
+      );
+    }
   }
   return limits;
 }

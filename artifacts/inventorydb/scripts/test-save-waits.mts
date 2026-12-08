@@ -356,7 +356,7 @@ function limitParsing() {
   }
   // Page-load limits under which one of assertReadWaits' checks could never fire are refused too.
   const page = (limitExtraMs: number, momentMs: number, momentsAllowed: number) => ({ limitExtraMs, momentMs, momentsAllowed });
-  for (const ok of [page(3000, 5000, 1), page(9699, 29_999, 1), page(0, 301, 1), page(3000, 0, 0), page(3000, 300, 0)]) {
+  for (const ok of [page(3000, 5000, 1), page(9699, 29_999, 1), page(0, 301, 1), page(3000, 0, 0), page(3000, 300, 0), page(3000, 5000, 2)]) {
     assert.deepEqual(checkPageLimits(ok), ok);
   }
   for (const [limits, start] of [
@@ -369,6 +369,10 @@ function limitParsing() {
     [page(3000, 130_000, 1), "TEST_PAGE_MOMENT_MS=130000 must be below 30000"],
     [page(3000, 300, 1), "TEST_PAGE_MOMENT_MS=300 must be above 300 with TEST_PAGE_SLOW_MOMENTS=1"],
     [page(3000, 0, 2), "TEST_PAGE_MOMENT_MS=0 must be above 300 with TEST_PAGE_SLOW_MOMENTS=2"],
+    // Phase 1 times only PAGE_PHASE1_ROUNDS rounds (at most one slow moment each), so tolerating that many
+    // moments or more means phase 1 could never fail on too many separate slow moments.
+    [page(3000, 5000, 3), "TEST_PAGE_SLOW_MOMENTS=3 must be below 3: phase 1"],
+    [page(3000, 5000, 1000), "TEST_PAGE_SLOW_MOMENTS=1000 must be below 3: phase 1"],
   ] as const) {
     assert.throws(
       () => checkPageLimits(limits),
@@ -547,7 +551,9 @@ else if (mode?.startsWith("bad-")) {
     [{ TEST_PAGE_MOMENT_MS: "600000" }, "TEST_PAGE_MOMENT_MS=600000 must be below 30000"],
     [{ TEST_PAGE_MOMENT_MS: "40000" }, "TEST_PAGE_MOMENT_MS=40000 must be below 30000: no slow moment in phase 1"],
     [{ TEST_PAGE_MOMENT_MS: "200" }, "TEST_PAGE_MOMENT_MS=200 must be above 300 with TEST_PAGE_SLOW_MOMENTS=1"],
-    [{ TEST_PAGE_MOMENT_MS: "0", TEST_PAGE_SLOW_MOMENTS: "3" }, "TEST_PAGE_MOMENT_MS=0 must be above 300 with TEST_PAGE_SLOW_MOMENTS=3"],
+    [{ TEST_PAGE_MOMENT_MS: "0", TEST_PAGE_SLOW_MOMENTS: "2" }, "TEST_PAGE_MOMENT_MS=0 must be above 300 with TEST_PAGE_SLOW_MOMENTS=2"],
+    [{ TEST_PAGE_SLOW_MOMENTS: "3" }, "TEST_PAGE_SLOW_MOMENTS=3 must be below 3: phase 1"],
+    [{ TEST_PAGE_SLOW_MOMENTS: "50" }, "TEST_PAGE_SLOW_MOMENTS=50 must be below 3: phase 1"],
   ];
   for (const [env, expected] of contradictoryPages) {
     const r = spawnSync(process.execPath, [...process.execArgv, self], {
