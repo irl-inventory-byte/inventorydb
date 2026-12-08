@@ -36,7 +36,15 @@ How the movement-totals checks were measured at full scale. Everything runs agai
    receipts and field usage rebuilds at once (as two server processes would) and logs every step that holds saves
    (`ms` from asking to commit, `work` the part spent holding saves). Start the save loops ~20 s earlier. Killing it
    mid-rebuild is fine: the next run starts fresh side copies.
-9. **Cleanup**: stop the server (careful: `pkill -f <pattern>` also kills the shell whose command line contains the
+9. **Small check-outs during a big handover** (regression check, ~2 min): after steps 1–3 with the kept tables
+   built at full size (an empty `fo_checkouts` makes field usage, the slow part, look cheap), run
+   `DATABASE_URL=…/lt15m npx tsx scripts/load-test-big-handover.mts big.jsonl`. It saves `ROUNDS` (8) new
+   check-outs of `BIG` (300) items and, during each, two loops of small check-outs of 1–3 of those same items, and
+   prints the small saves' times by what the big save was doing when they started: its events insert (no item
+   locks yet), its `held` part (item locks taken: field usage, item summaries, receipts, totals) or its items write;
+   plus a quiet baseline and the big saves' own phases with their slowest statements. It exits 1 with
+   `REGRESSION` when the median small check-out of any phase is over `LIMIT_MS` (1,000). Results below.
+10. **Cleanup**: stop the server (careful: `pkill -f <pattern>` also kills the shell whose command line contains the
    pattern), terminate `lt15m` backends, `drop database lt15m`, remove the build folder.
 
 ## Results (2026-12-04, 14.9M events; 2.6M + 1.0M hourly rows)
@@ -455,3 +463,46 @@ What this shows:
   (a 47–81 s statement for 145 items at 15M events), holding the items' locks the whole time.
 - With no big saves running (3-minute runs of the two small loops alone), small check-outs took ~40 ms median with
   old and locked-first code alike.
+## Results (2026-12-08, 14.9M events): small check-outs during a big handover's save (step 9) — REGRESSION
+Step 9's script, 10 rounds per run. Small check-outs are of 1–3 items of the big handover itself, two loops. Times in
+ms. "Held" = from the big save's per-item locks to its commit; a small check-out that starts then waits for the rest
+of it. Scratch copy multiplied ×42 (~6 min).
+
+With the kept tables left as copied from dev (`fo_checkouts` 11k rows, `fo_use_days` 11k: field usage made cheap):
+
+| Run | Quiet small: median / max | Small, started in insert: median / max | Small, started in held: median / p90 / max | Big held: median / max |
+|---|---|---|---|---|
+| 300 items, copy order | 149 / 2,317 | 49 / 295 | **1,437** / 6,898 / 6,914 | 1,437 / 6,908 |
+| 300 items, copy order (busy shared server) | 597 / 18,078 | 284 / 36,564 | **2,054** / 5,242 / 5,242 | 2,524 / 35,735 |
+| 150 items, copy order | 32 / 159 | 44 / 222 | 468 / 564 / 572 | 504 / 599 |
+| 300 items, `cluster`ed | 280 / 1,893 | 47 / 9,536 | **2,132** / 28,055 / 28,061 | 2,229 / 28,029 |
+
+With every kept table rebuilt at full size first (event totals 17 min; item summaries, field usage and receipts
+side by side: item summaries 78 min, field usage 94 min incl. spans 22 min; receipts stopped at ~250k of 2.8M rows
+to free the machine), `fo_checkouts` 2.2M rows, `fo_use_days` 2.2M, `fo_use_spans` 6.2M, clustered:
+
+| Run | Quiet small: median / max | Small, started in insert: median / max | Small, started in held: median / p90 / max | Big held: median / max |
+|---|---|---|---|---|
+| 300 items (first after the rebuild, cold) | 1,339 / 7,685 | 288 / 29,833 | **13,536** / 29,281 / 29,281 | 11,238 / 29,598 |
+| 150 items | 92 / 564 | 191 / 4,284 | **3,893** / 5,022 / 5,082 | 3,913 / 5,089 |
+| 300 items | 73 / 285 | 194 / 26,329 | **10,611** / 73,489 / 73,590 | 10,593 / 72,948 |
+
+No save failed. The script exits 1 (`REGRESSION`) on every full-size run.
+
+What this shows:
+- **The insert no longer makes small check-outs wait** (median ~50–290 ms when they start during it; the slow
+  maxima are the first saves of a round or shared-disk stalls, also seen in the quiet rows). The lock-after-insert
+  change holds at full scale.
+- **The held part does: a small check-out of an item in a big handover waits for the big save's field usage step.**
+  ~0.5 s for 150 items and ~1.4–2 s for 300 with tiny field usage tables; **~4 s for 150 and ~8–13 s for 300 items
+  (worst 73 s) with field usage at its real size.** The earlier "~0.6 s" (2026-12-07) was measured with the field usage
+  tables as copied from dev, like the first table, and with only about half the small saves touching the big
+  handover's items.
+- Where the held time goes (statement timing, full size): the field usage recompute's insert into `fo_checkouts`
+  (`COMPUTE_SQL` in `refreshFo`) takes 60–90% of it (4–18 s for 300 items), then the delete of the open check-outs
+  (~1–3 s), the zero-use day rows delete (~1–1.7 s) and the day sums (~1–2 s). `explain analyze` of the compute's
+  event selection for 300 items with an open check-out each: the condition `occurred_at >= lo or event_id = any(…)`
+  cannot use the `(item_id, occurred_at)` range, so it reads **every** check-out event of each item through the
+  partial check-out index (~565 per item at this scale; 156k page reads, 4.9 s) to keep 1 per item. The
+  `delete from fo_use_days where item_id = any($1) and uses = 0` likewise reads all day rows of the items (187k rows,
+  43k pages, 0.4 s) to find none. Both grow with each item's history, not with the size of the save.
