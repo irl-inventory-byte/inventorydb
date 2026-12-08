@@ -833,8 +833,8 @@ try {
   // held open by another transaction's uncommitted row with the same event id (the unique key makes the insert
   // wait for it). While it waits, the handover must hold no per-item lock yet, and a check-out of the same item
   // must go through. A timer rolls the blocking row back, so a regression fails the test instead of hanging it.
-  // The same holds for an upsert whose events are all new (imports, re-saves); an upsert that also edits a
-  // stored event locks all its items before the insert, in one call (see write).
+  // The same holds for an upsert whose events are all new (imports, re-saves), and for the new rows of an
+  // upsert that also edits a stored event (inserted before it locks all its items in one call, see write).
   /**
    * Runs `save` while its insert waits for another transaction's uncommitted event `blockedId`. `during` is
    * called with the number of per-item locks the save holds at that moment; then the blocking row is rolled back.
@@ -915,12 +915,15 @@ try {
     await same(`check-out during another handover's insert (${how})`);
   }
 
-  // An upsert that also edits a stored event (here: moves it to another person) counts that event's old values
-  // before its insert, so it holds all its items' locks (stored and new, one call) while the insert runs.
+  // An upsert that also edits a stored event (here: moves it to another person), e.g. a receipt edit that adds
+  // rows to a big handover, inserts its new rows first, before any item lock, and only then locks all its items
+  // (stored and new, one call) and counts and updates the stored rows. So while the new rows' insert is held, it
+  // holds no item lock, and check-outs of its items (the edited one's and the new one's) go through.
   {
     await a.append("items", ["TT-M1", "TT-M2"].map((id) => item(id, "rig")));
     await a.append("events", [ev("TT-M-E0", "TT-M1", { batch_id: "TT-MB" })]);
     let locks = -1;
+    const smalls: { waited: boolean; done: Promise<void> }[] = [];
     await whileInsertHeld(
       "TT-M-E1",
       "TT-M2",
@@ -928,12 +931,61 @@ try {
         ev("TT-M-E0", "TT-M1", { batch_id: "TT-MB", to_id: "TT-P2", to_person: "Ravi" }),
         ev("TT-M-E1", "TT-M2", { batch_id: "TT-MB" }),
       ]),
-      async (n) => void (locks = n),
+      async (n) => {
+        locks = n;
+        smalls.push(await checkOutWaits("TT-M-E2", "TT-M1"), await checkOutWaits("TT-M-E3", "TT-M2"));
+      },
     );
-    assert.equal(locks, 2, "an upsert editing a stored event holds all its items' locks during its insert");
-    console.log("ok   an upsert that edits a stored event locks its items before its insert");
+    for (const s of smalls) await s.done;
+    assert.equal(locks, 0, "an upsert editing a stored event took its items' locks before inserting its new rows");
+    assert.deepEqual(smalls.map((s) => s.waited), [false, false], "a check-out waited for the insert of a mixed upsert's new rows");
+    const row = await pool.query("select event_id, to_id from events where event_id like 'TT-M-E%' order by event_id");
+    assert.deepEqual(
+      row.rows.map((r) => [r.event_id, r.to_id]),
+      [["TT-M-E0", "TT-P2"], ["TT-M-E1", "TT-P1"], ["TT-M-E2", "TT-P1"], ["TT-M-E3", "TT-P1"]],
+      "the edit, the new row and both check-outs are stored",
+    );
+    console.log("ok   an upsert that edits a stored event and adds new ones inserts the new ones before its item locks");
     await foMatchesEvents(pool, "upsert of a stored and a new event, field usage", "TT-");
+    await summariesMatchEvents(a, pool, "upsert of a stored and a new event", "TT-", [["TT-P1"], ["TT-P2"]]);
     await same("upsert of a stored and a new event");
+  }
+
+  // The same mixed upsert, while another save stores one of its "new" events first: its insert of the new rows
+  // replaces that row, whose counts it never took away, so it must run again as an edit.
+  {
+    await a.append("items", ["TT-Y1", "TT-Y2", "TT-Y3"].map((id) => item(id, "rig")));
+    await a.append("events", [ev("TT-Y-E0", "TT-Y1", { batch_id: "TT-YB" })]);
+    await whileInsertHeld(
+      "TT-Y-E9",
+      "TT-Y2",
+      () => a.upsert("events", [
+        ev("TT-Y-E0", "TT-Y1", { batch_id: "TT-YB", to_id: "TT-P2", to_person: "Ravi" }),
+        ev("TT-Y-E9", "TT-Y2", { batch_id: "TT-YB" }),
+        ev("TT-Y-E1", "TT-Y3", { batch_id: "TT-YB", to_id: "TT-P2", to_person: "Ravi" }),
+      ]),
+      async () => {
+        const other = a.append("events", [ev("TT-Y-E1", "TT-Y3", { batch_id: "TT-YO" })]);
+        other.catch(() => {});
+        const done = await Promise.race([other.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);
+        assert.ok(done, "the other save of the same event waited for the mixed upsert's held insert");
+        await other;
+      },
+    );
+    const row = await pool.query("select event_id, batch_id, to_id from events where event_id in ('TT-Y-E0', 'TT-Y-E1') order by event_id");
+    assert.deepEqual(
+      row.rows,
+      [{ event_id: "TT-Y-E0", batch_id: "TT-YB", to_id: "TT-P2" }, { event_id: "TT-Y-E1", batch_id: "TT-YB", to_id: "TT-P2" }],
+      "the mixed upsert's values are stored",
+    );
+    console.log("ok   a mixed upsert whose new event another save stored meanwhile is run again as an edit");
+    await foMatchesEvents(pool, "mixed upsert racing an append of the same event, field usage", "TT-");
+    await summariesMatchEvents(a, pool, "mixed upsert racing an append of the same event", "TT-", [["TT-P1"], ["TT-P2"]]);
+    const page = await receiptsMatchEvents(a, "mixed upsert racing an append of the same event, receipts", {
+      pool: {}, batchIds: ["TT-YB", "TT-YO"], limit: 100, offset: 0,
+    });
+    assert.deepEqual(page.rows.map((r) => r.head.batch_id), ["TT-YB"], "the raced event's old batch is gone from the receipts");
+    await same("mixed upsert racing an append of the same event");
   }
 
   // An upsert of events none of which were stored when it read them, while another save stores one of them

@@ -307,10 +307,10 @@ export class PostgresBackend implements TableBackend {
 
   /**
    * The ids of `rows` (events about to be upserted) that are new or change a column the event totals or the
-   * FO check-outs depend on, and whether any of them is already stored (an edit, not only new events). Call
-   * after lockEvents, so the stored values cannot change before the write.
+   * FO check-outs depend on, and which of the ids are already stored. Call after lockEvents, so the stored
+   * values cannot change before the write.
    */
-  private async movedEvents(client: PoolClient, tab: TabName, rows: Row[]): Promise<{ moved: string[]; edits: boolean }> {
+  private async movedEvents(client: PoolClient, tab: TabName, rows: Row[]): Promise<{ moved: string[]; stored: Set<string> }> {
     // The stored row after the upsert: the last row given for each id (see insert), as text.
     const want = new Map<string, string[]>();
     const columns = TABS[tab];
@@ -328,7 +328,7 @@ export class PostgresBackend implements TableBackend {
       const s = stored.get(id);
       return !s || v.some((x, i) => x !== s[i]);
     }).map(([id]) => id);
-    return { moved, edits: moved.some((id) => stored.has(id)) };
+    return { moved, stored: new Set(stored.keys()) };
   }
 
   /** Insert or update rows of `tab`, keeping event totals, FO check-outs and item summaries in step. */
@@ -343,42 +343,45 @@ export class PostgresBackend implements TableBackend {
         // of just the note (or recorded_at) of a big past handover would otherwise take its counts away and
         // add them back on the shared totals rows and recompute field usage of all its items from then on
         // (seconds at 5 lakh events a day), while other saves wait for those rows and item locks.
-        const { moved, edits } = onConflict === "update" ? await this.movedEvents(client, tab, rows) : { moved: ids, edits: false };
-        const old = edits ? await eventFoCols(client, moved) : [];
+        const { moved, stored } = onConflict === "update" ? await this.movedEvents(client, tab, rows) : { moved: ids, stored: new Set<string>() };
+        // Stored events whose counted columns change: their old values are taken away from the totals.
+        const edited = moved.filter((id) => stored.has(id));
+        const old = edited.length ? await eventFoCols(client, edited) : [];
+        // Everything read about the events as stored before the write (the new rows are inserted below, and must
+        // not show up here as an old value): their summary keys, and the batches they were in (receipts; an
+        // edit could move one) as well as those they are in now.
+        const before = onConflict === "update" ? await eventKeys(client, ids) : [];
+        const batches = rows.map((r) => String(r.batch_id ?? ""));
+        if (onConflict === "update") batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
         // The items of the counted events, old and new, are locked (in one sorted call, before any totals row) before
         // the events are counted: a change of an item's type (itemWrite) moves all of the item's events between the
         // totals' item-type groups, and must not run between this save's counting and its commit (see itemWrite).
-        // An edit counts its events' old values (totalsBefore) before the write, so it locks first. New events are
-        // first counted by applyTotalsChange at the end and nothing before the write reads them, so they lock right
-        // after the write: the insert of a big handover (seconds, cold, at 5 lakh events a day) then runs before
-        // the lock, and saves of the same items don't wait for it (measured in scripts/LOAD-TEST.md). An upsert
-        // whose counted events are all new (none stored yet) is the same as an append. One that also edits a
-        // stored event locks all its items first, in one call: splitting it (stored items before the write, new
-        // ones after) would take item locks twice in one transaction, out of the one sorted order every save
-        // keeps, so two such saves could each hold an item the other waits for (a deadlock).
-        const counted = () => {
+        // New events are first counted by applyTotalsChange at the end and nothing reads them before, so they are
+        // inserted before the lock: the insert of a big handover (seconds, cold, at 5 lakh events a day) then runs
+        // without item locks, and saves of the same items don't wait for it (measured in scripts/LOAD-TEST.md).
+        // An edit counts its events' old values (totalsBefore) under the lock, before its rows are updated. So an
+        // upsert that both adds and edits events (e.g. a receipt edit that adds rows to a big handover) runs in
+        // three steps: insert the new rows, lock every item (stored and new, one call: two calls would take item
+        // locks out of the one sorted order every save keeps, and two such saves could deadlock), then count and
+        // update the stored rows (only rows already there, so quick). The new rows are not committed until the
+        // end, so no other save sees them half-counted; the totals are only touched last, as always.
+        const fresh = rows.filter((r) => !stored.has(String(r.event_id ?? "")));
+        const kept = rows.filter((r) => stored.has(String(r.event_id ?? "")));
+        const replaced = fresh.length ? await this.insert(client, tab, fresh, onConflict) : [];
+        // Another save stored one of the "new" events after it was read above (its insert committed meanwhile, or
+        // this insert waited for it): this replaced a row whose old values were never taken away from the totals.
+        // Run it again, now as an edit. (With item locks taken before the insert, this case used to end in a
+        // deadlock with that save, and was run again the same way.)
+        if (replaced.length) throw new SaveRaced();
+        if (moved.length) {
           const movedSet = new Set(moved);
-          return [
+          await lockItems(client, [
             ...old.map((o) => String(o.item_id ?? "")),
             ...rows.filter((r) => movedSet.has(String(r.event_id ?? ""))).map((r) => String(r.item_id ?? "").trim()),
-          ];
-        };
-        if (edits) await lockItems(client, counted());
-        const before = onConflict === "update" ? await eventKeys(client, ids) : [];
-        const totalsBefore = edits ? await totalsOf(client, "e.event_id = any($1)", [moved]) : [];
-        // Receipts: the batches the events were in (an edit could move one) and are in now.
-        const batches = rows.map((r) => String(r.batch_id ?? ""));
-        if (onConflict === "update") batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
-        const replaced = await this.insert(client, tab, rows, onConflict);
-        // An upsert of events none of which were stored when read above, while another save stored one of them
-        // (its insert committed meanwhile, or this insert waited for it): this replaced a row whose old values
-        // were never taken away from the totals. Run it again, now as an edit. (With its item locks taken before
-        // the insert, this case used to end in a deadlock with that save, and was run again the same way.)
-        if (!edits && moved.length && replaced.length) {
-          const movedSet = new Set(moved);
-          if (replaced.some((id) => movedSet.has(id))) throw new SaveRaced();
+          ]);
         }
-        if (moved.length && !edits) await lockItems(client, counted());
+        const totalsBefore = edited.length ? await totalsOf(client, "e.event_id = any($1)", [edited]) : [];
+        if (kept.length) await this.insert(client, tab, kept, onConflict);
         // Field usage only for events that are new or changed in a column it uses.
         if (moved.length) await refreshFo(client, foChanges(old, await eventFoCols(client, moved)));
         // Item summaries after the FO check-outs: their per-item locks are always taken in that order.
