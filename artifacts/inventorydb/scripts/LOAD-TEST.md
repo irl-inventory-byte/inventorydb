@@ -294,3 +294,56 @@ three runs, so saves write both copies as they do during a rebuild:
   size; it now reads the differences without holding saves (~4 s) and writes only the differing groups. Measured
   with three save loops and 3 groups off + 2 groups with no receipts: the two held writes took 7 ms and 4 ms, and the
   counts matched the receipt rows afterwards.
+
+## Results (2026-12-07, 14.9M events): receipts + field usage rebuilds, all rebuilds on the shared hold helper
+Re-run of the section above now that event totals, receipts and field usage all hold saves through one helper
+(`hold-saves.ts`: wait for saves in flight via `pg_locks`, then bounded lock tries). Setup: steps 1–2 (multiply ~8 min,
+then `cluster`, 14.93M events), summaries left as copied (the two forced rebuilds start from scratch anyway); three
+save loops from step 7, then step 8 started 5 min later and stopped after 30 min. Holds were recorded with the watcher
+from `scripts/save-waits.ts` (its own connection, `pg_locks` every ~25 ms; a hold's start is the holder's
+`xact_start`, so it includes the bounded lock try). Receipts finished in 21.8 min (1,954 pieces, then the groups
+recount); field usage pieces finished in 24 min (2,355 pieces) and swapped in; the spans fill was still running when
+the run stopped. The spans fill takes no share hold (only its own items' locks), so it is outside what the shared hold
+helper changes; its row is shown for completeness, not as a full spans-fill measurement. **No save failed.**
+
+Save times in ms (saves overlapping each window):
+
+| Window | Saves/s | New: median / p95 / p99 / max | Edit: median / p95 / p99 / max | Saves > 1 s |
+|---|---|---|---|---|
+| Idle, no rebuild (4.5 min) | 8.8 | 62 / 444 / 914 / 14,303 | 18 / 59 / 233 / 489 | 0.4% |
+| Both rebuilds' pieces (21.5 min) | 4.5 | **418 / 1,366 / 2,370 / 7,823** | **168 / 651 / 1,412 / 10,876** | 6.2% |
+| Receipts groups recount (10 s) | 3.1 | 1,105 / 3,349 / — / 3,349 | 184 / 738 / — / 738 | 8 of 31 |
+| Field usage pieces alone (2.5 min) | 5.1 | 393 / 1,256 / 1,693 / 2,227 | 123 / 599 / 965 / 1,627 | 4.4% |
+| Field usage spans fill (5.6 min, no share holds) | 4.4 | 455 / 1,680 / 3,781 / 23,579 | 75 / 486 / 1,141 / 1,932 | 9.5% |
+
+Holds while both rebuilds' pieces ran (watcher): receipts 1,952, median 222 ms, p95 585 ms, p99 1.2 s, **longest
+10.4 s**; field usage 2,065, median 233 ms, p95 629 ms, p99 1.2 s, longest 11.0 s. Work logged by step 8 (time
+holding saves): receipts pieces median 197 ms, p95 456 ms, 12 over 1 s (max 10,401 ms); field usage median 209 ms,
+p95 535 ms, 20 over 1 s (max 2,077 ms).
+
+**Max save is over 1 s.** Where the slow saves came from:
+- **The longest (8.9–10.9 s, all note edits) sat behind single receipts pieces that read the disk**: 9.0 s at 11:05:39
+  and 10.4 s at 11:22:44, plus 7.7 s and 5.6 s pieces. The watcher saw them in `DataFileRead` ~70% of samples (217 of
+  312, 289 of 383), the rest running; no WAL waits to speak of. The pieces were ordinary sizes (65–2,083 batches; the
+  10.4 s one had 65), so the time-based sizing wasn't the cause: the piece's events were not in cache. Replaying the
+  same batch ranges afterwards without saves: 2.1–4.2 s cold (~2,500 page reads for ~2,000 batches, any range of the
+  table), 0.1–0.3 s warm. With two rebuilds and the saves reading the disk at once, a cold piece takes 2–3x longer
+  still. Batch ids are random, so a piece's events are scattered pages; in real data (one id space over the whole
+  table, not 42 copies) pieces would be cold more often than here.
+- The 11 s field usage "holds" next to them are not field usage work: their transaction began 8–11 s earlier but the
+  watcher saw it granted for only ~0.2–0.5 s. Its last (unlimited) lock try queued behind saves that were themselves
+  queued behind the receipts piece (SHARE doesn't conflict with SHARE, but waits behind a queued save). 30 of the 69
+  holds over 1 s look like this.
+- **Most saves over 1 s (236 of 403) overlapped only holds under 1 s**: the two rebuilds' ~0.2–0.6 s holds come
+  back to back (each piece waits for saves in flight, then the other rebuild's piece takes its turn), so a save can
+  wait for two or three in a row. 138 overlapped a hold over 1 s; 29 overlapped none (disk stalls, as in the idle
+  window's 12–14 s check-outs and the 23.6 s one during the spans fill, which takes no share hold).
+- Wait events across all holds over 1 s: `DataFileRead` 1,567 samples, running 690, `WALWrite` 216, `WALSync` 137,
+  `DataFileWrite` 109, `DataFileExtend` 38, `WALInit*` 53. At this size the long holds wait on **reading** data, not
+  on WAL writes as on the test-sized data.
+
+Compared with the "After (35 min)" row of the section above (same three loops, clustered events): new check-outs
+546 → 418 ms median, p95 2,562 → 1,366 ms, max 29.1 → 7.8 s; edits 650 → 168 ms median, p95 4,074 → 651 ms, max
+30.4 → 10.9 s (edits also no longer redo field usage). The test-sized "max ~0.45–0.6 s" does not carry over to 15M
+events: medians stay well under a second, but a cold receipts piece still holds saves for 5–10 s a few times per
+rebuild.
