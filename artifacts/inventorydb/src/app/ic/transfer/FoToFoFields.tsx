@@ -219,7 +219,7 @@ export default function FoToFoFields({
             </div>
           </div>
           {lockedCity && <p className={styles.hint}>City is fixed to {lockedCity}, the same as above.</p>}
-          <p className={styles.hint}>Moves directly to this FO — happens immediately, no confirmation needed from either side.</p>
+          <p className={styles.hint}>Moves straight away. The person receiving gets a receipt email with a Moves directly to this FO — happens immediately, no confirmation needed from either side.quot;Yes, I acknowledgeMoves directly to this FO — happens immediately, no confirmation needed from either side.quot; button.</p>
         </div>
       </div>
     </>

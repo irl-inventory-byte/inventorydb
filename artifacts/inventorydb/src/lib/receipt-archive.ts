@@ -737,7 +737,7 @@ export async function saveReceipt(
     // see lib/receipt-email.ts), with a one-click "Yes, I acknowledge" to confirm they received
     // everything in good condition. The ask is only for FO / IFO / internal recipients (the people
     // actually taking custody of physical kit) -- other roles (admin, IM, QC, hardware, rig) still
-    // get the receipt, just without the acknowledgment block. Also skipped for corrections (no real
+    // get the receipt, just without the acknowledgment block. Also skipped for corrections that are not a move between two people (no real
     // "To" person taking custody) and a return to stock (every item ends this batch back "In stock" --
     // the person recording it isn't taking personal custody of anything, just putting it away).
     //
@@ -759,8 +759,12 @@ export async function saveReceipt(
     // (/handover/receipt/[batch]) is always viewable regardless of role.
     const toCanEmail = toRole === "fo" || toRole === "ifo" || toRole === "internal";
     const fromCanEmail = fromRole === "fo" || fromRole === "ifo" || fromRole === "internal";
+    // A direct move between two people (FO/IFO → FO/IFO transfer, recorded as "correct") also asks
+    // the new holder to acknowledge, like a check-out does.
+    const isPersonMove =
+      summary.action === "correct" && !!summary.toId && !!summary.fromId && summary.toId !== summary.fromId;
     const canAcknowledge =
-      (summary.action === "check_out" || summary.action === "receive") &&
+      (summary.action === "check_out" || summary.action === "receive" || isPersonMove) &&
       (summary.toId || summary.toName) &&
       !allReturned &&
       toCanEmail;

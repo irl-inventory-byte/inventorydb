@@ -175,8 +175,8 @@ export default async function IcTransferPage({
       <h1>Transfer between FOs</h1>
       <p className={styles.hint}>
         Move an item that&apos;s already with one FO straight to a different FO. This happens
-        immediately; the receiving FO doesn&apos;t need to confirm anything. A receipt is emailed to
-        both FOs and to whoever records the transfer.
+        immediately. A receipt is emailed to both people and to whoever records the transfer; the
+        receiving FO/IFO gets a &quot;Yes, I acknowledge&quot; button in it.
       </p>
 
       <div className={styles.field}>
