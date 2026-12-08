@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { holdingSaves } from "./hold-saves";
+import { HoldStats, holdingSaves, logHolds, noteHold, withHoldStats } from "./hold-saves";
 import { REBUILD_LOCKS } from "./rebuild-locks";
 
 /**
@@ -474,13 +474,18 @@ export class EventTotals {
           pieces.push([bounds[bounds.length - 1], null]);
         }
         const started = Date.now();
-        this.progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
+        const progress = { startedAt: new Date().toISOString(), done: 0, total: pieces.length };
+        this.progress = progress;
         console.log(`[event totals] rebuilding ${pieces.length} pieces`);
-        for (const [from, to] of pieces) {
-          await this.rebuildPiece(lock, from, to);
-          this.progress.done++;
-          if (this.afterPiece) await this.afterPiece(this.progress.done, pieces.length);
-        }
+        const stats = new HoldStats();
+        await withHoldStats(stats, async () => {
+          for (const [from, to] of pieces) {
+            await this.rebuildPiece(lock, from, to);
+            progress.done++;
+            if (this.afterPiece) await this.afterPiece(progress.done, pieces.length);
+          }
+        });
+        logHolds("[event totals]", `recounted ${pieces.length} pieces in ${Math.round((Date.now() - started) / 1000)} s`, stats);
         // The copies were kept equal to the hourly tables throughout; comparing them with the rebuilt hours
         // also mends any drift between the two.
         await this.fillCopiesNow(lock);
@@ -536,9 +541,12 @@ export class EventTotals {
     const drift: Drift = [];
     for (const c of COPIES) drift.push(await this.copyTableDrift(lock, c));
     const differ = drift.reduce((sum, d) => sum + d.rows.length, 0);
-    const longestHold = await this.fixRows(lock, drift, { copiesBuilt: true });
-    console.log(
-      `[event totals] copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, longest write ${longestHold} ms (saves not held)`,
+    const stats = new HoldStats();
+    const longestHold = await withHoldStats(stats, () => this.fixRows(lock, drift, { copiesBuilt: true }));
+    logHolds(
+      "[event totals]",
+      `copies filled in ${Math.round((Date.now() - started) / 100) / 10} s: ${differ} rows differed, longest write ${longestHold} ms (saves not held)`,
+      stats,
     );
   }
 
@@ -569,6 +577,11 @@ export class EventTotals {
    * delete waits for it) is kept, and a save that adds to a row deleted meanwhile inserts it again (on conflict).
    */
   private async pruneNow(lock: PoolClient): Promise<number> {
+    const stats = new HoldStats();
+    return withHoldStats(stats, () => this.pruneCopies(lock, stats));
+  }
+
+  private async pruneCopies(lock: PoolClient, stats: HoldStats): Promise<number> {
     const started = Date.now();
     let removed = 0;
     let longestHold = 0;
@@ -618,8 +631,10 @@ export class EventTotals {
         after = cols.map((col) => lastRow[col]);
       }
     }
-    console.log(
-      `[event totals] removed ${removed} zero rows from the copies in ${Math.round((Date.now() - started) / 100) / 10} s, longest delete ${longestHold} ms (saves not held)`,
+    logHolds(
+      "[event totals]",
+      `removed ${removed} zero rows from the copies in ${Math.round((Date.now() - started) / 100) / 10} s, longest delete ${longestHold} ms (saves not held)`,
+      stats,
     );
     return removed;
   }
@@ -646,6 +661,8 @@ export class EventTotals {
    */
   private async applyingDifferences(client: PoolClient, fn: (client: PoolClient) => Promise<void>): Promise<void> {
     const until = Date.now() + APPLY_GIVE_UP_MS;
+    const one = new HoldStats();
+    one.writes = 1;
     for (let attempt = 0; ; attempt++) {
       const wait = APPLY_LOCK_WAITS[Math.min(attempt, APPLY_LOCK_WAITS.length - 1)];
       try {
@@ -653,11 +670,13 @@ export class EventTotals {
         await client.query("select set_config('lock_timeout', $1, true)", [`${wait}ms`]);
         await fn(client);
         await client.query("commit");
+        noteHold(one);
         return;
       } catch (err) {
         await client.query("rollback").catch(() => undefined);
         const code = (err as { code?: string } | null)?.code;
         if ((code !== "55P03" && code !== "40P01") || Date.now() > until) throw err;
+        one.writeRetries++;
       }
       await sleep(Math.min(1_000, 20 * 2 ** attempt));
     }
@@ -834,12 +853,13 @@ export class EventTotals {
         else if (rows.length) off.add(table);
       }
       if (!off.size) return; // a save moved things between the paced reads: nothing is actually wrong
-      const held = await this.fixRows(lock, drift, { copiesBuilt: true });
+      const stats = new HoldStats();
+      const held = await withHoldStats(stats, () => this.fixRows(lock, drift, { copiesBuilt: true }));
       mended = [...off].sort();
       this.lastRepair = `${new Date().toISOString()}: mended the copies of ${mended.join(", ")}`;
       console.warn(
         `[event totals] copies did not match the hourly totals: mended ${mended.join(", ")} ` +
-          `(took ${Math.round((Date.now() - started) / 100) / 10} s, longest write ${held} ms)`,
+          `(took ${Math.round((Date.now() - started) / 100) / 10} s, longest write ${held} ms; ${stats})`,
       );
     });
     return mended;
@@ -1161,16 +1181,17 @@ export class EventTotals {
     if (copiesOff) {
       const started = Date.now();
       let longestHold = 0;
-      if (hours.length) {
-        const off = await this.hourDrift(hours);
-        longestHold = Math.max(longestHold, await this.fixRows(lock, off, { hours }));
-      }
-      // Compared while pages still count from the copies (see the class comment).
-      const drift = await this.copyDrift(lock, [...days].sort());
-      longestHold = Math.max(longestHold, await this.fixRows(lock, drift, { copiesBuilt: true }));
-      console.log(
-        `[event totals] repair took ${Math.round((Date.now() - started) / 100) / 10} s, longest write ${longestHold} ms`,
-      );
+      const stats = new HoldStats();
+      await withHoldStats(stats, async () => {
+        if (hours.length) {
+          const off = await this.hourDrift(hours);
+          longestHold = Math.max(longestHold, await this.fixRows(lock, off, { hours }));
+        }
+        // Compared while pages still count from the copies (see the class comment).
+        const drift = await this.copyDrift(lock, [...days].sort());
+        longestHold = Math.max(longestHold, await this.fixRows(lock, drift, { copiesBuilt: true }));
+      });
+      logHolds("[event totals]", `repair took ${Math.round((Date.now() - started) / 100) / 10} s, longest write ${longestHold} ms`, stats);
     }
     if (hours.length || copiesOff) {
       const what = [

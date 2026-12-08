@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { typeSql } from "./event-totals";
 import { refreshSpans } from "./fo-spans";
-import { holdingSaves } from "./hold-saves";
+import { HoldStats, holdingSaves, logHolds, withHoldStats } from "./hold-saves";
 import { REBUILD_LOCKS, nextPieceSize } from "./rebuild-locks";
 
 /**
@@ -464,7 +464,13 @@ export class FoCheckouts {
     return this.rebuildRun;
   }
 
-  private async rebuildNow(): Promise<void> {
+  /** A rebuild, its holds of saves counted (logged when it ends: retries, waits for its turn). */
+  private rebuildNow(): Promise<void> {
+    const holdStats = new HoldStats();
+    return withHoldStats(holdStats, () => this.rebuildCounted(holdStats));
+  }
+
+  private async rebuildCounted(holdStats: HoldStats): Promise<void> {
     const lock = await this.pool.connect();
     try {
       await lock.query("select pg_advisory_lock($1)", [REBUILD_LOCK]);
@@ -506,7 +512,7 @@ export class FoCheckouts {
         // The swapped-in day rows have no prev_d yet: the spans (off since the swap) are filled again from them.
         if (swapped) await this.buildSpans(lock, gen);
         this.lastError = swapped ? "" : "Events were changed outside the app during the rebuild; it will run again.";
-        console.log(`[fo checkouts] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${swapped ? "" : " (stale again)"}`);
+        logHolds("[fo checkouts]", `rebuilt in ${Math.round((Date.now() - started) / 1000)} s${swapped ? "" : " (stale again)"}`, holdStats);
       } finally {
         await lock.query("select pg_advisory_unlock($1)", [REBUILD_LOCK]).catch(() => undefined);
       }

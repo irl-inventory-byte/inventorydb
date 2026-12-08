@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { TABS } from "../schema";
 import { typeSql } from "./event-totals";
-import { holdingSaves } from "./hold-saves";
+import { HoldStats, holdingSaves, logHolds, withHoldStats } from "./hold-saves";
 import { REBUILD_LOCKS, nextPieceSize } from "./rebuild-locks";
 
 /**
@@ -231,7 +231,13 @@ export class ReceiptHeads {
     return this.rebuildRun;
   }
 
-  private async rebuildNow(): Promise<void> {
+  /** A rebuild, its holds of saves counted (logged when it ends: retries, waits for its turn). */
+  private rebuildNow(): Promise<void> {
+    const holdStats = new HoldStats();
+    return withHoldStats(holdStats, () => this.rebuildCounted(holdStats));
+  }
+
+  private async rebuildCounted(holdStats: HoldStats): Promise<void> {
     const lock = await this.pool.connect();
     try {
       // One rebuild at a time across server processes; one that waited finds the rows ready.
@@ -268,7 +274,7 @@ export class ReceiptHeads {
           [gen, new Date().toISOString()],
         );
         this.lastError = done.rowCount ? "" : "Events were changed outside the app during the rebuild; it will run again.";
-        console.log(`[receipts] rebuilt in ${Math.round((Date.now() - started) / 1000)} s${done.rowCount ? "" : " (stale again)"}`);
+        logHolds("[receipts]", `rebuilt in ${Math.round((Date.now() - started) / 1000)} s${done.rowCount ? "" : " (stale again)"}`, holdStats);
       } finally {
         await lock.query("select pg_advisory_unlock($1)", [LOCK_KEY]).catch(() => undefined);
       }

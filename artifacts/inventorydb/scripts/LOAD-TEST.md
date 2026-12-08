@@ -47,6 +47,42 @@ How the movement-totals checks were measured at full scale. Everything runs agai
 - A full repair in the server under two page-load loops: ~3.5 min; dashboards ~2.2–2.5 s meanwhile because the
   repair switches the copies off for its duration (counts add up hourly rows), not because of the comparison.
 
+## Jobs that hold saves under a steady stream of saves (2026-12-08)
+`scripts/load-holds.mts` (against a scratch copy: `DATABASE_URL=…/lt<name>`) runs a full movement-totals rebuild, an
+hour repair (checkRecent), a copy repair (checkCopies, 3,000 rows wrong) and the zero-row prune twice: with no saves,
+then while 4 saver loops (another process's pool) write handovers and edits. `SAVE_GAP_MS` paces the loops;
+`HOLD_WAITS=none` makes every hold wait without limit from the first try (as before the bounded tries), to compare.
+
+Every job that holds saves (totals rebuild pieces, receipts and field usage rebuilds: hold-saves.ts) logs what that
+cost when it ends, and warns when a hold needed the unbounded last try, the sign of a job starved by saves:
+```
+[event totals] recounted 65 pieces in 22 s: held saves 65 times, at most 208 ms; waited for its turn at most 524 ms (14601 ms in all), 54 lock-wait retries, 0 unbounded waits
+[event totals] 1 of 59 holds of saves needed the unbounded wait (recounted 59 pieces in 6 s): saves hardly paused
+[event totals] removed 37 zero rows from the copies in 0.2 s, longest delete 4 ms (saves not held): 4 writes without holding saves, 0 retried
+```
+Fills, repairs and the prune no longer hold saves (they write differences row by row); their row-lock retries are
+counted as "writes … retried".
+
+Dev database copy (355k events, 65 rebuild pieces), seconds quiet → saving; holds / lock-wait retries / unbounded
+waits / total wait for its turn of the rebuild while saving:
+
+| saves (events/day) | waits | full rebuild | hour repair | copy repair | prune | rebuild holds / retries / unbounded / wait |
+|---|---|---|---|---|---|---|
+| ~5 lakh (gap 2000) | bounded | 7.4 → 7.0 | 0.9 → 0.8 | 2.3 → 2.3 | 0.2 → 0.2 | 65 / 0 / 0 / 0.2 s |
+| ~24 lakh (gap 300) | bounded | 6.5 → 7.6 | 0.8 → 0.9 | 2.3 → 2.2 | 0.2 → 0.2 | 65 / 0 / 0 / 1.0 s |
+| ~104 lakh (gap 0) | bounded | 8.0 → 29.6 | 0.9 → 6.7 | 2.2 → 18.5 | 0.1 → 1.2 | 65 / 54 / 0 / 15.6 s |
+| ~113 lakh (gap 0) | none | 7.5 → 23.1 | 0.9 → 6.2 | 2.3 → 19.2 | 0.2 → 0.8 | 65 / – / – / 7.0 s |
+
+- Every job finished in every run; no save failed (save p99 ~0.2–0.3 s, max ≤ 0.5 s at ~100 lakh/day). Across
+  repeated runs at least one rebuild hold in ~65 needed the unbounded last try now and then (0–1 per run); none
+  waited longer than ~1.1 s.
+- At 5 and ~24 lakh/day the bounded tries cost nothing: no retries, rebuilds within run-to-run noise. Only with saves
+  back to back (~20x the target; the database busy with saves the whole time) do they add waiting: ~15 s over a
+  rebuild against ~7 s with one unbounded wait, so the rebuild took ~30 s instead of ~23 s. Repairs and the prune
+  slow down just as much in both modes: that is the busy database, not lock waits (they hold no saves).
+- Not measured at 15M events, where a rebuild piece holds saves longer; the retries depend on how long saves take,
+  not on table size.
+
 ## Results (2026-12-07, 14.9M events): repair with pages kept on the copies during the comparison
 Setup as above (multiply ~4 min here; totals rebuild + copies fill 9 min, item summaries 14 min). Corrupted on
 purpose: one `event_totals_all` row +7, one `event_totals_hubs_all` row −3, and a bogus per-day row for today in
