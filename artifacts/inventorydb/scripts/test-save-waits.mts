@@ -357,6 +357,158 @@ function uncheckedSaveTiming(file: string, source: string): string[] {
   return [`times saves (${timers.join(", ")}) but never calls assertSaveWaits, so its saves are never held to SAVE_LIMITS`];
 }
 
+/** Array methods that hand back only some of an array's saves (or something other than the saves themselves). */
+const PARTIAL_COPIES = ["filter", "slice", "splice", "toSpliced", "map", "flatMap", "find", "findLast", "at", "reduce", "subarray"];
+
+/** `a`, `a.b`, `a?.b`: a plain reference to a value, with no call, index or operator that could pick part of it. */
+const PLAIN_REF = /^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*$/;
+
+/** The names a plain reference can carry saves under: the variable it starts from and the property it ends with. */
+const refNames = (ref: string) => {
+  const parts = ref.split(/\s*\??\.\s*/);
+  return [parts[0], parts.at(-1)!];
+};
+
+/** The text inside the brackets that open at `code[open]`, strings and nesting respected. */
+function bracketed(code: string, open: number): string {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < code.length; i++) {
+    const c = code[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c) && --depth === 0) return code.slice(open + 1, i);
+  }
+  return code.slice(open + 1);
+}
+
+/** `expr` with the inside of every outer bracket emptied: `a.filter((s) => x).sort()` -> `a.filter().sort()`. */
+function topLevel(expr: string): string {
+  let out = "";
+  for (let i = 0; i < expr.length; i++) {
+    out += expr[i];
+    if ("([{".includes(expr[i])) {
+      const inner = bracketed(expr, i);
+      i += inner.length + 1;
+      if (i < expr.length) out += expr[i];
+    } else if ("\"'`".includes(expr[i])) {
+      const close = expr.indexOf(expr[i], i + 1);
+      i = close < 0 ? expr.length : close;
+      out += expr[i] ?? "";
+    }
+  }
+  return out;
+}
+
+/** `text` split at its top-level commas (commas inside brackets or strings stay put), empty pieces dropped. */
+function splitTopLevel(text: string): string[] {
+  const pieces: string[] = [];
+  let from = 0;
+  for (let i = 0; i <= text.length; i++) {
+    if (i === text.length || text[i] === ",") {
+      pieces.push(text.slice(from, i).trim());
+      from = i + 1;
+    } else if ("([{".includes(text[i])) i += bracketed(text, i).length + 1;
+    else if ("\"'`".includes(text[i])) {
+      const close = text.indexOf(text[i], i + 1);
+      i = close < 0 ? text.length - 1 : close;
+    }
+  }
+  return pieces.filter(Boolean);
+}
+
+/** The expression that starts at `code[from]` and runs to a top-level `;` or line end (not one followed by `.` / `?.` / `??`). */
+function statementFrom(code: string, from: number): string {
+  let i = from;
+  while (i < code.length) {
+    const c = code[i];
+    if (c === ";") break;
+    if (c === "\n") {
+      const rest = code.slice(i + 1).trimStart();
+      if (!/^(?:\??\.|\?\?|\|\||&&)/.test(rest)) break;
+    }
+    if ("([{".includes(c)) i += bracketed(code, i).length + 2;
+    else if ("\"'`".includes(c)) {
+      const close = code.indexOf(c, i + 1);
+      i = close < 0 ? code.length : close + 1;
+    } else i++;
+  }
+  return code.slice(from, i);
+}
+
+/**
+ * assertSaveWaits only judges the saves it is given. Lists every way a script that calls it could keep some of its
+ * timed saves away from it: a TimedSave[] array that is filled but never reaches assertSaveWaits (passed to it, copied
+ * whole into an array that is, or returned to a caller whose result is), or a filtered / sliced / mapped copy passed
+ * instead of the array (directly or through a variable). Followed by name across the file, so it errs on letting a
+ * script through rather than flagging a real one; arrays given to assertReadWaits (page reads) count as checked.
+ */
+function partialSaveChecks(source: string): string[] {
+  const code = codeOf(source);
+  const checks = callArgs(code, "assertSaveWaits");
+  if (!checks.length) return [];
+  const problems: string[] = [];
+  const reaching = new Set<string>();
+  let fromCall = false;
+  const pending: string[] = [];
+  /** Follows `expr` (something whose saves reach assertSaveWaits) back to the arrays it is made of. */
+  const follow = (expr: string, via: string) => {
+    const e = expr.trim().replace(/\s+as\s+[\w.<>[\]\s]+$/, "");
+    if (PLAIN_REF.test(e)) {
+      for (const n of refNames(e)) if (!reaching.has(n)) reaching.add(n), pending.push(n);
+      return;
+    }
+    const outline = topLevel(e);
+    // A call of PARTIAL_COPIES anywhere in the outer chain (`saves.filter(...).sort()`, `run().slice(1) ?? []`).
+    if (new RegExp(`\\.\\s*(?:${PARTIAL_COPIES.join("|")})\\s*\\(`).test(outline)) {
+      problems.push(`passes only part of its timed saves to assertSaveWaits (${via}); pass the whole array so every slow save is held to SAVE_LIMITS`);
+      return;
+    }
+    // `[...a, ...b]`: every element must be a whole array spread in.
+    if (outline === "[]" && e.startsWith("[") && e.endsWith("]")) {
+      const items = splitTopLevel(e.slice(1, -1));
+      if (items.length && items.every((s) => s.startsWith("..."))) return items.forEach((s) => follow(s.slice(3), s.slice(3).trim()));
+    }
+    // One call of a named function or method whose result is the whole value (`await savers.stop(label)`, `run()`).
+    const call = /^(?:await\s+)?(.+?)\s*\(\)$/.exec(outline);
+    if (call && PLAIN_REF.test(call[1])) {
+      fromCall = true;
+      return;
+    }
+    problems.push(`passes ${via} to assertSaveWaits; pass a plain array of timed saves so every slow save is held to SAVE_LIMITS`);
+  };
+  for (const args of checks) if (args[0]) follow(args[0], `${args[0]}`);
+  for (const args of callArgs(code, "assertReadWaits")) if (args[0] && PLAIN_REF.test(args[0])) refNames(args[0]).forEach((n) => reaching.add(n));
+  while (pending.length) {
+    const name = pending.shift()!;
+    const assigned = new RegExp(`(?:\\b(?:const|let|var)\\s+${name}(?:\\s*:[^=;\\n]+)?|(?<![\\w.$])${name})\\s*=(?![=>])`, "g");
+    for (const m of code.matchAll(assigned)) {
+      const rhs = statementFrom(code, m.index + m[0].length).replace(/\s+/g, " ").trim();
+      if (rhs === "[]" || /^\[\s*\]\s*as\b/.test(rhs)) continue;
+      follow(rhs, `${name} = ${rhs}`);
+    }
+  }
+  // Every TimedSave[] the script fills must reach assertSaveWaits.
+  const arrays = code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*:\s*(?:(?:\w+\.)?TimedSave\[\]|Array<(?:\w+\.)?TimedSave>)/g);
+  for (const [, name] of arrays) {
+    const filled = new RegExp(`(?<![\\w.$])${name}\\s*\\.\\s*(?:push|unshift|splice)\\s*\\(|(?<![\\w.$])${name}\\s*\\[[^\\]]+\\]\\s*=(?!=)`).test(code);
+    if (!filled || reaching.has(name)) continue;
+    const returned = [...code.matchAll(/\breturn\s*([\s\S])/g)].some((m) => {
+      const at = m.index + m[0].length - 1;
+      const value = m[1] === "{" ? bracketed(code, at) : code.slice(at).split("\n")[0];
+      return m[1] === "{"
+        ? new RegExp(`(?:^|[{,:])\\s*${name}\\s*(?:[,}]|$)`).test(value.replace(/\s+/g, " "))
+        : new RegExp(`^${name}\\s*;?\\s*$`).test(value.trim());
+    });
+    if (returned && fromCall) continue;
+    problems.push(`fills ${name} (TimedSave[]) but never passes it to assertSaveWaits, so its slow saves are never held to SAVE_LIMITS`);
+  }
+  return [...new Set(problems)];
+}
+
 /** Every script in `dir` (other than save-waits.ts and this file) that uses a save timer (saveTimersUsed). */
 function saveTimerScripts(dir: string): string[] {
   const own = fileURLToPath(import.meta.url).split(/[\\/]/).at(-1);
@@ -375,7 +527,7 @@ function saveBoundDriftIn(dir: string): { files: string[]; problems: string[] } 
   const files = [...new Set([...saveTimingScripts(dir), ...saveTimerScripts(dir)])].sort();
   const problems = files.flatMap((f) => {
     const source = readFileSync(join(dir, f), "utf8");
-    return [...uncheckedSaveTiming(f, source), ...saveBoundDrift(source)].map((p) => `${f}: ${p}`);
+    return [...uncheckedSaveTiming(f, source), ...partialSaveChecks(source), ...saveBoundDrift(source)].map((p) => `${f}: ${p}`);
   });
   return { files, problems };
 }
@@ -464,6 +616,55 @@ function saveBoundsInUse() {
       ["page reads", timed("HoldWatcher, assertReadWaits, type TimedSave", `${record}\nassertReadWaits(saves, watcher.list(), () => 900, "x");`)],
     ];
     for (const [what, body] of passing) {
+      writeFileSync(join(tmp, "test-other-saves.mts"), body);
+      assert.deepEqual(saveBoundDriftIn(tmp).problems, [], `save timing "${what}" wrongly flagged`);
+    }
+    // A script that calls assertSaveWaits but hands it only some of its timed saves: a second TimedSave[] that is
+    // filled and never checked, or a filtered / sliced copy (directly or through a variable) instead of the array.
+    const imp = "HoldWatcher, assertSaveWaits, type TimedSave";
+    const two = `${record}\nconst slow: TimedSave[] = [];\nslow.push({ kind: 'edit', start: 0, ms: 45_000 });`;
+    const partialCases: [string, string, string][] = [
+      ["second array never checked", timed(imp, `${two}\nassertSaveWaits(saves, watcher.list(), "x");`), "fills slow (TimedSave[]) but never passes it to assertSaveWaits"],
+      ["array filled, another checked", timed(imp, `${record}\nconst other: TimedSave[] = [];\nassertSaveWaits(other, watcher.list(), "x");`), "fills saves (TimedSave[]) but never passes it"],
+      ["filtered copy", timed(imp, `${record}\nassertSaveWaits(saves.filter((s) => s.kind !== "new"), watcher.list(), "x");`), "passes only part of its timed saves to assertSaveWaits (saves.filter("],
+      ["sliced copy", timed(imp, `${record}\nassertSaveWaits(saves.slice(5), watcher.list(), "x");`), "passes only part of its timed saves to assertSaveWaits (saves.slice(5))"],
+      ["filtered through a variable", timed(imp, `${record}\nconst kept = saves.filter((s) => s.kind === "new");\nassertSaveWaits(kept, watcher.list(), "x");`), "(kept = saves.filter("],
+      ["sliced spread", timed(imp, `${two}\nassertSaveWaits([...saves, ...slow.slice(1)], watcher.list(), "x");`), "(slow.slice(1))"],
+      ["filtered then sorted", timed(imp, `${record}\nassertSaveWaits(saves.filter((s) => s.ms < limit).sort((a, b) => a.start - b.start), watcher.list(), "x");`), "(saves.filter("],
+      ["sliced with a fallback", timed(imp, `${record}\nassertSaveWaits(saves.slice(10) ?? [], watcher.list(), "x");`), "(saves.slice(10) ?? [])"],
+      ["filtered then concatenated", timed(imp, `${record}\nassertSaveWaits(saves.filter((s) => s.kind === "new").concat([]), watcher.list(), "x");`), "(saves.filter("],
+      ["helper result filtered then sorted", timed(imp, `function run() {\n  const mine: TimedSave[] = [];\n  mine.push({ kind: 'new', start: 0, ms: 45_000 });\n  return { mine };\n}\nconst got = run();\nassertSaveWaits(got.mine.filter((s) => s.kind === "new").sort(), [], "x");`), "(got.mine.filter("],
+      ["multi-line filter of a helper's saves", timed(imp, `function run() {\n  const mine: TimedSave[] = [];\n  mine.push({ kind: 'new', start: 0, ms: 45_000 });\n  return { mine };\n}\nconst got = run();\nconst kept = got.mine.filter(\n  (s) => s.kind === "new",\n);\nassertSaveWaits(kept, [], "x");`), "(kept = got.mine.filter("],
+      ["multi-line chained filter", timed(imp, `${record}\nconst kept = saves\n  .filter((s) => s.kind === "new");\nassertSaveWaits(kept, watcher.list(), "x");`), "(kept = saves .filter("],
+      ["sliced spread with two arguments", timed(imp, `${two}\nassertSaveWaits([...saves, ...slow.slice(0, 1)], watcher.list(), "x");`), "(slow.slice(0, 1))"],
+      ["returned, caller filters", timed(imp, `function run() {\n  const mine: TimedSave[] = [];\n  mine.push({ kind: 'new', start: 0, ms: 45_000 });\n  return mine;\n}\nconst got = run().filter((s) => s.kind === "edit");\nassertSaveWaits(got, [], "x");`), "(got = run().filter("],
+    ];
+    for (const [what, body, expected] of partialCases) {
+      writeFileSync(join(tmp, "test-other-saves.mts"), body);
+      r = saveBoundDriftIn(tmp);
+      assert.ok(
+        r.problems.some((p) => p.startsWith("test-other-saves.mts: ") && p.includes(expected)),
+        `save timing "${what}" not caught as "${expected}": ${JSON.stringify(r.problems)}`,
+      );
+    }
+    // The same change in a real save-time test is caught.
+    const totalsKill = readFileSync(join(dir, "test-totals-kill.mts"), "utf8");
+    const sliced = totalsKill.replace("assertSaveWaits(saves.times, holds, label)", "assertSaveWaits(saves.times.slice(10), holds, label)");
+    assert.notEqual(sliced, totalsKill, "test-totals-kill.mts no longer calls assertSaveWaits(saves.times, holds, label)");
+    writeFileSync(join(tmp, "test-other-saves.mts"), sliced);
+    assert.ok(
+      saveBoundDriftIn(tmp).problems.some((p) => p.includes("passes only part of its timed saves to assertSaveWaits (saves.times.slice(10))")),
+      "a sliced copy in test-totals-kill.mts not caught",
+    );
+    // Whole arrays reached the way the real tests do it (combined by spreading, returned and then checked) pass.
+    const wholeCases: [string, string][] = [
+      ["two arrays spread together", timed(imp, `${two}\nconst all = [...saves, ...slow];\nassertSaveWaits(all, watcher.list(), "x");`)],
+      ["returned and checked", timed(imp, `function run() {\n  const mine: TimedSave[] = [];\n  mine.push({ kind: 'new', start: 0, ms: 45_000 });\n  return { mine, stop() {} };\n}\nconst got = run();\nassertSaveWaits([...saves, ...got.mine], [], "x");`)],
+      ["multi-line spread", timed(imp, `${two}\nconst all = [\n  ...saves,\n  ...slow,\n];\nassertSaveWaits(all, watcher.list(), "x");`)],
+      ["spread of a helper call with arguments", timed(imp, `function more(a, b) {\n  const mine: TimedSave[] = [];\n  mine.push({ kind: 'new', start: a, ms: b });\n  return mine;\n}\nassertSaveWaits([...saves, ...more(1, 2)], watcher.list(), "x");`)],
+      ["sorted copy is whole", timed(imp, `${record}\nconst ms = saves.map((s) => s.ms).sort();\nassertSaveWaits(saves, watcher.list(), "x");`)],
+    ];
+    for (const [what, body] of wholeCases) {
       writeFileSync(join(tmp, "test-other-saves.mts"), body);
       assert.deepEqual(saveBoundDriftIn(tmp).problems, [], `save timing "${what}" wrongly flagged`);
     }
