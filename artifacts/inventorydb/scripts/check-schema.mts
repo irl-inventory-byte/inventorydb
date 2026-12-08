@@ -17,8 +17,10 @@
 // once more (the next merge must also succeed on the upgraded database). post-merge.sh's psql settings (lock and
 // statement timeouts) must match PSQL_SETTINGS, and a re-apply while a save holds "events" must time out quickly.
 // The scratch databases live next to DATABASE_URL's database and are dropped afterwards (skipped without one).
-// Versions: the newest SCHEMA_BASE_DEPTH (default 4) distinct earlier versions of schema.sql in git history, plus
-// SCHEMA_BASE_REF=<git ref> when given (e.g. the commit the published app was built from), checked first.
+// Versions (see previousSchemas): SCHEMA_BASE_REF=<git ref> when given; the version the published app runs (schema.sql
+// at the last "Published your App" commit); the version last applied to DATABASE_URL's database (its schema_applied
+// row, recorded by post-merge.sh / apply-schema.mts); and the newest SCHEMA_BASE_DEPTH (default 4) distinct earlier
+// versions in git history.
 // Each older-version database also gets known rows (after the copied sample) before the upgrade: realistic items, a
 // handover batch of events, a receipt edit and an acknowledgment for that batch, plus one row of generic marker values
 // in every other table that version has (people, users, qc_checks, travel_bookings, settings, ...), except the
@@ -32,6 +34,7 @@
 // marked for rebuild by its state row (gen / built_gen and the other flags), so an upgrade can't leave receipts or
 // counts wrong for existing handovers while the app still trusts them.
 import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,45 +54,111 @@ function git(args: string[], cwd = dirname(file)): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
+type Base = { ref: string; sql: string };
+
+/** The last "Published your App" commit (Replit makes one on every Publish), or null if there is none in history. */
+function publishedCommit(top: string): string | null {
+  const out = git(["log", "-1", "--format=%H", "--grep=^Published your App$", "HEAD"], top).trim();
+  return out || null;
+}
+
 /**
- * Earlier committed versions of schema.sql to upgrade from: SCHEMA_BASE_REF (if set) first, then the newest
- * SCHEMA_BASE_DEPTH distinct versions in history that differ from the current file (newest first).
+ * The newest version of schema.sql recorded in this database's schema_applied table (written by post-merge.sh and
+ * apply-schema.mts whenever they apply it), or null when the table is missing or empty. Prefers the committed file
+ * at the recorded commit when its hash matches; otherwise uses the text stored in the row.
  */
-function previousSchemas(): { ref: string; sql: string }[] {
+async function recordedSchema(top: string, path: string): Promise<Base | null> {
+  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ sha256: string; git_commit: string; schema_sql: string }>(
+      "select sha256, git_commit, schema_sql from schema_applied order by last_applied_at desc limit 1",
+    );
+    if (!rows.length) return null;
+    const { sha256, git_commit, schema_sql } = rows[0];
+    const label = `recorded ${git_commit ? git_commit.slice(0, 12) : "(no commit)"}, sha256 ${sha256.slice(0, 12)}`;
+    if (git_commit) {
+      try {
+        const sql = git(["show", `${git_commit}:${path}`], top);
+        if (createHash("sha256").update(sql).digest("hex") === sha256) return { ref: label, sql };
+      } catch {
+        // commit not in this checkout's history: use the stored text
+      }
+    }
+    return { ref: label, sql: schema_sql };
+  } catch (err) {
+    if ((err as { code?: string }).code === "42P01") return null; // schema_applied not created yet
+    throw err;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/**
+ * Earlier versions of schema.sql to upgrade from (each distinct content once, in this order):
+ *   1. SCHEMA_BASE_REF=<git ref>, if set;
+ *   2. the version the published app runs: schema.sql at the last "Published your App" commit (Publish copies the
+ *      dev database's tables to production, and the dev database had that commit's schema applied by post-merge.sh);
+ *   3. the version last applied to this database (DATABASE_URL), as recorded in its schema_applied table;
+ *   4. the newest SCHEMA_BASE_DEPTH (default 4) distinct versions in history that differ from the current file.
+ */
+async function previousSchemas(): Promise<Base[]> {
   const top = git(["rev-parse", "--show-toplevel"]).trim();
   const path = relative(top, file);
   const depthEnv = process.env.SCHEMA_BASE_DEPTH;
   const depth = depthEnv === undefined || depthEnv === "" ? 4 : Number(depthEnv);
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`SCHEMA_BASE_DEPTH must be a whole number >= 0, got "${depthEnv}"`);
-  const out: { ref: string; sql: string }[] = [];
+  const out: Base[] = [];
   const seen = new Set<string>([current]);
-  const explicit = process.env.SCHEMA_BASE_REF;
-  if (explicit) {
-    const sql = git(["show", `${explicit}:${path}`], top);
-    if (sql !== current) {
-      out.push({ ref: explicit, sql });
-      seen.add(sql);
+  const add = (base: Base, what: string) => {
+    if (base.sql === current || (base.sql.trimEnd() === current.trimEnd())) {
+      console.log(`check-schema: ${what} (${base.ref}) has the same schema.sql as now; nothing to upgrade from it`);
+    } else if (seen.has(base.sql)) {
+      console.log(`check-schema: ${what} (${base.ref}) is already covered by an earlier base`);
     } else {
-      console.log(`check-schema: SCHEMA_BASE_REF ${explicit} has the same schema.sql as now; nothing to upgrade from it`);
+      seen.add(base.sql);
+      out.push(base);
     }
-  }
-  if (depth === 0) return out;
-  const commits = git(["rev-list", "--max-count=200", "HEAD", "--", path], top).split("\n").filter(Boolean);
-  let found = 0;
-  for (const c of commits) {
-    if (found >= depth) break;
-    let sql: string;
+  };
+
+  const explicit = process.env.SCHEMA_BASE_REF;
+  if (explicit) add({ ref: explicit, sql: git(["show", `${explicit}:${path}`], top) }, "SCHEMA_BASE_REF");
+
+  const published = publishedCommit(top);
+  if (!published) {
+    console.log('check-schema: no "Published your App" commit in history; the published version is not checked separately');
+  } else {
+    let sql: string | null = null;
     try {
-      sql = git(["show", `${c}:${path}`], top);
+      sql = git(["show", `${published}:${path}`], top);
     } catch {
-      continue; // file deleted/absent in that commit
+      console.log(`check-schema: ${path} did not exist at the published commit ${published.slice(0, 12)}`);
     }
-    if (seen.has(sql)) continue;
-    seen.add(sql);
-    out.push({ ref: c.slice(0, 12), sql });
-    found++;
+    if (sql !== null) add({ ref: `published app ${published.slice(0, 12)}`, sql }, "the published app's version");
   }
-  if (!out.length) throw new Error(`no earlier committed version of ${path} differs from the current file`);
+
+  const recorded = await recordedSchema(top, path);
+  if (!recorded) console.log("check-schema: this database has no recorded schema version yet (schema_applied is missing or empty)");
+  else add(recorded, "this database's recorded version");
+
+  if (depth > 0) {
+    const commits = git(["rev-list", "--max-count=200", "HEAD", "--", path], top).split("\n").filter(Boolean);
+    let found = 0;
+    for (const c of commits) {
+      if (found >= depth) break;
+      let sql: string;
+      try {
+        sql = git(["show", `${c}:${path}`], top);
+      } catch {
+        continue; // file deleted/absent in that commit
+      }
+      if (seen.has(sql)) continue;
+      seen.add(sql);
+      out.push({ ref: c.slice(0, 12), sql });
+      found++;
+    }
+  }
+  if (!out.length && depth > 0) throw new Error(`no earlier committed version of ${path} differs from the current file`);
   return out;
 }
 
@@ -758,11 +827,11 @@ try {
   const seededTables = sample.size;
   const seededRows = [...sample.values()].reduce((n, s) => n + s.rows, 0);
 
-  let prevs: { ref: string; sql: string }[] = [];
+  let prevs: Base[] = [];
   try {
-    prevs = previousSchemas();
+    prevs = await previousSchemas();
   } catch (err) {
-    failures.push(`could not read earlier committed versions of schema.sql from git: ${(err as Error).message}`);
+    failures.push(`could not find earlier versions of schema.sql to upgrade from: ${(err as Error).message}`);
   }
   // Each upgrade check gets its own pair of scratch databases; they run in parallel to keep the test command quick.
   // The databases are created one by one first (one admin connection), then the checks run concurrently.

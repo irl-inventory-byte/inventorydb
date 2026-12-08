@@ -674,3 +674,18 @@ create table if not exists store_switch (
   details text not null default ''
 );
 
+
+-- Which versions of this file were applied to this database (one row per distinct file content; re-applying the
+-- same content only moves last_applied_at). Written by scripts/post-merge.sh (db/record-schema.sql, in the same
+-- transaction as the apply) and scripts/apply-schema.mts. scripts/check-schema.mts upgrades a scratch copy of the
+-- newest recorded version, so a schema change is always checked against what this database actually has.
+-- The published database's tables come from Publish (not from these scripts), so its version is found from the
+-- last "Published your App" commit instead.
+create table if not exists schema_applied (
+  sha256 text primary key,
+  git_commit text not null default '',
+  applied_by text not null default '',
+  first_applied_at timestamptz not null default now(),
+  last_applied_at timestamptz not null default now(),
+  schema_sql text not null
+);

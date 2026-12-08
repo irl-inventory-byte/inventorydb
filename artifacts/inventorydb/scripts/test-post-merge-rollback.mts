@@ -24,6 +24,8 @@ if (!process.env.DATABASE_URL) {
 }
 
 const schemaRel = "artifacts/inventorydb/db/schema.sql";
+const recordRel = "artifacts/inventorydb/db/record-schema.sql";
+const recordFile = fileURLToPath(new URL("../db/record-schema.sql", import.meta.url));
 const schemaFile = fileURLToPath(new URL("../db/schema.sql", import.meta.url));
 const postMergeFile = fileURLToPath(new URL("../../../scripts/post-merge.sh", import.meta.url));
 const current = readFileSync(schemaFile, "utf8");
@@ -50,6 +52,8 @@ function runBlock(db: string, sql: string): { status: number; output: string } {
   try {
     mkdirSync(join(dir, "artifacts/inventorydb/db"), { recursive: true });
     writeFileSync(join(dir, schemaRel), sql);
+    // post-merge.sh records the applied version with db/record-schema.sql in the same psql call (same transaction).
+    writeFileSync(join(dir, recordRel), readFileSync(recordFile, "utf8"));
     writeFileSync(join(dir, "run.sh"), `#!/bin/bash\nset -e\n${block}\n`);
     try {
       const out = execFileSync("bash", ["run.sh"], {
