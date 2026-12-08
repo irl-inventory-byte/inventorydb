@@ -317,10 +317,66 @@ function saveTimingScripts(dir: string): string[] {
     .sort();
 }
 
-/** saveBoundDrift for every save-timing script in `dir`, as "file: problem" lines (empty when all use SAVE_LIMITS). */
+/** What a script uses to time saves: watching rebuild holds, collecting timed saves, or finding the longest hold. */
+const SAVE_TIMERS = ["HoldWatcher", "TimedSave", "longestHold"] as const;
+
+/** Scripts that use HoldWatcher only to check HoldWatcher itself; they time no saves (TimedSave / longestHold still count). */
+const HOLD_WATCHER_SELF_TESTS = ["test-hold-watcher.mts"];
+
+/**
+ * The save timers (SAVE_TIMERS) a script uses: imported from ./save-waits (under any name), reached through a
+ * namespace import of it, `new HoldWatcher(`, or TimedSave anywhere. A local variable that happens to be called
+ * longestHold (test-event-totals) is not a save timer.
+ */
+function saveTimersUsed(source: string): string[] {
+  const code = codeOf(source);
+  const imported = [...code.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*["']\.\/save-waits(?:\.[mc]?[jt]s)?["']/g)]
+    .flatMap((m) => m[1].split(","))
+    .map((s) => s.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim());
+  const namespaces = [...code.matchAll(/import\s*(?:type\s*)?\*\s*as\s+(\w+)\s*from\s*["']\.\/save-waits(?:\.[mc]?[jt]s)?["']/g)].map((m) => m[1]);
+  return SAVE_TIMERS.filter(
+    (name) =>
+      imported.includes(name) ||
+      namespaces.some((ns) => new RegExp(`(?<![\\w.$])${ns}\\s*\\.\\s*${name}\\b`).test(code)) ||
+      (name === "HoldWatcher" && /\bnew\s+HoldWatcher\b/.test(code)) ||
+      (name === "TimedSave" && /(?<![\w.$])TimedSave\b/.test(code)),
+  );
+}
+
+/**
+ * A script that times saves must hand them to assertSaveWaits, or nothing holds them to SAVE_LIMITS and it passes
+ * however slow saves get. Scripts that time page reads instead (assertReadWaits, checked by the page-timing scan)
+ * and HoldWatcher's own test (HOLD_WATCHER_SELF_TESTS, while it uses nothing but HoldWatcher) are let off.
+ */
+function uncheckedSaveTiming(file: string, source: string): string[] {
+  const code = codeOf(source);
+  const timers = saveTimersUsed(source);
+  if (!timers.length) return [];
+  if (callArgs(code, "assertSaveWaits").length || callArgs(code, "assertReadWaits").length) return [];
+  if (HOLD_WATCHER_SELF_TESTS.includes(file) && timers.every((t) => t === "HoldWatcher")) return [];
+  return [`times saves (${timers.join(", ")}) but never calls assertSaveWaits, so its saves are never held to SAVE_LIMITS`];
+}
+
+/** Every script in `dir` (other than save-waits.ts and this file) that uses a save timer (saveTimersUsed). */
+function saveTimerScripts(dir: string): string[] {
+  const own = fileURLToPath(import.meta.url).split(/[\\/]/).at(-1);
+  return readdirSync(dir)
+    .filter((f) => /\.(?:mts|ts|mjs|js)$/.test(f) && f !== "save-waits.ts" && f !== own)
+    .filter((f) => saveTimersUsed(readFileSync(join(dir, f), "utf8")).length > 0)
+    .sort();
+}
+
+/**
+ * saveBoundDrift for every script in `dir` that checks saves (assertSaveWaits / slowMoments) or times them (a save
+ * timer), plus each save-timing script that never calls assertSaveWaits, as "file: problem" lines (empty when all
+ * hold their saves to SAVE_LIMITS).
+ */
 function saveBoundDriftIn(dir: string): { files: string[]; problems: string[] } {
-  const files = saveTimingScripts(dir);
-  const problems = files.flatMap((f) => saveBoundDrift(readFileSync(join(dir, f), "utf8")).map((p) => `${f}: ${p}`));
+  const files = [...new Set([...saveTimingScripts(dir), ...saveTimerScripts(dir)])].sort();
+  const problems = files.flatMap((f) => {
+    const source = readFileSync(join(dir, f), "utf8");
+    return [...uncheckedSaveTiming(f, source), ...saveBoundDrift(source)].map((p) => `${f}: ${p}`);
+  });
   return { files, problems };
 }
 
@@ -331,6 +387,10 @@ function saveBoundsInUse() {
     assert.ok(all.files.includes(f), `save-timing script ${f} not found (found ${JSON.stringify(all.files)})`);
   }
   assert.ok(!all.files.includes("run-db-tests.mts"), "run-db-tests.mts only reads slow moment lines; it should not be scanned");
+  for (const f of ["test-rebuild-fail.mts", "test-rebuild-final-fail.mts", "test-hold-watcher.mts", "test-rebuilds-together.mts"]) {
+    assert.ok(all.files.includes(f), `script ${f} times saves or watches holds but was not scanned (found ${JSON.stringify(all.files)})`);
+  }
+  assert.ok(!all.files.includes("test-event-totals.mts"), "test-event-totals.mts only has a local longestHold; it times no saves");
   assert.deepEqual(all.problems, [], "every script calling assertSaveWaits / slowMoments must judge saves by SAVE_LIMITS");
   // Made-up save-timing scripts next to a copy of a real one: each way of using limits of its own is named.
   const real = readFileSync(join(dir, "test-rebuild-saves.mts"), "utf8");
@@ -375,6 +435,48 @@ function saveBoundsInUse() {
     writeFileSync(join(tmp, "test-other-saves.mts"), 'import { slowMoments } from "./save-waits";\nconst m = slowMoments(saves, [], 2500);\n');
     assert.deepEqual(saveBoundDriftIn(tmp).problems, [
       "test-other-saves.mts: slowMoments(saves, [], 2500) uses its own bound 2500 instead of SAVE_LIMITS.boundMs",
+    ]);
+    // A script that times saves (HoldWatcher, TimedSave, longestHold) but never runs them through assertSaveWaits
+    // is found and named, however it reaches the save timers; one that does call it, or that times page reads
+    // (assertReadWaits), passes. A local variable called longestHold is not a save timer.
+    const timed = (imports: string, body: string) =>
+      `import { ${imports} } from "./save-waits";\nconst saves: TimedSave[] = [];\n${body}\n`;
+    const record = "const watcher = new HoldWatcher(process.env.DATABASE_URL);\nsaves.push({ kind: 'new', start: 0, ms: 45_000 });";
+    const unchecked: [string, string, string][] = [
+      ["no check at all", timed("HoldWatcher, type TimedSave", record), "HoldWatcher, TimedSave"],
+      ["imported, never called", timed("HoldWatcher, assertSaveWaits, type TimedSave", `${record}\n// assertSaveWaits(saves, watcher.list(), 'x');`), "HoldWatcher, TimedSave"],
+      ["longest hold only", 'import { longestHold } from "./save-waits";\nconst l = longestHold(holds);\nif (l) console.log(l.rebuild);\n', "longestHold"],
+      ["only slowMoments", timed("SAVE_LIMITS, slowMoments, type TimedSave", "const m = slowMoments(saves, [], SAVE_LIMITS.boundMs);"), "TimedSave"],
+      ["namespace import", 'import * as sw from "./save-waits";\nconst w = new sw.HoldWatcher(url);\nconst saves: sw.TimedSave[] = [];\n', "HoldWatcher, TimedSave"],
+      ["renamed import", 'import { HoldWatcher as Watcher } from "./save-waits";\nconst w = new Watcher(url);\n', "HoldWatcher"],
+    ];
+    for (const [what, body, timers] of unchecked) {
+      writeFileSync(join(tmp, "test-other-saves.mts"), body);
+      r = saveBoundDriftIn(tmp);
+      assert.ok(r.files.includes("test-other-saves.mts"), `save timing "${what}" not scanned: ${JSON.stringify(r.files)}`);
+      assert.ok(
+        r.problems.includes(`test-other-saves.mts: times saves (${timers}) but never calls assertSaveWaits, so its saves are never held to SAVE_LIMITS`),
+        `save timing "${what}" without assertSaveWaits not caught: ${JSON.stringify(r.problems)}`,
+      );
+    }
+    const passing: [string, string][] = [
+      ["checked", timed("HoldWatcher, assertSaveWaits, type TimedSave", `${record}\nassertSaveWaits(saves, watcher.list(), "x");`)],
+      ["page reads", timed("HoldWatcher, assertReadWaits, type TimedSave", `${record}\nassertReadWaits(saves, watcher.list(), () => 900, "x");`)],
+    ];
+    for (const [what, body] of passing) {
+      writeFileSync(join(tmp, "test-other-saves.mts"), body);
+      assert.deepEqual(saveBoundDriftIn(tmp).problems, [], `save timing "${what}" wrongly flagged`);
+    }
+    writeFileSync(join(tmp, "test-other-saves.mts"), "const held = [{ ms: 3 }];\nconst longestHold = Math.max(...held.map((h) => h.ms));\n");
+    assert.deepEqual(saveBoundDriftIn(tmp), { files: ["test-rebuild-saves.mts"], problems: [] }, "a local longestHold is not a save timer");
+    // HoldWatcher's own test uses HoldWatcher without timing saves; once it collects timed saves it is held too.
+    rmSync(join(tmp, "test-other-saves.mts"));
+    const watcherTest = readFileSync(join(dir, "test-hold-watcher.mts"), "utf8");
+    writeFileSync(join(tmp, "test-hold-watcher.mts"), watcherTest);
+    assert.deepEqual(saveBoundDriftIn(tmp).problems, [], "test-hold-watcher.mts only checks HoldWatcher itself");
+    writeFileSync(join(tmp, "test-hold-watcher.mts"), watcherTest.replace("import { HoldWatcher,", "import { HoldWatcher, type TimedSave,"));
+    assert.deepEqual(saveBoundDriftIn(tmp).problems, [
+      "test-hold-watcher.mts: times saves (HoldWatcher, TimedSave) but never calls assertSaveWaits, so its saves are never held to SAVE_LIMITS",
     ]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
