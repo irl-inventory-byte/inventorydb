@@ -69,6 +69,31 @@ too). Two `/dashboard` loops ran throughout (2,873 loads, all 200).
 - The all-time comparison takes ~3.5x longer inside the server than standalone (92 s vs ~26 s) because it gives way
   to queued page loads.
 
+## Results (2026-12-07, 14.9M events): comparison reads disk-block ranges instead of primary-key pages
+The whole-copy comparison now reads each table a range of its disk blocks at a time (TID range scan, 16–512
+blocks per piece, aimed at ~80 ms) instead of keyset pages of the primary key. At this scale `event_totals` is
+539 MB but its primary key 972 MB, and keyset pages read both in index order: ~226k blocks through the 128 MB
+shared buffers per comparison, evicting the dashboards' data. Block ranges read the heap once in disk order:
+~83k blocks. Setup as above (multiply ~6 min, totals + copies 4 min, item summaries 11 min, field usage 9 min);
+the same three corrupted rows; two `/dashboard` loops throughout (all 200).
+
+| Window | Loads | Median | p90 | Max |
+|---|---|---|---|---|
+| Idle (first server, 05:44–05:55) | 3,880 | 0.303 s | 0.370 s | 1.43 s |
+| Idle (second server, before its check) | 679 | 0.308 s | 0.397 s | 0.69 s |
+| Repair: compare `event_totals_hubs_all` (3.1 s, 38 pieces, longest 68 ms) | 26 | 0.307 s | 0.363 s | 0.39 s |
+| Repair: compare `event_totals_all` (23 s, 171 pieces, longest 301 ms) | 134 | 0.314 s | 0.378 s | 0.62 s |
+| Whole repair (27 s) | 160 | 0.313 s | 0.378 s | 0.62 s |
+
+- Dashboard median during the repair is within ~3% of idle (previous run: 0.62 vs 0.47 s, +32%); the repair took
+  27 s instead of 111 s and held saves at most 208 ms. All copies equal the hourly tables afterwards.
+- An intermediate try with up to 1,024 blocks per piece (~100 ms target) gave a 37 s repair, longest piece 713 ms,
+  median 0.323 s: a big range that was fast when cached overshoots several times under page load, hence the
+  smaller cap.
+- Standalone under the same page load: `event_totals_all` 13–14 s, 170 pieces, longest 175 ms (keyset pages: up
+  to 40,000 rows, longest 1.6 s in the server).
+- A comparison run from a separate process (step 6) does not give way to the server's queued pages, so dashboards
+  slow to 1.8–3 s while it runs; time pages only against the in-server repair.
 ## Results (2026-12-07, 14.9M events): handover saves during a real repair
 Same setup and corruption as above (an all-time row +7, an all-time hubs row −3, a bogus per-day row for today), two
 `/dashboard` loops, and the save script from step 7 running throughout. Runs with one save loop (~2 saves/s) and

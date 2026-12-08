@@ -148,11 +148,11 @@ try {
   const all = await a.countEvents({}, []);
   assert.equal(all[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the repairs");
 
-  // Whole copies are compared a page of each table's primary key at a time: with tiny, odd-sized pages, page
-  // boundaries fall inside groups (a group's hourly rows spread over many pages), and several wrong groups at
+  // Whole copies are compared a range of each table's disk blocks at a time: with tiny, odd-sized ranges, range
+  // boundaries fall inside groups (a group's hourly rows spread over many ranges), and several wrong groups at
   // once (off by some, missing from the copy, only in the copy) must all be mended exactly.
   const paging = { ...COPY_PAGING };
-  Object.assign(COPY_PAGING, { first: 37, min: 7, max: 300 });
+  Object.assign(COPY_PAGING, { first: 3, min: 1, max: 37 });
   try {
     await pool.query("update event_totals_all set n = n + 2 where ctid in (select ctid from event_totals_all order by n desc limit 3)");
     await pool.query("delete from event_totals_all where ctid = (select ctid from event_totals_all where n > 0 order by n limit 1)");

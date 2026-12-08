@@ -271,13 +271,13 @@ export interface TotalsStatus {
 const LOCK_KEY = REBUILD_LOCKS.eventTotals; // one rebuild at a time, across server processes (rebuild-locks.ts)
 const CHECK_EVERY_MS = 10 * 60_000;
 /**
- * Rows read per piece when comparing a whole copy with its hourly table (copyTableDrift): the first page's
- * size, then halved or doubled within min..max to keep each piece at 50–200 ms. Measured at ~15M events
- * (2.6M hourly rows): a cold 20,000-row page of event_totals read ~1,500 disk pages in ~0.8 s; with this sizing
- * the pieces took ~90 ms (median), the whole comparison ~25–45 s plus pauses, the temp table ~250 MB.
- * Mutable only so tests can force tiny pages (page boundaries inside groups).
+ * Disk blocks (8 kB) read per piece when comparing a whole copy with its hourly table (copyTableDrift): the first
+ * range's size, then scaled toward targetMs of reading per piece (at most doubling) within min..max. Measured at
+ * ~15M events (event_totals 69k blocks) under two dashboard loops: ~170 pieces, longest ~0.2–0.3 s, dashboards
+ * within ~3% of idle. A cap of 1,024 blocks let ranges that were fast while cached overshoot to ~0.7 s.
+ * Mutable only so tests can force tiny ranges (range boundaries inside groups).
  */
-export const COPY_PAGING = { first: 10_000, min: 1_000, max: 40_000 };
+export const COPY_PAGING = { first: 128, min: 16, max: 512, targetMs: 80 };
 /** Rows of a copy read per piece when looking for its zero rows (pruneNow). */
 const PRUNE_PAGE = 20_000;
 /**
@@ -938,8 +938,8 @@ export class EventTotals {
    * to one consistent difference.
    *
    * The pieces only append to a temporary table split into parts by a hash of the group (appending is several times
-   * cheaper than adding into existing rows): the copy's rows, then the hourly rows taken off, each a page of its
-   * primary key at a time (each page sized so a piece reads for about a tenth of a second). Last, each part is
+   * cheaper than adding into existing rows): the copy's rows, then the hourly rows taken off, each a range of its
+   * disk blocks at a time (each range sized so a piece reads for under a tenth of a second). Last, each part is
    * added up on its own: the groups whose sum is not zero.
    */
   private async copyTableDrift(lock: PoolClient, c: (typeof COPIES)[number]): Promise<Drift[number]> {
@@ -977,39 +977,40 @@ export class EventTotals {
       for (let k = 0; k < parts; k++) {
         await lock.query(`create temp table copy_drift_${k} partition of copy_drift for values in (${k})`);
       }
-      // The copy's rows (sign 1), then the hourly rows taken off (sign -1), each read a page of its primary key at
-      // a time (keyset paging, so every row is read once, whatever its hour looks like) and added up by the copy's
-      // columns within the page. Pages are sized by rows, not by hours: reading costs about the same per row, so a
-      // page's time doesn't jump at quiet nights or gaps in the history (hour ranges grown there overshot ~8x).
-      const sourceKey = ["hour", ...(TOTAL_TABLES.find((t) => t.table === c.source)?.cols ?? c.cols)];
-      const pages = async (table: string, keyCols: string[], select: string, sign: 1 | -1) => {
-        const key = keyCols.join(", ");
-        const params = keyCols.map((_, i) => `$${i + 1}`).join(", ");
+      // The copy's rows (sign 1), then the hourly rows taken off (sign -1), each read a range of the table's disk
+      // blocks at a time (a TID range scan: every row read once, in disk order, with no index pages; keyset pages
+      // of the primary key read its ~1 GB index too, in random order, and evicted the pages' data from the cache)
+      // and added up by the copy's columns within the range. A block holds about the same number of rows anywhere,
+      // so a range's reading time doesn't jump at quiet nights or gaps in the history.
+      const pages = async (table: string, select: string, sign: 1 | -1) => {
+        // Locked for the rest of the transaction, so no rewrite can move its rows: every row the snapshot sees lies
+        // in a block below the size read now (rows added later are invisible to it).
+        await lock.query(`lock table ${table} in access share mode`);
+        const sz = await lock.query<{ blocks: string }>(
+          "select (pg_relation_size($1::regclass) / current_setting('block_size')::int)::text as blocks",
+          [table],
+        );
+        const blocks = Number(sz.rows[0]?.blocks ?? 0);
         let size = COPY_PAGING.first;
-        let after: string[] | null = null;
-        for (;;) {
-          const last: string[] | null = await piece(async () => {
-            const res = await lock.query<Record<string, string>>(
-              `with p as (select ${key}, n from ${table}${after ? ` where (${key}) > (${params})` : ""}
-                         order by ${key} limit ${size}),
-                    ins as (insert into copy_drift select ${list}, n, ${part} from (
-                              select ${select}, ${sign === 1 ? "" : "-"}sum(n) as n from p
-                              group by ${cols.map((_, i) => i + 1).join(", ")} having sum(n) <> 0) s)
-               select ${key} from p order by ${keyCols.map((col) => `${col} desc`).join(", ")} limit 1`,
-              after ?? [],
-            );
-            const row = res.rows[0];
-            return row ? keyCols.map((col) => row[col]) : null;
-          });
-          if (!last) break;
-          after = last;
-          // aim for 50–200 ms of reading per piece
-          if (lastMs > 200) size = Math.max(COPY_PAGING.min, size >> 1);
-          else if (lastMs < 50) size = Math.min(COPY_PAGING.max, size * 2);
+        for (let from = 0; from < blocks; ) {
+          const to = Math.min(blocks, from + size);
+          await piece(() =>
+            lock.query(
+              `insert into copy_drift select ${list}, n, ${part} from (
+                 select ${select}, ${sign === 1 ? "" : "-"}sum(n) as n from ${table}
+                 where ctid >= '(${from},0)'::tid and ctid < '(${to},0)'::tid
+                 group by ${cols.map((_, i) => i + 1).join(", ")} having sum(n) <> 0) s`,
+            ),
+          );
+          from = to;
+          // Aim for targetMs of reading per piece: scale by the last piece's time per block (at most doubling, so a
+          // fast cached stretch can't make the next, uncached range overshoot by much), within min..max blocks.
+          const want = Math.round((size * COPY_PAGING.targetMs) / Math.max(1, lastMs));
+          size = Math.max(COPY_PAGING.min, Math.min(COPY_PAGING.max, size * 2, want));
         }
       };
-      await pages(c.table, cols, list, 1);
-      await pages(c.source, sourceKey, fromHours, -1);
+      await pages(c.table, list, 1);
+      await pages(c.source, fromHours, -1);
       const rows: Record<string, string>[] = [];
       for (let k = 0; k < parts; k++) {
         const res = await piece(() =>
