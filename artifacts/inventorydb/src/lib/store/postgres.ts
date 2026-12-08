@@ -198,6 +198,16 @@ export function createPool(connectionString: string): Pool {
   return pool;
 }
 
+/**
+ * Thrown inside a save's transaction when another save changed what it read in a way its locks could not
+ * prevent; the transaction is rolled back and run again (see tx).
+ */
+class SaveRaced extends Error {
+  constructor() {
+    super("another save stored the same event meanwhile");
+  }
+}
+
 export class PostgresBackend implements TableBackend {
   /** Running totals of events, for fast counts (see event-totals.ts). */
   readonly totals: EventTotals;
@@ -224,7 +234,8 @@ export class PostgresBackend implements TableBackend {
    *
    * Two saves can still deadlock on the totals rows (an edit takes away its old counts and then adds the new
    * ones, so two edits of nearby events may update the same per-day or all-time rows in opposite orders).
-   * Postgres then rolls one of them back whole, so it is simply run again.
+   * Postgres then rolls one of them back whole, so it is simply run again. A save that finds another save got
+   * in between in a way its locks don't prevent (SaveRaced) is run again the same way.
    */
   private async tx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt++) {
@@ -232,8 +243,8 @@ export class PostgresBackend implements TableBackend {
         return await this.txOnce(fn);
       } catch (err) {
         const deadlock = (err as { code?: string } | null)?.code === "40P01";
-        if (!deadlock || attempt >= 5) throw err;
-        this.deadlockRetries++;
+        if ((!deadlock && !(err instanceof SaveRaced)) || attempt >= 5) throw err;
+        if (deadlock) this.deadlockRetries++;
         await new Promise((r) => setTimeout(r, 20 * attempt + Math.random() * 50));
       }
     }
@@ -296,9 +307,10 @@ export class PostgresBackend implements TableBackend {
 
   /**
    * The ids of `rows` (events about to be upserted) that are new or change a column the event totals or the
-   * FO check-outs depend on. Call after lockEvents, so the stored values cannot change before the write.
+   * FO check-outs depend on, and whether any of them is already stored (an edit, not only new events). Call
+   * after lockEvents, so the stored values cannot change before the write.
    */
-  private async movedEvents(client: PoolClient, tab: TabName, rows: Row[]): Promise<string[]> {
+  private async movedEvents(client: PoolClient, tab: TabName, rows: Row[]): Promise<{ moved: string[]; edits: boolean }> {
     // The stored row after the upsert: the last row given for each id (see insert), as text.
     const want = new Map<string, string[]>();
     const columns = TABS[tab];
@@ -312,10 +324,11 @@ export class PostgresBackend implements TableBackend {
       [[...want.keys()]],
     );
     const stored = new Map(res.rows.map((r) => [String(r.event_id), MOVE_COLS.map((c) => String(r[c] ?? ""))]));
-    return [...want].filter(([id, v]) => {
+    const moved = [...want].filter(([id, v]) => {
       const s = stored.get(id);
       return !s || v.some((x, i) => x !== s[i]);
     }).map(([id]) => id);
+    return { moved, edits: moved.some((id) => stored.has(id)) };
   }
 
   /** Insert or update rows of `tab`, keeping event totals, FO check-outs and item summaries in step. */
@@ -330,15 +343,19 @@ export class PostgresBackend implements TableBackend {
         // of just the note (or recorded_at) of a big past handover would otherwise take its counts away and
         // add them back on the shared totals rows and recompute field usage of all its items from then on
         // (seconds at 5 lakh events a day), while other saves wait for those rows and item locks.
-        const moved = onConflict === "update" ? await this.movedEvents(client, tab, rows) : ids;
-        const old = moved.length && onConflict === "update" ? await eventFoCols(client, moved) : [];
+        const { moved, edits } = onConflict === "update" ? await this.movedEvents(client, tab, rows) : { moved: ids, edits: false };
+        const old = edits ? await eventFoCols(client, moved) : [];
         // The items of the counted events, old and new, are locked (in one sorted call, before any totals row) before
         // the events are counted: a change of an item's type (itemWrite) moves all of the item's events between the
         // totals' item-type groups, and must not run between this save's counting and its commit (see itemWrite).
         // An edit counts its events' old values (totalsBefore) before the write, so it locks first. New events are
         // first counted by applyTotalsChange at the end and nothing before the write reads them, so they lock right
         // after the write: the insert of a big handover (seconds, cold, at 5 lakh events a day) then runs before
-        // the lock, and saves of the same items don't wait for it (measured in scripts/LOAD-TEST.md).
+        // the lock, and saves of the same items don't wait for it (measured in scripts/LOAD-TEST.md). An upsert
+        // whose counted events are all new (none stored yet) is the same as an append. One that also edits a
+        // stored event locks all its items first, in one call: splitting it (stored items before the write, new
+        // ones after) would take item locks twice in one transaction, out of the one sorted order every save
+        // keeps, so two such saves could each hold an item the other waits for (a deadlock).
         const counted = () => {
           const movedSet = new Set(moved);
           return [
@@ -346,14 +363,22 @@ export class PostgresBackend implements TableBackend {
             ...rows.filter((r) => movedSet.has(String(r.event_id ?? ""))).map((r) => String(r.item_id ?? "").trim()),
           ];
         };
-        if (moved.length && onConflict === "update") await lockItems(client, counted());
+        if (edits) await lockItems(client, counted());
         const before = onConflict === "update" ? await eventKeys(client, ids) : [];
-        const totalsBefore = moved.length && onConflict === "update" ? await totalsOf(client, "e.event_id = any($1)", [moved]) : [];
+        const totalsBefore = edits ? await totalsOf(client, "e.event_id = any($1)", [moved]) : [];
         // Receipts: the batches the events were in (an edit could move one) and are in now.
         const batches = rows.map((r) => String(r.batch_id ?? ""));
         if (onConflict === "update") batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
-        await this.insert(client, tab, rows, onConflict);
-        if (moved.length && onConflict !== "update") await lockItems(client, counted());
+        const replaced = await this.insert(client, tab, rows, onConflict);
+        // An upsert of events none of which were stored when read above, while another save stored one of them
+        // (its insert committed meanwhile, or this insert waited for it): this replaced a row whose old values
+        // were never taken away from the totals. Run it again, now as an edit. (With its item locks taken before
+        // the insert, this case used to end in a deadlock with that save, and was run again the same way.)
+        if (!edits && moved.length && replaced.length) {
+          const movedSet = new Set(moved);
+          if (replaced.some((id) => movedSet.has(id))) throw new SaveRaced();
+        }
+        if (moved.length && !edits) await lockItems(client, counted());
         // Field usage only for events that are new or changed in a column it uses.
         if (moved.length) await refreshFo(client, foChanges(old, await eventFoCols(client, moved)));
         // Item summaries after the FO check-outs: their per-item locks are always taken in that order.
@@ -391,7 +416,7 @@ export class PostgresBackend implements TableBackend {
       const type = new Map<string, string>();
       for (const r of rows) type.set(String(r.item_id ?? "").trim(), itemTypeOf(String(r.item_type ?? "")));
       await this.tx((client) =>
-        this.itemWrite(client, [...type.keys()], (id) => type.get(id)!, () => this.insert(client, tab, rows, onConflict)),
+        this.itemWrite(client, [...type.keys()], (id) => type.get(id)!, async () => void (await this.insert(client, tab, rows, onConflict))),
       );
       return;
     }
@@ -446,7 +471,8 @@ export class PostgresBackend implements TableBackend {
     return (await this.select(tab)).rows;
   }
 
-  private async insert(client: Pool | PoolClient, tab: TabName, rows: Row[], onConflict: "error" | "update") {
+  /** Returns the keys of the rows that replaced a stored row (none with onConflict "error"). */
+  private async insert(client: Pool | PoolClient, tab: TabName, rows: Row[], onConflict: "error" | "update"): Promise<string[]> {
     const columns = TABS[tab];
     const key = columns[0];
     let list = this.clean(tab, rows);
@@ -464,18 +490,22 @@ export class PostgresBackend implements TableBackend {
       .slice(1)
       .map((c) => `${ident(c)} = excluded.${ident(c)}`)
       .join(", ");
+    const replaced: string[] = [];
     for (let i = 0; i < list.length; i += CHUNK) {
       const part = list.slice(i, i + CHUNK);
       const params: string[] = [];
       const values = part
         .map((r) => `(${r.map((v) => (params.push(v), `$${params.length}`)).join(", ")})`)
         .join(", ");
+      // A row that replaced a stored one has its xmax set (to this transaction) by the update; a new row's is 0.
       const tail =
         onConflict === "update"
-          ? ` on conflict (${ident(key)}) do ${update ? `update set ${update}` : "nothing"}`
+          ? ` on conflict (${ident(key)}) do ${update ? `update set ${update}` : "nothing"} returning ${ident(key)}::text as k, xmax::text <> '0' as replaced`
           : "";
-      await client.query(`insert into ${ident(tab)} (${cols}) values ${values}${tail}`, params);
+      const res = await client.query<{ k: string; replaced: boolean }>(`insert into ${ident(tab)} (${cols}) values ${values}${tail}`, params);
+      if (onConflict === "update") replaced.push(...res.rows.filter((r) => r.replaced).map((r) => r.k));
     }
+    return replaced;
   }
 
   async append(tab: TabName, rows: Row[]) {
