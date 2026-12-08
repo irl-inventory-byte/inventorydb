@@ -417,11 +417,11 @@ function readPageLimit(name: string, fallback: number, whole = false): number {
   return readEnvNumber(name, process.env[name], fallback, { min: 0, whole, what: "page-load limit" });
 }
 
-/** test-rebuilds-together.mts gives up on a timed page read after this long (the read fails the run instead). */
+/** timePageRounds / timePagesUntil give up on a timed page read after this long (the read fails the run instead). */
 export const PAGE_READ_TIMEOUT_MS = 10_000;
-/** test-rebuilds-together.mts phase 1 (rebuilds waiting for a save) times this many back-to-back rounds of page reads. */
+/** timePageRounds (phase 1: rebuilds waiting for a save) times this many back-to-back rounds of page reads. */
 export const PAGE_PHASE1_ROUNDS = 3;
-/** test-rebuilds-together.mts phase 2 fails if the rebuilds run longer than this while page reads are timed. */
+/** timePagesUntil (phase 2: rebuilds running) fails if the work runs longer than this while page reads are timed. */
 export const PAGE_PHASE_MAX_MS = 120_000;
 /**
  * The phases of page reads in test-rebuilds-together.mts, each with the longest slow moment it can show (a read
@@ -548,13 +548,109 @@ export const PAGE_LIMITS = checkPageLimits({
   momentsAllowed: readPageLimit("TEST_PAGE_SLOW_MOMENTS", 1, true),
 });
 
+/** A page a timing test reads: its name (used in timeout errors) and how to read it. */
+export type TimedPage = readonly [name: string, read: () => Promise<unknown>];
+/** One round of timed page reads: every page read at the same time, each one's start and time in ms, and its result. */
+export interface PageRound {
+  times: number[];
+  starts: number[];
+  results: unknown[];
+}
+
+/**
+ * Timed reads made by timePageRounds / timePagesUntil. assertReadWaits accepts only these, so every page-timing test
+ * reads pages with PAGE_READ_TIMEOUT_MS, PAGE_PHASE1_ROUNDS and PAGE_PHASE_MAX_MS (the values checkPageLimits
+ * assumes) and cannot pass timeouts of its own.
+ */
+const sharedTimedReads = new WeakSet<TimedSave[]>();
+
+function readWithin<T>(p: Promise<T>, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what}: no answer within ${PAGE_READ_TIMEOUT_MS} ms`)), PAGE_READ_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** Every page read once, all at the same time (as several people loading pages), each given up after PAGE_READ_TIMEOUT_MS. */
+async function timedRound(pages: readonly TimedPage[]): Promise<PageRound> {
+  const out = await Promise.all(
+    pages.map(async ([name, read]) => {
+      const t = performance.now();
+      const result = await readWithin(read(), name);
+      return { start: t, t: performance.now() - t, result };
+    }),
+  );
+  return { times: out.map((o) => o.t), starts: out.map((o) => o.start), results: out.map((o) => o.result) };
+}
+
+function timedReadsOf(pages: readonly TimedPage[], kinds: readonly string[]) {
+  if (kinds.length !== pages.length) throw new Error(`${kinds.length} kinds given for ${pages.length} timed pages`);
+  const reads: TimedSave[] = [];
+  sharedTimedReads.add(reads);
+  const record = (round: PageRound) => round.times.forEach((t, i) => reads.push({ kind: kinds[i], start: round.starts[i], ms: t }));
+  return { reads, record };
+}
+
+/**
+ * Phase 1 page timing: PAGE_PHASE1_ROUNDS back-to-back rounds of `pages`, each read recorded under its `kinds`
+ * entry (what boundOf looks up). `each` sees every round (e.g. to compare results).
+ */
+export async function timePageRounds(
+  pages: readonly TimedPage[],
+  kinds: readonly string[],
+  each?: (round: PageRound) => void,
+): Promise<TimedSave[]> {
+  const { reads, record } = timedReadsOf(pages, kinds);
+  for (let i = 0; i < PAGE_PHASE1_ROUNDS; i++) {
+    const round = await timedRound(pages);
+    each?.(round);
+    record(round);
+  }
+  return reads;
+}
+
+/**
+ * Phase 2 page timing: rounds of `pages` (pauseMs apart) until `done()`, failing with `what` once PAGE_PHASE_MAX_MS
+ * has passed. Each read is recorded under its `kinds` entry; `each` sees every round.
+ */
+export async function timePagesUntil(
+  pages: readonly TimedPage[],
+  kinds: readonly string[],
+  done: () => boolean,
+  what: string,
+  each?: (round: PageRound) => void,
+  pauseMs = 20,
+): Promise<TimedSave[]> {
+  const { reads, record } = timedReadsOf(pages, kinds);
+  const deadline = Date.now() + PAGE_PHASE_MAX_MS;
+  while (!done()) {
+    if (Date.now() >= deadline) throw new Error(`${what} did not finish within ${PAGE_PHASE_MAX_MS} ms`);
+    const round = await timedRound(pages);
+    each?.(round);
+    record(round);
+    await new Promise((r) => setTimeout(r, pauseMs));
+  }
+  return reads;
+}
+
 /**
  * Page reads' version of assertSaveWaits: `boundOf` is each read's usual bound. Prints every slow moment with what
  * the rebuilds were doing then, and fails if a read went past its bound + PAGE_LIMITS.limitExtraMs, a slow moment
  * lasted over PAGE_LIMITS.momentMs, or reads were slow at more than the allowed number of separate moments.
+ * `reads` must be the list timePageRounds / timePagesUntil returned (any other list is refused, so no test can time
+ * its pages with timeouts checkPageLimits does not know about).
  */
 export function assertReadWaits(reads: TimedSave[], holds: Hold[], boundOf: (r: TimedSave) => number, label: string): void {
   const { limitExtraMs, momentMs, gapMs, momentsAllowed } = PAGE_LIMITS;
+  if (!sharedTimedReads.has(reads)) {
+    throw new Error(
+      `${label}: page reads must be timed with timePageRounds / timePagesUntil (save-waits.ts), which use ` +
+        `PAGE_READ_TIMEOUT_MS, PAGE_PHASE1_ROUNDS and PAGE_PHASE_MAX_MS; this list was built elsewhere`,
+    );
+  }
   if (!reads.length) return;
   const moments = slowMoments(reads, holds, boundOf, gapMs);
   for (const m of moments) console.log(`     slow moment (page reads over their usual bound; ${label}): ${m.text}`);

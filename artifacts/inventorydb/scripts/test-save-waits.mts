@@ -16,6 +16,7 @@ import {
   SAVE_LIMITS,
   SAVE_PHASE_WAIT_MS,
   assertPhaseSpan,
+  assertReadWaits,
   assertSaveWaits,
   checkLimits,
   checkPageLimits,
@@ -24,7 +25,10 @@ import {
   readLimit,
   readLooseOptIn,
   slowMoments,
+  timePageRounds,
+  timePagesUntil,
   type Hold,
+  type TimedPage,
   type TimedSave,
 } from "./save-waits";
 
@@ -39,45 +43,20 @@ const hold = (rebuild: string, from: number, to: number, waits: [string, number]
   locks: new Set(["events ShareLock", "items ShareLock"]),
 });
 
-const PAGE_CONSTANTS = ["PAGE_READ_TIMEOUT_MS", "PAGE_PHASE_MAX_MS", "PAGE_BOUND_SLACK_MS"] as const;
-
 /**
- * checkPageLimits trusts test-rebuilds-together.mts to time its page reads with the shared constants. Reads that
- * source and lists every place it drifts from them: a constant not imported from ./save-waits or redefined locally,
- * a timed read (one passed to record) given another timeout, a timed-read loop with a deadline other than
- * PAGE_PHASE_MAX_MS (or none), or page bounds built without PAGE_BOUND_SLACK_MS or with a hard-coded slack.
+ * The page-read timeouts can no longer drift per script: assertReadWaits accepts only reads timed by
+ * timePageRounds / timePagesUntil (save-waits.ts), which always use PAGE_READ_TIMEOUT_MS, PAGE_PHASE1_ROUNDS and
+ * PAGE_PHASE_MAX_MS. What is left for a script to get wrong is its page bounds (checkPageLimits assumes every bound
+ * is at least PAGE_BOUND_SLACK_MS) and timing its pages some other way. Lists each such problem in its source.
  */
 function pageLimitDrift(source: string): string[] {
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const code = codeOf(source);
   const problems: string[] = [];
   const imported = /import\s*\{([^}]*)\}\s*from\s*["']\.\/save-waits["']/.exec(code)?.[1] ?? "";
-  for (const name of PAGE_CONSTANTS) {
-    if (!new RegExp(`\\b${name}\\b`).test(imported)) problems.push(`${name} is not imported from ./save-waits`);
-    if (new RegExp(`\\b(?:const|let|var)\\s+${name}\\b`).test(code)) problems.push(`${name} is redefined locally`);
-  }
-  const records = [...code.matchAll(/\brecord\(\s*\w+\s*,\s*(\w+)\s*\)/g)];
-  if (records.length === 0) problems.push("no timed page reads (record(phase, read)) found");
-  for (const m of records) {
-    const before = code.slice(0, m.index);
-    const read = [...before.matchAll(new RegExp(`\\b(?:const|let)\\s+${m[1]}\\s*=\\s*await\\s+readPages\\(([^)]*)\\)`, "g"))].at(-1);
-    const timeout = read?.[1].trim();
-    if (timeout !== "PAGE_READ_TIMEOUT_MS") {
-      problems.push(`timed page read "${m[1]}" uses readPages(${timeout ?? "?"}) instead of PAGE_READ_TIMEOUT_MS`);
-    }
-    // The loop the timed read runs in: a counted for loop ends by itself; a while loop must give up at the phase limit.
-    const loops = [...before.matchAll(/\b(while|for)\s*\(/g)];
-    const loop = loops.at(-1);
-    if (loop?.[1] !== "while") continue;
-    const body = code.slice(loop.index, m.index);
-    const deadline = /Date\.now\(\)\s*<\s*(\w+)/.exec(body)?.[1];
-    if (!deadline) {
-      problems.push(`the while loop timing "${m[1]}" has no Date.now() deadline`);
-      continue;
-    }
-    const set = [...code.slice(0, loop.index).matchAll(new RegExp(`\\b(?:const|let)\\s+${deadline}\\s*=\\s*Date\\.now\\(\\)\\s*\\+\\s*([^;\\n]+)`, "g"))].at(-1);
-    if (set?.[1].trim() !== "PAGE_PHASE_MAX_MS") {
-      problems.push(`phase deadline "${deadline}" is Date.now() + ${set?.[1].trim() ?? "?"} instead of PAGE_PHASE_MAX_MS`);
-    }
+  if (!/\bPAGE_BOUND_SLACK_MS\b/.test(imported)) problems.push("PAGE_BOUND_SLACK_MS is not imported from ./save-waits");
+  if (/\b(?:const|let|var)\s+PAGE_BOUND_SLACK_MS\b/.test(code)) problems.push("PAGE_BOUND_SLACK_MS is redefined locally");
+  if (!/\btimePage(?:Rounds|sUntil)\b/.test(imported) || !/\btimePage(?:Rounds|sUntil)\s*\(/.test(code)) {
+    problems.push("does not time its page reads with timePageRounds / timePagesUntil from ./save-waits");
   }
   const boundName = /\bboundOf\s*=[^;\n]*=>\s*(\w+)\[/.exec(code)?.[1];
   const bound = boundName && new RegExp(`\\b(?:const|let)\\s+${boundName}\\s*=([^;]+);`).exec(code)?.[1];
@@ -88,7 +67,9 @@ function pageLimitDrift(source: string): string[] {
 }
 
 /** Source without comments, so a mention of assertReadWaits in a comment does not count as a call. */
-const codeOf = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+function codeOf(source: string) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+}
 
 /**
  * Every script in `dir` (other than save-waits.ts, which defines it, and this file) that uses assertReadWaits in
@@ -105,33 +86,23 @@ function pageTimingScripts(dir: string): string[] {
 /** pageLimitDrift for every page-timing script in `dir`, as "file: problem" lines (empty when all use the limits). */
 function pageLimitDriftIn(dir: string): { files: string[]; problems: string[] } {
   const files = pageTimingScripts(dir);
-  const problems = files.flatMap((f) => {
-    const source = readFileSync(join(dir, f), "utf8");
-    const found = pageLimitDrift(source);
-    // A call through another name (import { assertReadWaits as check }) or from another module cannot be matched
-    // to its timed reads here, so it is refused rather than trusted.
-    if (!/\bassertReadWaits\s*\(/.test(codeOf(source))) found.push("uses assertReadWaits without calling it by name; cannot verify its page reads");
-    return found.map((p) => `${f}: ${p}`);
-  });
+  const problems = files.flatMap((f) => pageLimitDrift(readFileSync(join(dir, f), "utf8")).map((p) => `${f}: ${p}`));
   return { files, problems };
 }
 
-function pageLimitsInUse() {
+async function pageLimitsInUse() {
   const dir = fileURLToPath(new URL(".", import.meta.url));
   const all = pageLimitDriftIn(dir);
   assert.ok(all.files.includes("test-rebuilds-together.mts"), `page-timing scripts not found (found ${JSON.stringify(all.files)})`);
-  assert.deepEqual(all.problems, [], "every script calling assertReadWaits must use the shared page-limit constants");
-  const path = join(dir, "test-rebuilds-together.mts");
-  const source = readFileSync(path, "utf8");
-  // The check itself catches each kind of drift.
+  assert.deepEqual(all.problems, [], "every script calling assertReadWaits must time pages with the shared helpers and bounds");
+  const source = readFileSync(join(dir, "test-rebuilds-together.mts"), "utf8");
+  // The source check catches each kind of drift.
   const drifts: [string, string | RegExp, string, string][] = [
-    ["timed read timeout", /readPages\(PAGE_READ_TIMEOUT_MS\)/, "readPages(10_000)", 'uses readPages(10_000) instead of PAGE_READ_TIMEOUT_MS'],
-    ["phase deadline", "Date.now() + PAGE_PHASE_MAX_MS", "Date.now() + 120_000", "instead of PAGE_PHASE_MAX_MS"],
     ["bound slack", "t * 3 + PAGE_BOUND_SLACK_MS", "t * 3 + 300", "do not use PAGE_BOUND_SLACK_MS"],
     ["extra slack", "t * 3 + PAGE_BOUND_SLACK_MS", "t * 3 + PAGE_BOUND_SLACK_MS + 200", "add a hard-coded slack"],
-    ["local constant", "const PAGES_LIMIT_TEXT", "const PAGE_READ_TIMEOUT_MS = 20_000;\nconst PAGES_LIMIT_TEXT", "PAGE_READ_TIMEOUT_MS is redefined locally"],
+    ["local constant", "const PAGES_LIMIT_TEXT", "const PAGE_BOUND_SLACK_MS = 100;\nconst PAGES_LIMIT_TEXT", "PAGE_BOUND_SLACK_MS is redefined locally"],
     ["not imported", "  PAGE_BOUND_SLACK_MS,\n", "", "PAGE_BOUND_SLACK_MS is not imported"],
-    ["no deadline", /assert\.ok\(Date\.now\(\) < phase2Deadline[^\n]*\n/, "", "has no Date.now() deadline"],
+    ["own timing", /\btimePage(?:Rounds|sUntil)\b/g, "readPagesTimed", "does not time its page reads with timePageRounds"],
   ];
   for (const [what, from, to, expected] of drifts) {
     const changed = source.replace(from, to);
@@ -139,45 +110,56 @@ function pageLimitsInUse() {
     const found = pageLimitDrift(changed);
     assert.ok(found.some((p) => p.includes(expected)), `drift "${what}" not caught: ${JSON.stringify(found)}`);
   }
-  // A second page-timing script is found and checked too: made-up scripts next to a copy of the real one.
+  // A second page-timing script is found and checked too, including one that wraps the shared helper in its own.
   const tmp = mkdtempSync(join(tmpdir(), "page-limits-"));
   try {
     writeFileSync(join(tmp, "test-rebuilds-together.mts"), source);
     writeFileSync(join(tmp, "save-waits.ts"), "export function assertReadWaits() {}\n");
     writeFileSync(join(tmp, "test-no-pages.mts"), "// mentions assertReadWaits only in a comment\nexport {};\n");
     assert.deepEqual(pageLimitDriftIn(tmp), { files: ["test-rebuilds-together.mts"], problems: [] });
-    const fake = [
-      'import { PAGE_BOUND_SLACK_MS, PAGE_PHASE_MAX_MS, PAGE_READ_TIMEOUT_MS, assertReadWaits } from "./save-waits";',
+    const wrapped = [
+      'import { PAGE_BOUND_SLACK_MS, assertReadWaits as check, timePageRounds } from "./save-waits";',
       "const bound = usual.map((t) => Math.round(t * 3 + PAGE_BOUND_SLACK_MS));",
       "const boundOf = (r) => bound[r.i];",
-      "const reads = [];",
-      "for (let round = 0; round < 3; round++) {",
-      "  const read = await readPages(15_000);",
-      "  record(reads, read);",
-      "}",
-      'assertReadWaits(reads, [], boundOf, "made-up");',
+      "const timeAll = () => timePageRounds(PAGES, kinds);",
+      'check(await timeAll(), [], boundOf, "made-up");',
     ].join("\n");
-    writeFileSync(join(tmp, "test-other-pages.mts"), fake);
+    writeFileSync(join(tmp, "test-other-pages.mts"), wrapped);
     let r = pageLimitDriftIn(tmp);
     assert.deepEqual(r.files, ["test-other-pages.mts", "test-rebuilds-together.mts"]);
-    assert.deepEqual(r.problems, ['test-other-pages.mts: timed page read "read" uses readPages(15_000) instead of PAGE_READ_TIMEOUT_MS']);
-    // With the shared timeout it passes; called through an alias it is refused as unverifiable.
-    writeFileSync(join(tmp, "test-other-pages.mts"), fake.replace("readPages(15_000)", "readPages(PAGE_READ_TIMEOUT_MS)"));
-    assert.deepEqual(pageLimitDriftIn(tmp).problems, []);
+    assert.deepEqual(r.problems, [], "a script wrapping timePageRounds in its own helper is accepted");
+    // A script timing pages with its own loop and timeout is named, not passed.
     writeFileSync(
       join(tmp, "test-other-pages.mts"),
-      fake.replace("readPages(15_000)", "readPages(PAGE_READ_TIMEOUT_MS)").replace("assertReadWaits }", "assertReadWaits as check }").replace("assertReadWaits(", "check("),
+      wrapped.replace(", timePageRounds", "").replace("timePageRounds(PAGES, kinds)", "readPages(15_000)"),
     );
     r = pageLimitDriftIn(tmp);
-    assert.ok(r.problems.some((p) => p.startsWith("test-other-pages.mts: ") && p.includes("cannot verify")), JSON.stringify(r.problems));
-    // A script that times pages in a way the check does not recognise is named, not passed.
-    writeFileSync(join(tmp, "test-other-pages.mts"), 'import { assertReadWaits } from "./save-waits";\nassertReadWaits(await timeAll(9000), [], () => 1, "x");\n');
-    r = pageLimitDriftIn(tmp);
-    assert.ok(r.problems.some((p) => p.startsWith("test-other-pages.mts: ") && p.includes("no timed page reads")), JSON.stringify(r.problems));
+    assert.deepEqual(r.problems, ["test-other-pages.mts: does not time its page reads with timePageRounds / timePagesUntil from ./save-waits"]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
-  console.log(`ok   save-wait check: every page-timing script (${all.files.join(", ")}) times page reads with the limits checked at start`);
+
+  // At run time, assertReadWaits refuses reads not timed by the shared helpers (e.g. with a timeout of their own).
+  const pages: TimedPage[] = [["page a", async () => "a"], ["page b", async () => "b"]];
+  const kinds = ["page a (usual 1 ms)", "page b (usual 1 ms)"];
+  assert.throws(() => assertReadWaits([save(kinds[0], 0, 1)], [], () => 10_000, "own loop"), /must be timed with timePageRounds/);
+  assert.throws(() => assertReadWaits([], [], () => 10_000, "empty own list"), /must be timed with timePageRounds/);
+  let seen = 0;
+  const rounds = await timePageRounds(pages, kinds, (round) => {
+    assert.deepEqual(round.results, ["a", "b"]);
+    seen++;
+  });
+  assert.equal(seen, PAGE_PHASE1_ROUNDS);
+  assert.deepEqual(rounds.map((x) => x.kind), Array.from({ length: PAGE_PHASE1_ROUNDS }, () => kinds).flat());
+  assertReadWaits(rounds, [], () => 10_000, "shared rounds");
+  // A copy (e.g. filtered) is a list the helpers did not hand out, so it is refused too.
+  assert.throws(() => assertReadWaits(rounds.filter(() => true), [], () => 10_000, "copy"), /must be timed with timePageRounds/);
+  let left = 4;
+  const until = await timePagesUntil(pages, kinds, () => left-- <= 0, "made-up work", undefined, 0);
+  assert.equal(until.length, 4 * pages.length);
+  assertReadWaits(until, [], () => 10_000, "shared until");
+  await assert.rejects(timePageRounds(pages, ["only one"]), /1 kinds given for 2 timed pages/);
+  console.log(`ok   save-wait check: every page-timing script (${all.files.join(", ")}) times page reads with the shared helpers the limits assume`);
 }
 
 /** The tests that time saves against SAVE_LIMITS (run-db-tests.mts' SAVE_LIMIT_TESTS). */
@@ -658,7 +640,7 @@ else if (mode?.startsWith("bad-")) {
   process.exit(0);
 } else {
   limitParsing();
-  pageLimitsInUse();
+  await pageLimitsInUse();
   saveLimitsInUse();
   saveBoundsInUse();
   const self = fileURLToPath(import.meta.url);

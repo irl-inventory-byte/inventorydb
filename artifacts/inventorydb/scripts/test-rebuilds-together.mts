@@ -30,12 +30,12 @@ import {
   HoldWatcher,
   PAGE_BOUND_SLACK_MS,
   PAGE_LIMITS,
-  PAGE_PHASE1_ROUNDS,
-  PAGE_PHASE_MAX_MS,
   PAGE_PHASES,
-  PAGE_READ_TIMEOUT_MS,
   assertPhaseSpan,
   assertReadWaits,
+  timePageRounds,
+  timePagesUntil,
+  type TimedPage,
   type TimedSave,
 } from "./save-waits";
 import { holdsAdvisoryKey } from "./advisory-key";
@@ -103,7 +103,7 @@ async function cleanup() {
 const now = `${istDay(0)}T23:00:00+05:30`;
 const since30 = `${istDay(30)}T00:00:00+05:30`;
 /** What the dashboard and the Receipts page read, as a stable text to compare. */
-const PAGES: [string, () => Promise<unknown>][] = [
+const PAGES: TimedPage[] = [
   ["dashboard all-time counts", async () => sortJson(await r.countEvents({}, ["action"]))],
   ["dashboard 30-day counts", async () => sortJson(await r.countEvents({ since: since30, actions: ["check_out", "receive"] }, ["item_type", "action"]))],
   ["receipts page", async () => {
@@ -127,7 +127,10 @@ function within<T>(p: Promise<T>, limit: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Every page read once, all at the same time (as several people loading pages); each one's start and time in ms. */
+/**
+ * Every page read once, all at the same time; each one's start and time in ms. Only for the untimed reads (usual
+ * times, results before and after): the timed reads go through timePageRounds / timePagesUntil (save-waits.ts).
+ */
 async function readPages(limit: number): Promise<{ times: number[]; starts: number[]; results: unknown[] }> {
   const out = await Promise.all(
     PAGES.map(async ([name, read]) => {
@@ -174,8 +177,6 @@ try {
   const pageOf = new Map<string, number>(PAGES.map(([n], i) => [`${n} (usual ${Math.round(usual[i])} ms)`, i]));
   const kindOf = [...pageOf.keys()];
   const boundOf = (r: TimedSave) => bound[pageOf.get(r.kind)!];
-  const record = (into: TimedSave[], { times, starts }: { times: number[]; starts: number[] }) =>
-    times.forEach((t, i) => into.push({ kind: kindOf[i], start: starts[i], ms: t }));
   await watcher.start();
   assert.equal(inUse(), 0, "no pool connection out before the rebuilds start");
 
@@ -252,13 +253,10 @@ try {
   console.log(`ok   all four rebuilds running at once hold ${out} of ${POOL_MAX} pool connections`);
 
   // Page reads still get connections and come back as fast as usual.
-  const phase1: TimedSave[] = [];
-  for (let round = 0; round < PAGE_PHASE1_ROUNDS; round++) {
-    const read = await readPages(PAGE_READ_TIMEOUT_MS);
-    assert.deepEqual(read.results, want, "pages show the same numbers while the rebuilds wait");
-    record(phase1, read);
-  }
-  // The limits were checked against PAGE_PHASES (back-to-back rounds, no sleeps): refuse a loop that drifted.
+  const phase1 = await timePageRounds(PAGES, kindOf, (read) =>
+    assert.deepEqual(read.results, want, "pages show the same numbers while the rebuilds wait"),
+  );
+  // The limits were checked against PAGE_PHASES (back-to-back rounds, no sleeps): refuse a phase that drifted.
   assertPhaseSpan(PAGE_PHASES[0], PAGES.length, phase1);
   assertReadWaits(phase1, watcher.list(), boundOf, "while all four rebuilds waited for the save");
   assert.equal(inUse(), out, "page reads gave their connections back");
@@ -271,16 +269,10 @@ try {
   void settled.then(() => (done = true));
   let rounds = 0;
   const slowest = PAGES.map(() => 0);
-  const phase2: TimedSave[] = [];
-  const phase2Deadline = Date.now() + PAGE_PHASE_MAX_MS;
-  while (!done) {
-    assert.ok(Date.now() < phase2Deadline, `the four rebuilds did not finish within ${PAGE_PHASE_MAX_MS} ms`);
-    const read = await readPages(PAGE_READ_TIMEOUT_MS);
+  const phase2 = await timePagesUntil(PAGES, kindOf, () => done, "the four rebuilds", (read) => {
     read.times.forEach((t, i) => (slowest[i] = Math.max(slowest[i], t)));
-    record(phase2, read);
     rounds++;
-    await sleep(20);
-  }
+  });
   await settled;
   assert.equal(assertPhaseSpan(PAGE_PHASES[1], PAGES.length, phase2), rounds, "every phase-2 round was recorded");
   assert.deepEqual(failures, [], "every rebuild finished without an error");
