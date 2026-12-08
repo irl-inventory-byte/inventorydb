@@ -275,6 +275,33 @@ export const SAVE_LIMITS = checkLimits(
 );
 
 /**
+ * How long the rebuild save-time tests (test-rebuild-saves.mts, test-rebuild-kill.mts, test-rebuild-fail.mts,
+ * test-rebuild-final-fail.mts, test-totals-kill.mts) wait for a phase of a scenario (a rebuild to reach a piece,
+ * to finish, a killed backend to go away, the other rebuilds to catch up) before giving up on it. Saves themselves
+ * are never given a timeout: each is awaited however long it takes and its time goes to assertSaveWaits.
+ * checkSaveTimeouts keeps this above the hard limit; test-save-waits.mts checks those tests use nothing else.
+ */
+export const SAVE_PHASE_WAIT_MS = 120_000;
+
+/**
+ * Refuses a hard save limit the tests' own waits would cut short: a phase waiting on rebuilds that queue behind a
+ * save held for SAVE_PHASE_WAIT_MS gives up (failing as "timed out waiting") before that save ends, so a save
+ * limit at or past it could never be what catches the held save, and the run would never say a save waited too long.
+ */
+export function checkSaveTimeouts<T extends { limitMs: number }>(limits: T): T {
+  if (limits.limitMs >= SAVE_PHASE_WAIT_MS) {
+    throw new Error(
+      `TEST_SAVE_LIMIT_MS=${limits.limitMs} must be below ${SAVE_PHASE_WAIT_MS} (SAVE_PHASE_WAIT_MS): the rebuild ` +
+        `save-time tests give up waiting for a rebuild phase after ${SAVE_PHASE_WAIT_MS} ms, so a save held that long ` +
+        `would end the run as a phase timeout before the hard limit could catch it (lower TEST_SAVE_LIMIT_MS; default ` +
+        `${SAVE_LIMIT_DEFAULTS.limitMs})`,
+    );
+  }
+  return limits;
+}
+checkSaveTimeouts(SAVE_LIMITS);
+
+/**
  * One line naming the save-time limits in use, for the top of a test run's log. Any value that differs from the
  * default is marked with the variable that set it and the default, so a run with loosened limits never looks
  * like one at the defaults (a relaxed value left in the environment could otherwise hide real slowdowns).

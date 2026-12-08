@@ -11,9 +11,11 @@ import {
   LOOSE_LIMITS,
   PAGE_LIMITS,
   SAVE_LIMITS,
+  SAVE_PHASE_WAIT_MS,
   assertSaveWaits,
   checkLimits,
   checkPageLimits,
+  checkSaveTimeouts,
   describeSaveLimits,
   readLimit,
   readLooseOptIn,
@@ -172,6 +174,73 @@ function pageLimitsInUse() {
     rmSync(tmp, { recursive: true, force: true });
   }
   console.log(`ok   save-wait check: every page-timing script (${all.files.join(", ")}) times page reads with the limits checked at start`);
+}
+
+/** The tests that time saves against SAVE_LIMITS (run-db-tests.mts' SAVE_LIMIT_TESTS). */
+const SAVE_TIME_TESTS = ["test-rebuild-saves", "test-rebuild-kill", "test-rebuild-fail", "test-rebuild-final-fail", "test-totals-kill"];
+
+/**
+ * checkSaveTimeouts trusts the save-time tests to give up on a phase only after SAVE_PHASE_WAIT_MS and never to
+ * give up on a save at all. Reads one test's source and lists every place it drifts from that: SAVE_PHASE_WAIT_MS
+ * redefined locally, a deadline (`const x = performance.now() + ...` / `Date.now() + ...`) set to anything but
+ * SAVE_PHASE_WAIT_MS, an elapsed-time comparison against a number, a setTimeout other than the sleep helper's,
+ * a Promise.race or AbortSignal timeout, or a database timeout (statement / lock / idle-in-transaction) set by the test.
+ */
+function saveLimitDrift(source: string): string[] {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const problems: string[] = [];
+  const imported = /import\s*\{([^}]*)\}\s*from\s*["']\.\/save-waits["']/.exec(code)?.[1] ?? "";
+  if (/\b(?:const|let|var)\s+SAVE_PHASE_WAIT_MS\b/.test(code)) problems.push("SAVE_PHASE_WAIT_MS is redefined locally");
+  let deadlines = 0;
+  for (const m of code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(?:performance|Date)\.now\(\)\s*\+\s*([^;\n]+)/g)) {
+    deadlines++;
+    if (m[2].trim() !== "SAVE_PHASE_WAIT_MS") {
+      problems.push(`deadline "${m[1]}" is now() + ${m[2].trim()} instead of SAVE_PHASE_WAIT_MS`);
+    }
+  }
+  if (deadlines && !/\bSAVE_PHASE_WAIT_MS\b/.test(imported)) problems.push("SAVE_PHASE_WAIT_MS is not imported from ./save-waits");
+  for (const m of code.matchAll(/(?:performance|Date)\.now\(\)\s*-\s*[\w.]+\s*[<>]=?\s*([\d_.]+)/g)) {
+    problems.push(`elapsed time compared with a hard-coded ${m[1]} ms`);
+  }
+  for (const m of code.matchAll(/\bsetTimeout\(([^)]*)\)/g)) {
+    if (!/^\s*\w+\s*,\s*ms\s*$/.test(m[1])) problems.push(`setTimeout(${m[1].trim()}) gives up on its own timer`);
+  }
+  if (/\bPromise\.race\(/.test(code)) problems.push("Promise.race can give up on a save or phase on its own timer");
+  if (/\bAbortSignal\.timeout\(/.test(code)) problems.push("AbortSignal.timeout gives up on its own timer");
+  for (const m of code.matchAll(/\b(statement_timeout|lock_timeout|idle_in_transaction_session_timeout)\b/g)) {
+    problems.push(`sets ${m[1]}, which can end a save before the hard limit is checked`);
+  }
+  return problems;
+}
+
+function saveLimitsInUse() {
+  const sources = new Map<string, string>();
+  for (const name of SAVE_TIME_TESTS) {
+    const source = readFileSync(fileURLToPath(new URL(`./${name}.mts`, import.meta.url)), "utf8");
+    sources.set(name, source);
+    assert.deepEqual(saveLimitDrift(source), [], `${name}.mts must wait for phases with SAVE_PHASE_WAIT_MS only`);
+  }
+  // The check itself catches each kind of drift.
+  const kill = sources.get("test-rebuild-kill")!;
+  const saves = sources.get("test-rebuild-saves")!;
+  const drifts: [string, string, string | RegExp, string, string][] = [
+    ["phase deadline", kill, /performance\.now\(\) \+ SAVE_PHASE_WAIT_MS;/, "performance.now() + 120_000;", "now() + 120_000 instead of SAVE_PHASE_WAIT_MS"],
+    ["named wait", kill, /performance\.now\(\) \+ SAVE_PHASE_WAIT_MS;/, "performance.now() + WAIT_MS;", "now() + WAIT_MS instead of SAVE_PHASE_WAIT_MS"],
+    ["overlap pause", saves, "performance.now() + SAVE_PHASE_WAIT_MS", "performance.now() + 60_000", "now() + 60_000 instead"],
+    ["local constant", kill, "const SAVERS = 3;", "const SAVERS = 3;\nconst SAVE_PHASE_WAIT_MS = 4000;", "SAVE_PHASE_WAIT_MS is redefined locally"],
+    ["not imported", kill, "SAVE_PHASE_WAIT_MS, assertSaveWaits", "assertSaveWaits", "SAVE_PHASE_WAIT_MS is not imported"],
+    ["elapsed check", kill, "const deadline = performance.now() + SAVE_PHASE_WAIT_MS;", "const t1 = performance.now();\n  if (performance.now() - t1 > 3000) throw new Error();", "hard-coded 3000 ms"],
+    ["save timeout", kill, "await (kind === \"new\" ? newHandover(db, k) : editOld(db, k));", "await Promise.race([kind === \"new\" ? newHandover(db, k) : editOld(db, k), sleep(3000)]);", "Promise.race"],
+    ["timer", kill, "await sleep(20);", "setTimeout(() => { stop = true; }, 4000);", "gives up on its own timer"],
+    ["db timeout", kill, "const poolA = createPool(process.env.DATABASE_URL);", "const poolA = createPool(process.env.DATABASE_URL);\npoolA.on(\"connect\", (c) => void c.query(\"set statement_timeout = 3000\"));", "sets statement_timeout"],
+  ];
+  for (const [what, source, from, to, expected] of drifts) {
+    const changed = source.replace(from, to);
+    assert.notEqual(changed, source, `drift "${what}": the test no longer has ${from}`);
+    const found = saveLimitDrift(changed);
+    assert.ok(found.some((p) => p.includes(expected)), `drift "${what}" not caught: ${JSON.stringify(found)}`);
+  }
+  console.log("ok   save-wait check: the rebuild save-time tests wait for phases only with SAVE_PHASE_WAIT_MS, checked at start");
 }
 
 /** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
@@ -354,6 +423,16 @@ function limitParsing() {
   for (const raw of ["0", "true", "yes", "2"]) {
     assert.throws(() => readLooseOptIn(raw), (err: Error) => err.message.startsWith(`TEST_SAVE_LIMITS_LOOSE=${JSON.stringify(raw)} is not valid`));
   }
+  // A hard limit the tests' phase waits would cut short is refused, with or without the opt-in.
+  assert.equal(SAVE_PHASE_WAIT_MS, 120_000);
+  assert.deepEqual(checkSaveTimeouts({ limitMs: 119_999 }), { limitMs: 119_999 });
+  for (const limitMs of [120_000, 600_000]) {
+    assert.throws(
+      () => checkSaveTimeouts({ limitMs }),
+      (err: Error) => err.message.startsWith(`TEST_SAVE_LIMIT_MS=${limitMs} must be below 120000 (SAVE_PHASE_WAIT_MS)`),
+      `hard limit ${limitMs} must be refused`,
+    );
+  }
   // Page-load limits under which one of assertReadWaits' checks could never fire are refused too.
   const page = (limitExtraMs: number, momentMs: number, momentsAllowed: number) => ({ limitExtraMs, momentMs, momentsAllowed });
   for (const ok of [page(3000, 5000, 1), page(9699, 29_999, 1), page(0, 301, 1), page(3000, 0, 0), page(3000, 300, 0), page(3000, 5000, 2)]) {
@@ -384,10 +463,10 @@ function limitParsing() {
 }
 
 function looseLimits() {
-  // TEST_SAVE_LIMIT_MS=600000, TEST_SLOW_MOMENTS=1000, TEST_SAVE_LIMITS_LOOSE=1: taken as given, and the checks
-  // use them (a 10-minute limit is honoured, not capped).
+  // TEST_SAVE_LIMIT_MS=100000, TEST_SLOW_MOMENTS=1000, TEST_SAVE_LIMITS_LOOSE=1: taken as given, and the checks
+  // use them (a 100 s limit is honoured, not capped; it is still below SAVE_PHASE_WAIT_MS).
   assert.equal(LOOSE_LIMITS, true);
-  assert.deepEqual(SAVE_LIMITS, { boundMs: 2000, limitMs: 600_000, momentsAllowed: 1000 });
+  assert.deepEqual(SAVE_LIMITS, { boundMs: 2000, limitMs: 100_000, momentsAllowed: 1000 });
   assert.equal(run([save("slow", 0, 60_000)], []).error, null);
   console.log("ok   save-wait check: TEST_SAVE_LIMITS_LOOSE=1 allows limits past the ceilings");
 }
@@ -405,6 +484,7 @@ else if (mode?.startsWith("bad-")) {
 } else {
   limitParsing();
   pageLimitsInUse();
+  saveLimitsInUse();
   const self = fileURLToPath(import.meta.url);
   const base = { ...process.env };
   delete base.TEST_SAVE_BOUND_MS;
@@ -425,7 +505,7 @@ else if (mode?.startsWith("bad-")) {
       TEST_PAGE_SLOW_MOMENTS: "0",
     },
     zero: { TEST_SLOW_MOMENTS: "0" },
-    loose: { TEST_SAVE_LIMIT_MS: "600000", TEST_SLOW_MOMENTS: "1000", TEST_SAVE_LIMITS_LOOSE: "1" },
+    loose: { TEST_SAVE_LIMIT_MS: "100000", TEST_SLOW_MOMENTS: "1000", TEST_SAVE_LIMITS_LOOSE: "1" },
   };
   for (const [name, env] of Object.entries(setups)) {
     const r = spawnSync(process.execPath, [...process.execArgv, self], {
@@ -537,7 +617,7 @@ else if (mode?.startsWith("bad-")) {
   }
   // With the opt-in, the loosened run goes ahead but says so loudly.
   const warned = spawnSync(process.execPath, [...process.execArgv, self], {
-    env: { ...base, TEST_SAVE_LIMIT_MS: "600000", TEST_SAVE_LIMITS_LOOSE: "1", SAVE_WAITS_TEST_MODE: "loose-warning" },
+    env: { ...base, TEST_SAVE_LIMIT_MS: "100000", TEST_SAVE_LIMITS_LOOSE: "1", SAVE_WAITS_TEST_MODE: "loose-warning" },
     encoding: "utf8",
   });
   if (warned.status !== 0 || !warned.stderr.includes("WARNING: save-time limits loosened past the usual ceilings")) {
@@ -545,6 +625,19 @@ else if (mode?.startsWith("bad-")) {
     process.exit(1);
   }
   console.log("ok   save-wait check: limits past the ceilings stop the run unless TEST_SAVE_LIMITS_LOOSE=1, which warns");
+  // A hard limit at or past the tests' phase wait stops the run even with the opt-in, naming the value and the wait.
+  for (const value of ["120000", "600000"]) {
+    const r = spawnSync(process.execPath, [...process.execArgv, self], {
+      env: { ...base, TEST_SAVE_LIMIT_MS: value, TEST_SAVE_LIMITS_LOOSE: "1", SAVE_WAITS_TEST_MODE: "bad-past-phase-wait" },
+      encoding: "utf8",
+    });
+    const out = `${r.stdout}${r.stderr}`;
+    if (r.status === 0 || !out.includes(`TEST_SAVE_LIMIT_MS=${value} must be below 120000 (SAVE_PHASE_WAIT_MS)`)) {
+      console.error(`save-wait check tests failed: TEST_SAVE_LIMIT_MS=${value} was not refused (exit ${r.status}):\n${out}`);
+      process.exit(1);
+    }
+  }
+  console.log("ok   save-wait check: a hard limit the tests' phase waits would cut short stops the run");
   // Page-load limits that leave a page-load check unable to fire stop the run the same way, naming the variables.
   const contradictoryPages: [Record<string, string>, string][] = [
     [{ TEST_PAGE_LIMIT_EXTRA_MS: "10000" }, "TEST_PAGE_LIMIT_EXTRA_MS=10000 must be below 9700"],

@@ -26,7 +26,7 @@ import { ItemSummaries } from "../src/lib/store/item-summaries";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { FoCheckouts } from "../src/lib/store/fo-checkouts";
 import type { Row } from "../src/lib/schema";
-import { HoldWatcher, SAVE_LIMITS, assertSaveWaits, describeHold, longestHold } from "./save-waits";
+import { HoldWatcher, SAVE_LIMITS, SAVE_PHASE_WAIT_MS, assertSaveWaits, describeHold, longestHold } from "./save-waits";
 import {
   foMatchesEvents,
   receiptSideTablesInStep,
@@ -189,7 +189,7 @@ async function scenario(label: string, which: Rebuild[], minPieces: number) {
     x.r.setHook(async () => {
       x.pieces.push(performance.now());
       if (x.pieces.length !== minPieces) return;
-      const until = performance.now() + 60_000;
+      const until = performance.now() + SAVE_PHASE_WAIT_MS;
       while (performance.now() < until && runs.some((y) => !y.end && y.pieces.length < minPieces)) await sleep(10);
     });
   }

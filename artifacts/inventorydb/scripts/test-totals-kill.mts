@@ -29,7 +29,7 @@ import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import type { CountDim, EventFilter } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 import { totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
-import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
+import { HoldWatcher, SAVE_PHASE_WAIT_MS, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
 import { holdsAdvisoryKey } from "./advisory-key";
 
 if (!process.env.DATABASE_URL) {
@@ -41,7 +41,6 @@ const BATCHES = 3000;
 const SAVERS = 3;
 /** Rows per write transaction in the multi-piece runs, so a fill or repair takes many of them. */
 const SMALL_CHUNK = 10;
-const WAIT_MS = 120_000;
 const KEY = REBUILD_LOCKS.eventTotals;
 
 // The fresh "server process" (as after a restart): saves, page reads, the second runs and the test's own queries.
@@ -272,7 +271,7 @@ function dyingProcess(afterCommits: number) {
             [pid],
           );
           assert.ok(res.rows[0]?.killed, "the recount key's connection was ended");
-          const deadline = performance.now() + WAIT_MS;
+          const deadline = performance.now() + SAVE_PHASE_WAIT_MS;
           while ((await pool.query("select 1 from pg_stat_activity where pid = $1", [pid])).rowCount) {
             if (performance.now() > deadline) throw new Error(`backend ${pid} did not go away`);
             await sleep(5);

@@ -28,7 +28,7 @@ import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { FoCheckouts, NEXT } from "../src/lib/store/fo-checkouts";
 import { summaryFor } from "../src/lib/store/item-summaries";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
-import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
+import { HoldWatcher, SAVE_PHASE_WAIT_MS, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
 import { holdsAdvisoryKey } from "./advisory-key";
 import type { EventFilter, LatestOptions } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
@@ -42,7 +42,6 @@ const BATCHES = 20_000;
 const SAVERS = 3;
 /** The killed rebuild's connection is ended during the piece after this many; its second start pauses here too. */
 const KILL_AFTER = 2;
-const WAIT_MS = 120_000;
 
 // The dying "server process": the first runs of the four rebuilds and half the saves. Its connections can be
 // ended under it while checked out; a real server would be gone, here the error is only logged (createPool gives
@@ -180,7 +179,7 @@ async function holderOf(key: number, db: Pool = pool): Promise<number | null> {
  */
 async function killMidPiece(pid: number): Promise<{ query: string }> {
   if (!poolAPids.has(pid)) throw new Error(`backend ${pid} is not a connection of the dying test pool; not ending it`);
-  const deadline = performance.now() + WAIT_MS;
+  const deadline = performance.now() + SAVE_PHASE_WAIT_MS;
   for (;;) {
     if (performance.now() > deadline) throw new Error(`timed out waiting for backend ${pid} to be inside a piece`);
     const res = await pool.query<{ query: string; killed: boolean }>(
@@ -230,9 +229,9 @@ async function readPages(now: string): Promise<Record<string, unknown>> {
 }
 
 
-/** Waits until `cond` holds (polled), failing after WAIT_MS. */
+/** Waits until `cond` holds (polled), failing after SAVE_PHASE_WAIT_MS. */
 async function until(cond: () => boolean, what: string) {
-  const deadline = performance.now() + WAIT_MS;
+  const deadline = performance.now() + SAVE_PHASE_WAIT_MS;
   while (!cond()) {
     if (performance.now() > deadline) throw new Error(`timed out waiting: ${what}`);
     await sleep(10);
