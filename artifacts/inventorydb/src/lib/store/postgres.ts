@@ -335,19 +335,25 @@ export class PostgresBackend implements TableBackend {
         // The items of the counted events, old and new, are locked (in one sorted call, before any totals row) before
         // the events are counted: a change of an item's type (itemWrite) moves all of the item's events between the
         // totals' item-type groups, and must not run between this save's counting and its commit (see itemWrite).
-        if (moved.length) {
+        // An edit counts its events' old values (totalsBefore) before the write, so it locks first. New events are
+        // first counted by applyTotalsChange at the end and nothing before the write reads them, so they lock right
+        // after the write: the insert of a big handover (seconds, cold, at 5 lakh events a day) then runs before
+        // the lock, and saves of the same items don't wait for it (measured in scripts/LOAD-TEST.md).
+        const counted = () => {
           const movedSet = new Set(moved);
-          await lockItems(client, [
+          return [
             ...old.map((o) => String(o.item_id ?? "")),
             ...rows.filter((r) => movedSet.has(String(r.event_id ?? ""))).map((r) => String(r.item_id ?? "").trim()),
-          ]);
-        }
+          ];
+        };
+        if (moved.length && onConflict === "update") await lockItems(client, counted());
         const before = onConflict === "update" ? await eventKeys(client, ids) : [];
         const totalsBefore = moved.length && onConflict === "update" ? await totalsOf(client, "e.event_id = any($1)", [moved]) : [];
         // Receipts: the batches the events were in (an edit could move one) and are in now.
         const batches = rows.map((r) => String(r.batch_id ?? ""));
         if (onConflict === "update") batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
         await this.insert(client, tab, rows, onConflict);
+        if (moved.length && onConflict !== "update") await lockItems(client, counted());
         // Field usage only for events that are new or changed in a column it uses.
         if (moved.length) await refreshFo(client, foChanges(old, await eventFoCols(client, moved)));
         // Item summaries after the FO check-outs: their per-item locks are always taken in that order.

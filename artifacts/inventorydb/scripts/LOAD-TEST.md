@@ -28,7 +28,10 @@ How the movement-totals checks were measured at full scale. Everything runs agai
 7. **Saves alongside**: `DATABASE_URL=…/lt15m npx tsx scripts/load-test-saves.mts saves.jsonl stop-file` (run one
    to three at once, stop them by creating the stop file) alternates new check-outs of 1–5 items with note edits of a
    handover from 1–60 days ago, one JSON line per save with its time in ms. It talks to the database directly, so it
-   measures the save transactions, not the page around them.
+   measures the save transactions, not the page around them. `MODE=small` makes only the small check-outs,
+   `MODE=big` big handovers (`BIG`=200 picked items, then that handover given to another FO, as a receipt edit),
+   `MODE=big-new` only the big check-outs; the same `ITEMS_SEED` (and `ITEMS`, default 500) makes several loops
+   pick the same items, so big and small saves of the same items can run against each other.
 8. **Rebuilds alongside**: `DATABASE_URL=…/lt15m npx tsx scripts/load-test-rebuilds.mts rebuild.jsonl` forces the
    receipts and field usage rebuilds at once (as two server processes would) and logs every step that holds saves
    (`ms` from asking to commit, `work` the part spent holding saves). Start the save loops ~20 s earlier. Killing it
@@ -347,3 +350,47 @@ Compared with the "After (35 min)" row of the section above (same three loops, c
 30.4 → 10.9 s (edits also no longer redo field usage). The test-sized "max ~0.45–0.6 s" does not carry over to 15M
 events: medians stay well under a second, but a cold receipts piece still holds saves for 5–10 s a few times per
 rebuild.
+## Results (2026-12-07, 14.9M events): small check-outs of the items a big handover is saving
+Since the fix for wrong totals when an item's type changes during saving, event saves take their items' per-item
+locks before counting their events (before: only later, for field usage). This run checked how much longer small
+saves of the same items wait. Setup: the scratch copy multiplied as above (~6 min), summaries left in their copied
+"ready" state (saves do the same upkeep work; the totals are simply not compared). Three loops on one shared pool of
+300 items: one `MODE=big` loop (check-out of 200 picks = ~145 items, then that handover given to another FO) and two
+`MODE=small` loops. Three versions of the save code, run in the order old, locked-first, narrowed, narrowed,
+locked-first, old (5 min each, a fresh item pool per run, so a slow drift cancels out):
+- **old**: before the type-change fix (items locked in the field usage step, after the insert);
+- **locked-first**: with the fix (items locked before anything else in every event save);
+- **narrowed**: the fix, but new events lock their items right after their insert (edits still lock first).
+
+Small check-outs, median ms by what the big loop was doing when the small save started (count in brackets):
+
+| Run | During a big check-out | During a big FO edit | Small saves in 5 min | Big FO edit median |
+|---|---|---|---|---|
+| old (1st) | 1,240 (25) | 43,783 (8) | 37 | 46 s |
+| locked-first (2nd) | 8,488 (8) | 47,286 (12) | 24 | 47 s |
+| narrowed (3rd) | 643 (34) | 44,581 (6) | 45 | 54 s |
+| narrowed (4th) | 641 (36) | 29,390 (14) | 56 | 34 s |
+| locked-first (5th) | 2,525 (8) | 47,762 (13) | 25 | 48 s |
+| old (6th) | 574 (36) | 40,792 (16) | 57 | 42 s |
+
+An earlier pair of 6-minute rounds (old, locked-first, old, locked-first, same item pool throughout) gave the same
+picture: during a big check-out small saves took 419 / 415 ms (old) vs 3,592 / 5,064 ms (locked-first). No save
+failed in any run.
+
+Statement timing of one big check-out (145 items, cold): the events insert takes 2–7 s at 15M events (7 indexes,
+random page reads), then field usage ~5–14 s. With the items locked first, the insert ran inside the lock, so a
+small check-out of any of those items waited for it too. Narrowed, the insert ran before the lock (5.6 s outside,
+8.8 s held).
+
+What this shows:
+- **Locking first made small saves wait noticeably longer during big check-outs** (median ~0.4–1.2 s → ~2.5–8.5 s)
+  and roughly halved how many small saves got through. **Narrowed, they are back at the old level** (~0.64 s,
+  45–56 saves per run). New events are first counted at the very end of the save and nothing before their insert
+  reads them, so locking after the insert keeps the type-change fix (the DB tests' type-change-during-saves checks
+  pass). Edits still lock first: they read their old totals before writing, and the extra time locked is only
+  ~0.2 s (the reads before the write plus the update), small next to the edit itself.
+- **During a big FO edit, small saves of the same items wait 30–50 s in every version.** That is not this change: an
+  edit that moves events between people recomputes the newest-event summaries of its items from all their events
+  (a 47–81 s statement for 145 items at 15M events), holding the items' locks the whole time.
+- With no big saves running (3-minute runs of the two small loops alone), small check-outs took ~40 ms median with
+  old and locked-first code alike.

@@ -3,6 +3,12 @@
 // first argument. Alternates new check-outs of 1–5 items (events appended, then the items written: the same two
 // transactions as a handover) with note edits of a past handover's whole batch (as the receipts page does).
 // Runs until the file given as the second argument exists. New rows use ids starting with LTS-.
+// Options (environment): MODE=small makes only the new check-outs of 1–5 items; MODE=big makes big handovers
+// instead: a new check-out of BIG items (default 200), then an edit of that handover that gives it to another FO
+// (a counted column, so it recounts totals and field usage like a receipt edit); MODE=big-new makes only the big
+// check-outs. ITEMS (default 500) items are
+// picked; with ITEMS_SEED set the pick is the same for every process given that seed, so big and small saves can
+// share items.
 import { appendFileSync, existsSync } from "node:fs";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import type { Row } from "../src/lib/schema";
@@ -15,9 +21,14 @@ if (!out || !stopFile || !/\/lt[^/]*$/.test(url)) {
   process.exit(1);
 }
 // How far back edited handovers can be (days, default 60). Read up front so a typo stops the run before any save.
+// ITEMS and BIG (see the options above) the same way.
 let editMaxDays: number;
+let itemCount: number;
+let bigSize: number;
 try {
   editMaxDays = readEnvNumber("EDIT_MAX_DAYS", process.env.EDIT_MAX_DAYS, 60, { min: 1, what: "number of days" });
+  itemCount = readEnvNumber("ITEMS", process.env.ITEMS, 500, { min: 1, whole: true, what: "number of items" });
+  bigSize = readEnvNumber("BIG", process.env.BIG, 200, { min: 1, whole: true, what: "number of items" });
 } catch (err) {
   console.error((err as Error).message);
   process.exit(1);
@@ -31,14 +42,22 @@ const text = (r: Record<string, unknown>): Row =>
 const pick = <T,>(a: T[]) => a[Math.floor(Math.random() * a.length)];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const items = (await pool.query("select * from items order by random() limit 500")).rows.map(text);
+const mode = process.env.MODE || "mixed";
+const seed = process.env.ITEMS_SEED;
+const items = (
+  await pool.query(
+    `select * from items order by ${seed ? "md5(item_id || $2)" : "random()"} limit $1`,
+    seed ? [itemCount, seed] : [itemCount],
+  )
+).rows.map(text);
 const fos = (await pool.query("select name as to_person, person_id as to_id from people where role = 'fo' and active = 'true'"))
   .rows as { to_person: string; to_id: string }[];
 
 /** Each returns the events saved and how long the save itself took (ms), not counting picking what to save. */
-async function newHandover(): Promise<[number, number]> {
+let lastBig: Row[] = [];
+async function newHandover(size = 1 + Math.floor(Math.random() * 5)): Promise<[number, number]> {
   const batch = `LTS-B-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-  const chosen = [...new Set(Array.from({ length: 1 + Math.floor(Math.random() * 5) }, () => pick(items)))];
+  const chosen = [...new Set(Array.from({ length: size }, () => pick(items)))];
   const fo = pick(fos);
   const at = nowIst();
   const events: Row[] = chosen.map((it, i) => ({
@@ -49,6 +68,18 @@ async function newHandover(): Promise<[number, number]> {
   const started = performance.now();
   await db.append("events", events);
   await db.upsert("items", chosen.map((it, i) => ({ ...it, status: "with_fo", current_holder: fo.to_id, last_event_id: events[i].event_id, updated_at: at })));
+  if (size > 5) lastBig = events;
+  return [events.length, performance.now() - started];
+}
+
+/** The last big handover given to another FO (as a receipt edit does): every event's FO changes. */
+async function editBig(): Promise<[number, number]> {
+  if (!lastBig.length) return [0, 0];
+  const fo = pick(fos.filter((f) => f.to_id !== lastBig[0].to_id));
+  const events = lastBig.map((e) => ({ ...e, to_person: fo.to_person, to_id: fo.to_id }));
+  const started = performance.now();
+  await db.upsert("events", events);
+  lastBig = events;
   return [events.length, performance.now() - started];
 }
 
@@ -69,13 +100,18 @@ async function editOld(): Promise<[number, number]> {
 }
 
 for (let i = 0; !existsSync(stopFile); i++) {
-  const kind = i % 2 ? "edit" : "new";
+  const kind =
+    mode === "small" ? "new" : mode === "big-new" ? "big-new" : mode === "big" ? (i % 2 ? "big-edit" : "big-new") : i % 2 ? "edit" : "new";
   const started = performance.now();
   let n = 0;
   let ms = 0;
   let error = "";
   try {
-    [n, ms] = kind === "new" ? await newHandover() : await editOld();
+    [n, ms] =
+      kind === "new" ? await newHandover()
+      : kind === "edit" ? await editOld()
+      : kind === "big-new" ? await newHandover(bigSize)
+      : await editBig();
   } catch (err) {
     error = String(err instanceof Error ? err.message : err);
     ms = performance.now() - started;
