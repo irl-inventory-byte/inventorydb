@@ -1,6 +1,6 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
@@ -137,7 +137,7 @@ export async function transferFoToFo(formData: FormData) {
       people,
       by: user.email ?? "unknown",
       now: istTimestamp(),
-      newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}`,
+      newId,
     },
   );
   if (plan.errors.length) redirect(go({ ferror: `${plan.errors.join(" ")} Nothing was saved.` }));

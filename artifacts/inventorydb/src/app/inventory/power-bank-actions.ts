@@ -1,6 +1,6 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { POWER_BANK_ADD_ROLES } from "@/lib/access";
@@ -18,7 +18,6 @@ import type { Item, ItemEvent } from "@/lib/schema";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
 
-const newId = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`;
 
 // The only Asset Tag format power banks may be added under: "Power Bank - " then one or more digits
 // (e.g. "Power Bank - 1", "Power Bank - 20045"). Enforced here, server-side, on every add path (single

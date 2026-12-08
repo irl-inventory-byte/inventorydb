@@ -1,6 +1,7 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { storeForAll } from "@/lib/access";
@@ -127,7 +128,7 @@ export async function reportLostScan(formData: FormData) {
       people,
       by: user.email ?? "unknown",
       now: istTimestamp(),
-      newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}`,
+      newId,
     },
   );
 

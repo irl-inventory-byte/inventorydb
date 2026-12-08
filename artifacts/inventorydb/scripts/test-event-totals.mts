@@ -7,9 +7,11 @@
 // equal to the events.
 // A new handover (append, or an upsert of only new events) holds no per-item lock while its insert runs, so a
 // check-out of the same item does not wait for it; an upsert racing another save of the same event is run again.
+// The same handover appended twice at the same moment (or again after it was stored) is stored and counted once;
+// an append reusing a stored event's id for a different event is refused whole with a clear error.
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
-import { PostgresBackend, createPool } from "../src/lib/store/postgres";
+import { EventIdTaken, PostgresBackend, createPool } from "../src/lib/store/postgres";
 import { holdingSaves } from "../src/lib/store/hold-saves";
 import { COPY_PAGING, DAY_TABLES, EventTotals, FIX_CHUNK, TOTAL_TABLES } from "../src/lib/store/event-totals";
 import type { Row } from "../src/lib/schema";
@@ -1020,6 +1022,57 @@ try {
     });
     assert.deepEqual(page.rows.map((r) => r.head.batch_id), ["TT-XB"], "the raced event's old batch is gone from the receipts");
     await same("upsert racing an append of the same event");
+  }
+
+  // The same handover saved twice at the same moment (a double submit, or a retry racing its first try): both
+  // saves carry the same event ids and values. The first save's insert is held on its second event (by a
+  // blocking row) after storing its first; the second save, from the other "server process", then waits for
+  // that first event. Once the first save commits, the second must find its events stored and add nothing:
+  // no unique-key error, and every event counted once in the totals, receipts, field usage and summaries.
+  {
+    await a.append("items", ["TT-D1", "TT-D2"].map((id) => item(id, "rig")));
+    const handover = [
+      ev("TT-D-E1", "TT-D1", { batch_id: "TT-DB", occurred_at: at(20) }),
+      ev("TT-D-E2", "TT-D2", { batch_id: "TT-DB", occurred_at: at(20) }),
+    ];
+    let second: Promise<void> | null = null;
+    await whileInsertHeld("TT-D-E2", "TT-D2", () => a.append("events", handover), async () => {
+      second = b.append("events", handover.map((r) => ({ ...r })));
+      second.catch(() => {});
+      // The second save waits for the first's stored (uncommitted) event.
+      for (let t = 0; ; t++) {
+        assert.ok(t < 400, "the second save never waited for the first save's event");
+        const r = await pool.query(
+          "select 1 from pg_stat_activity w join pg_stat_activity f on f.pid = any(pg_blocking_pids(w.pid)) " +
+            "where w.query like 'insert into \"events\"%' and f.query like 'insert into \"events\"%'",
+        );
+        if (r.rows.length) break;
+        await new Promise((res) => setTimeout(res, 25));
+      }
+    });
+    await second;
+    const stored = await pool.query("select count(*)::int as n from events where batch_id = 'TT-DB'");
+    assert.equal(stored.rows[0].n, 2, "the handover saved twice at once is stored once");
+    console.log("ok   the same handover saved twice at the same moment is stored once, without an error");
+    // Saved again after it was stored (a retry after a first try that did commit): nothing changes.
+    await a.append("events", handover);
+    await foMatchesEvents(pool, "a handover saved twice, field usage", "TT-");
+    await summariesMatchEvents(a, pool, "a handover saved twice", "TT-", [["TT-P1"]]);
+    await receiptsMatchEvents(a, "a handover saved twice, receipts", { pool: {}, batchIds: ["TT-DB"], limit: 100, offset: 0 });
+    await same("a handover saved twice at once, and once more after");
+
+    // A different event under a stored event's id: refused with a clear error, and nothing of that save stored.
+    await assert.rejects(
+      () => a.append("events", [
+        ev("TT-D-E3", "TT-D1", { batch_id: "TT-DB2", occurred_at: at(25) }),
+        ev("TT-D-E1", "TT-D2", { batch_id: "TT-DB2", occurred_at: at(25) }),
+      ]),
+      (err: unknown) => err instanceof EventIdTaken && /TT-D-E1 is already used by a different event\. Nothing was saved/.test(err.message),
+    );
+    const none = await pool.query("select count(*)::int as n from events where event_id = 'TT-D-E3' or batch_id = 'TT-DB2'");
+    assert.equal(none.rows[0].n, 0, "nothing of a save reusing another event's id is stored");
+    console.log("ok   an append reusing a stored event's id for a different event is refused whole");
+    await same("an append reusing a stored event's id");
   }
 } finally {
   await cleanup();

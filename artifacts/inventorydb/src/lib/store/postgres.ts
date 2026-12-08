@@ -208,6 +208,19 @@ class SaveRaced extends Error {
   }
 }
 
+/**
+ * An append of an event whose id is already stored with different values: a different event, not the same
+ * save run twice. The whole save is rolled back; nothing of it is stored.
+ */
+export class EventIdTaken extends Error {
+  constructor(readonly eventIds: string[]) {
+    super(
+      `Event id ${eventIds.slice(0, 3).join(", ")}${eventIds.length > 3 ? ` and ${eventIds.length - 3} more` : ""} ` +
+        "is already used by a different event. Nothing was saved; please try again.",
+    );
+  }
+}
+
 export class PostgresBackend implements TableBackend {
   /** Running totals of events, for fast counts (see event-totals.ts). */
   readonly totals: EventTotals;
@@ -343,7 +356,8 @@ export class PostgresBackend implements TableBackend {
         // of just the note (or recorded_at) of a big past handover would otherwise take its counts away and
         // add them back on the shared totals rows and recompute field usage of all its items from then on
         // (seconds at 5 lakh events a day), while other saves wait for those rows and item locks.
-        const { moved, stored } = onConflict === "update" ? await this.movedEvents(client, tab, rows) : { moved: ids, stored: new Set<string>() };
+        const { moved, stored } =
+          onConflict === "update" ? await this.movedEvents(client, tab, rows) : { moved: [] as string[], stored: new Set<string>() };
         // Stored events whose counted columns change: their old values are taken away from the totals.
         const edited = moved.filter((id) => stored.has(id));
         const old = edited.length ? await eventFoCols(client, edited) : [];
@@ -351,7 +365,7 @@ export class PostgresBackend implements TableBackend {
         // not show up here as an old value): their summary keys, and the batches they were in (receipts; an
         // edit could move one) as well as those they are in now.
         const before = onConflict === "update" ? await eventKeys(client, ids) : [];
-        const batches = rows.map((r) => String(r.batch_id ?? ""));
+        let batches = rows.map((r) => String(r.batch_id ?? ""));
         if (onConflict === "update") batches.push(...(await batchesOf(client, "e.event_id = any($1)", [ids])));
         // The items of the counted events, old and new, are locked (in one sorted call, before any totals row) before
         // the events are counted: a change of an item's type (itemWrite) moves all of the item's events between the
@@ -367,12 +381,27 @@ export class PostgresBackend implements TableBackend {
         // end, so no other save sees them half-counted; the totals are only touched last, as always.
         const fresh = rows.filter((r) => !stored.has(String(r.event_id ?? "")));
         const kept = rows.filter((r) => stored.has(String(r.event_id ?? "")));
-        const replaced = fresh.length ? await this.insert(client, tab, fresh, onConflict) : [];
-        // Another save stored one of the "new" events after it was read above (its insert committed meanwhile, or
-        // this insert waited for it): this replaced a row whose old values were never taken away from the totals.
-        // Run it again, now as an edit. (With item locks taken before the insert, this case used to end in a
-        // deadlock with that save, and was run again the same way.)
-        if (replaced.length) throw new SaveRaced();
+        if (onConflict === "error") {
+          // An append stores only events not stored yet (moved is filled here: the events it stored). The same
+          // handover saved twice at the same moment (or a save run again after a first try that did commit)
+          // carries the same event ids and values: the second one waits for the first's rows, then finds them
+          // stored and adds nothing, so every count stays once. A stored event with other values under the same
+          // id is a different event: refused (EventIdTaken), and the whole save rolled back.
+          const added = new Set(await this.insert(client, tab, rows, "skip"));
+          if (ids.some((id) => !added.has(id))) {
+            await this.sameAsStored(client, tab, rows.filter((r) => !added.has(String(r.event_id ?? ""))));
+          }
+          if (!added.size) return;
+          moved.push(...ids.filter((id) => added.has(id)));
+          batches = rows.filter((r) => added.has(String(r.event_id ?? ""))).map((r) => String(r.batch_id ?? ""));
+        } else {
+          const replaced = fresh.length ? await this.insert(client, tab, fresh, onConflict) : [];
+          // Another save stored one of the "new" events after it was read above (its insert committed meanwhile,
+          // or this insert waited for it): this replaced a row whose old values were never taken away from the
+          // totals. Run it again, now as an edit. (With item locks taken before the insert, this case used to end
+          // in a deadlock with that save, and was run again the same way.)
+          if (replaced.length) throw new SaveRaced();
+        }
         if (moved.length) {
           const movedSet = new Set(moved);
           await lockItems(client, [
@@ -386,7 +415,7 @@ export class PostgresBackend implements TableBackend {
         if (moved.length) await refreshFo(client, foChanges(old, await eventFoCols(client, moved)));
         // Item summaries after the FO check-outs: their per-item locks are always taken in that order.
         if (onConflict === "update") await summaries.eventsWritten(client, ids, before);
-        else await summaries.eventsAdded(client, ids);
+        else await summaries.eventsAdded(client, moved);
         await refreshBatches(client, batches);
         // The totals last (only what changed): their shared all-time / per-day rows are what every other save
         // of the same hour updates too, so they are held for the shortest time.
@@ -474,8 +503,27 @@ export class PostgresBackend implements TableBackend {
     return (await this.select(tab)).rows;
   }
 
-  /** Returns the keys of the rows that replaced a stored row (none with onConflict "error"). */
-  private async insert(client: Pool | PoolClient, tab: TabName, rows: Row[], onConflict: "error" | "update"): Promise<string[]> {
+  /**
+   * Throws EventIdTaken unless each of `rows` (not inserted by an append because its id is stored) equals the
+   * stored row in every column: the same event saved again, not another event with the same id.
+   */
+  private async sameAsStored(client: PoolClient, tab: TabName, rows: Row[]) {
+    const columns = TABS[tab];
+    const res = await client.query<Record<string, unknown>>(
+      `select ${columns.map(ident).join(", ")} from ${ident(tab)} where ${ident(columns[0])} = any($1)`,
+      [rows.map((r) => String(r[columns[0]] ?? ""))],
+    );
+    const stored = new Map(this.clean(tab, res.rows.map((r) => this.toRow(tab, r))).map((r) => [r[0], r.join("\u0000")]));
+    const taken = this.clean(tab, rows).filter((r) => stored.get(r[0]) !== r.join("\u0000")).map((r) => r[0]);
+    if (taken.length) throw new EventIdTaken([...new Set(taken)]);
+  }
+
+  /**
+   * With onConflict "update", returns the keys of the rows that replaced a stored row; with "skip" (a row whose
+   * key is stored is left out, also one stored by another save meanwhile), the keys of the rows inserted;
+   * with "error", nothing.
+   */
+  private async insert(client: Pool | PoolClient, tab: TabName, rows: Row[], onConflict: "error" | "update" | "skip"): Promise<string[]> {
     const columns = TABS[tab];
     const key = columns[0];
     let list = this.clean(tab, rows);
@@ -504,9 +552,11 @@ export class PostgresBackend implements TableBackend {
       const tail =
         onConflict === "update"
           ? ` on conflict (${ident(key)}) do ${update ? `update set ${update}` : "nothing"} returning ${ident(key)}::text as k, xmax::text <> '0' as replaced`
-          : "";
+          : onConflict === "skip"
+            ? ` on conflict (${ident(key)}) do nothing returning ${ident(key)}::text as k, true as replaced`
+            : "";
       const res = await client.query<{ k: string; replaced: boolean }>(`insert into ${ident(tab)} (${cols}) values ${values}${tail}`, params);
-      if (onConflict === "update") replaced.push(...res.rows.filter((r) => r.replaced).map((r) => r.k));
+      if (onConflict !== "error") replaced.push(...res.rows.filter((r) => r.replaced).map((r) => r.k));
     }
     return replaced;
   }

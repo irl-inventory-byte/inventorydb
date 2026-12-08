@@ -1,6 +1,6 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { planAddItem } from "@/lib/add-item";
@@ -136,8 +136,7 @@ export async function applyCorrection(formData: FormData) {
       people,
       by: user.email ?? "unknown",
       now: istTimestamp(),
-      newId: (prefix) =>
-        `${prefix}-${randomUUID().slice(0, 8)}`,
+      newId,
     }
   );
 
@@ -248,8 +247,7 @@ export async function addItem(formData: FormData) {
     hubs,
     by: user.email ?? "unknown",
     now: istTimestamp(),
-    newId: (prefix) =>
-      `${prefix}-${randomUUID().slice(0, 8)}`,
+    newId,
   });
 
   if (plan.errors.length) {
@@ -559,7 +557,7 @@ export async function addItems(input: {
         hubs,
         by: user.email ?? "unknown",
         now,
-        newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}`,
+        newId,
       }
     );
 

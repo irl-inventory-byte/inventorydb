@@ -1,6 +1,6 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
@@ -17,7 +17,6 @@ import { QC_STATUSES, type QcStatus } from "@/lib/schema";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
 
-const newId = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`;
 
 function refresh(itemId?: string) {
   revalidatePath("/inventory");
