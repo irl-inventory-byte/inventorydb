@@ -29,6 +29,7 @@ import { FoCheckouts, NEXT } from "../src/lib/store/fo-checkouts";
 import { summaryFor } from "../src/lib/store/item-summaries";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
+import { holdsAdvisoryKey } from "./advisory-key";
 import type { EventFilter, LatestOptions } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 
@@ -160,13 +161,13 @@ async function isReady(db: PostgresBackend, kind: Kind): Promise<boolean> {
 }
 
 /**
- * The backend of this (scratch) database holding a single-key advisory lock (keys here are below 2^31: classid 0,
- * objsubid 1). Advisory locks are per database: the dev app or another test run on the same server can hold the
+ * The backend of this (scratch) database holding a single-bigint advisory lock (any key: classid and
+ * objid put back together, see advisory-key.ts). Advisory locks are per database: the dev app or another test run on the same server can hold the
  * same key in its own database, and must never be picked.
  */
 async function holderOf(key: number, db: Pool = pool): Promise<number | null> {
   const res = await db.query<{ pid: number }>(
-    `select pid from pg_locks where locktype = 'advisory' and granted and classid = 0 and objid = $1 and objsubid = 1
+    `select pid from pg_locks where ${holdsAdvisoryKey("$1::bigint")} and granted
        and database = (select oid from pg_database where datname = current_database())`,
     [key],
   );

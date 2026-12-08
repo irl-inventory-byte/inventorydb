@@ -9,6 +9,7 @@ import type { PoolClient } from "pg";
 import { FoCheckouts, READ_LOCK, foTypesSync, type FoReadable } from "../src/lib/store/fo-checkouts";
 import type { Row } from "../src/lib/schema";
 import { foMatchesEvents } from "./kept-table-checks.js";
+import { holdsAdvisoryKey } from "./advisory-key";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-fo-checkouts: skipped (no DATABASE_URL)");
@@ -224,7 +225,7 @@ try {
     const someoneWaits = async (what: string) => {
       for (let k = 0; ; k++) {
         const w = await pool.query(
-          "select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted and objid = $1 and objsubid = 1",
+          `select count(*)::int as n from pg_locks where ${holdsAdvisoryKey("$1::bigint")} and not granted`,
           [READ_LOCK],
         );
         if (w.rows[0].n > 0) return;

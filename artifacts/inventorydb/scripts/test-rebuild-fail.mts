@@ -28,6 +28,7 @@ import { FoCheckouts } from "../src/lib/store/fo-checkouts";
 import { summaryFor } from "../src/lib/store/item-summaries";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
+import { holdsAdvisoryKey } from "./advisory-key";
 import type { EventFilter, LatestOptions } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 
@@ -142,7 +143,7 @@ const KEY_NAME: Record<Kind, string> = { totals: "eventTotals", summaries: "item
  */
 async function leftHeld(kind: Kind, pids: number[]): Promise<{ key: number; shares: number }> {
   const key = await pool.query(
-    `select count(*)::int as n from pg_locks where locktype = 'advisory' and granted and objsubid = 1 and objid::text = $1
+    `select count(*)::int as n from pg_locks where ${holdsAdvisoryKey("$1::bigint")} and granted
        and database = (select oid from pg_database where datname = current_database())`,
     [String(KEYS[kind])],
   );

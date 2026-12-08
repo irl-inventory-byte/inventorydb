@@ -30,6 +30,7 @@ import type { CountDim, EventFilter } from "../src/lib/store/backend";
 import type { Row } from "../src/lib/schema";
 import { totalsCopiesMatch, totalsMatchEvents } from "./kept-table-checks.js";
 import { HoldWatcher, assertSaveWaits, describeHold, longestHold, type TimedSave } from "./save-waits";
+import { holdsAdvisoryKey } from "./advisory-key";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-totals-kill: skipped (no DATABASE_URL)");
@@ -262,7 +263,7 @@ function dyingProcess(afterCommits: number) {
         if (!state.killed && state.commits >= afterCommits) {
           const pid = (client as unknown as { processID: number }).processID;
           const held = await pool.query<{ ok: boolean }>(
-            "select true as ok from pg_locks where locktype = 'advisory' and granted and classid = 0 and objid = $1 and objsubid = 1 and pid = $2",
+            `select true as ok from pg_locks where ${holdsAdvisoryKey("$1::bigint")} and granted and pid = $2`,
             [KEY, pid],
           );
           assert.ok(held.rows[0]?.ok, "the writing connection is the one holding the recount key");

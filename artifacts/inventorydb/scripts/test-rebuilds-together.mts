@@ -36,6 +36,7 @@ import {
   assertReadWaits,
   type TimedSave,
 } from "./save-waits";
+import { holdsAdvisoryKey } from "./advisory-key";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-rebuilds-together: skipped (no DATABASE_URL)");
@@ -204,8 +205,7 @@ try {
   const keys = Object.values(REBUILD_LOCKS);
   const waitingState = async () => {
     const res = await blocker.query<{ held: number; share: number; item: number }>(
-      `select count(*) filter (where locktype = 'advisory' and granted and objsubid = 1 and classid = 0
-                                and objid::bigint = any($1::bigint[]))::int as held,
+      `select count(*) filter (where ${holdsAdvisoryKey("any($1::bigint[])")} and granted)::int as held,
               count(*) filter (where locktype = 'relation' and not granted and mode = 'ShareLock'
                                 and relation = 'events'::regclass)::int as share,
               count(*) filter (where locktype = 'advisory' and not granted and objsubid = 2

@@ -26,6 +26,7 @@
 // rebuilds' transactions that do not hold saves (HoldWatcher's `rebuildWork`), since a page read waits on the
 // disk or the pool rather than on the save lock, and each slow moment is printed with what they were waiting on.
 import pg from "pg";
+import { advisoryKeySql } from "./advisory-key";
 import { readEnvNumber } from "../src/lib/env-number";
 import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 
@@ -133,7 +134,7 @@ export class HoldWatcher {
            and l.relation in ('events'::regclass, 'items'::regclass)) s
        cross join lateral (select (
          select kk.key from pg_locks k
-         cross join lateral (select ((k.classid::bigint << 32) | k.objid::bigint)::text as key) kk
+         cross join lateral (select ${advisoryKeySql("k")}::text as key) kk
          where k.pid = a.pid and k.locktype = 'advisory' and k.granted and k.objsubid = 1
            and kk.key = any($1::text[]) limit 1) as key) k
        where a.datname = current_database() and a.xact_start is not null and a.pid <> pg_backend_pid()

@@ -20,6 +20,8 @@ import {
   totalsMatchEvents,
 } from "./kept-table-checks.js";
 import type { Pool } from "pg";
+import { holdsAdvisoryKey } from "./advisory-key";
+import { REBUILD_LOCKS } from "../src/lib/store/rebuild-locks";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-event-totals: skipped (no DATABASE_URL)");
@@ -117,7 +119,7 @@ try {
   const repairing = a.totals.checkRecent();
   // The check reads unlocked in small pieces first; start the rebuild once the repair holds the recount lock.
   for (let i = 0; i < 1000; i++) {
-    const held = await pool.query("select 1 from pg_locks where locktype = 'advisory' and objid = 815204771 and granted");
+    const held = await pool.query(`select 1 from pg_locks where ${holdsAdvisoryKey("$1::bigint")} and granted`, [REBUILD_LOCKS.eventTotals]);
     if (held.rowCount) break;
     await new Promise((r) => setTimeout(r, 5));
   }
@@ -359,7 +361,7 @@ try {
   const filling = filler.fillCopies();
   // The second process starts once the first holds the recount lock: it waits, then finds the copies filled.
   for (let i = 0; i < 1000; i++) {
-    const got = await pool.query("select 1 from pg_locks where locktype = 'advisory' and objid = 815204771 and granted");
+    const got = await pool.query(`select 1 from pg_locks where ${holdsAdvisoryKey("$1::bigint")} and granted`, [REBUILD_LOCKS.eventTotals]);
     if (got.rowCount) break;
     await new Promise((r) => setTimeout(r, 5));
   }
