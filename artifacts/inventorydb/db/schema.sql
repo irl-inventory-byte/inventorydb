@@ -317,6 +317,7 @@ create table if not exists "item_person_latest" (
   "from_id" text not null default '',
   "to_id" text not null default '',
   "from_hub" text not null default '',
+  "n" integer not null default 0, -- how many of the item's events involve the person
   primary key ("item_id", "person_id")
 );
 create index if not exists item_person_latest_person_idx on "item_person_latest" (person_id);
@@ -365,6 +366,17 @@ begin
       add column if not exists "from_id" text not null default '',
       add column if not exists "to_id" text not null default '',
       add column if not exists "from_hub" text not null default '';
+    update "item_summary_state" set gen = gen + 1;
+  end if;
+end $$;
+-- item_person_latest.n (the item's events involving the person) lets an edit that takes a person off an event
+-- (a handover given to another FO) drop or re-find that person's row without reading the item's whole history.
+-- A table without it gets the column once (0 everywhere), and the summaries are marked out of date for a rebuild.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = current_schema() and table_name = 'item_person_latest' and column_name = 'n') then
+    alter table "item_person_latest" add column "n" integer not null default 0;
     update "item_summary_state" set gen = gen + 1;
   end if;
 end $$;

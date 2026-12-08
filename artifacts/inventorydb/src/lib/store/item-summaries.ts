@@ -21,8 +21,9 @@ import { boardAdded, recomputeBoard } from "./rig-board";
  * it takes the same per-item locks as a save (see below), so only saves on the items being recounted wait.
  *
  * Concurrency: new events only ever replace a summary row when they are newer (insert … on conflict … where),
- * so two saves on one item in either order end with the newest; rows are written in item order. A recount of
- * an item (after an edit or delete) deletes its rows and writes them again the same way. Every save takes its
+ * so two saves on one item in either order end with the newest; rows are written in item order. An edit that
+ * moves events in their items' histories updates the rows step by step (latestEventsChanged); a recount of an
+ * item (a delete, a rebuild) deletes its rows and writes them again the same way. Every save takes its
  * items' locks after writing the events and before touching the summaries, and a recount takes them before
  * reading the events, so a recount either sees a save's events or runs before that save updates the summaries.
  */
@@ -81,7 +82,8 @@ const betterSql = (k: LatestKind) => {
 
 /**
  * Fold the events matching `cond` (on events `e`) into item_latest and item_person_latest: each one replaces
- * a kept row only when it is newer. Call it in the transaction that inserted them.
+ * a kept row only when it is newer. Call it in the transaction that inserted them. item_person_latest.n counts
+ * the item's events involving the person (an event from and to the same person once); folded events add to it.
  */
 async function foldLatest(db: Db, cond: string, params: unknown[]): Promise<void> {
   const cols = COLS.join(", ");
@@ -95,29 +97,126 @@ async function foldLatest(db: Db, cond: string, params: unknown[]): Promise<void
       on conflict (kind, item_id) do update set ${set} where ${betterSql(k)}
       returning 1)`,
   );
+  // The count always adds up; the copy is replaced only by a newer event.
+  const newer = "(excluded.occurred_at, excluded._seq) > (t.occurred_at, t._seq)";
+  const personSet = [
+    "n = t.n + excluded.n",
+    ...["_seq", ...COLS.filter((c) => c !== '"item_id"')].map((c) => `${c} = case when ${newer} then excluded.${c} else t.${c} end`),
+  ].join(", ");
   await db.query(
     `with ev as materialized (select e._seq, ${ecols} from events e where ${cond}),
      ${kinds.join(",\n     ")},
      p as (
-       insert into item_person_latest as t (person_id, _seq, ${cols})
-       select distinct on (e.item_id, e.person) e.person, e._seq, ${ecols}
+       insert into item_person_latest as t (person_id, n, _seq, ${cols})
+       select distinct on (e.item_id, e.person) e.person, count(*) over (partition by e.item_id, e.person), e._seq, ${ecols}
        from (select e.*, e.from_id as person from ev e where e.from_id <> ''
              union all
-             select e.*, e.to_id from ev e where e.to_id <> '') e
+             select e.*, e.to_id from ev e where e.to_id <> '' and e.to_id <> e.from_id) e
        order by e.item_id, e.person, e.occurred_at desc, e._seq desc
-       on conflict (item_id, person_id) do update set ${set}
-         where (excluded.occurred_at, excluded._seq) > (t.occurred_at, t._seq)
+       on conflict (item_id, person_id) do update set ${personSet}
        returning 1)
      select 1`,
     params,
   );
 }
 
-/** Work these items' newest-event rows out again from their events. */
+/** Work these items' newest-event rows out again from their events (all of them: a rebuild, a delete). */
 async function recomputeLatest(db: Db, itemIds: string[]): Promise<void> {
   await db.query("delete from item_latest where item_id = any($1)", [itemIds]);
   await db.query("delete from item_person_latest where item_id = any($1)", [itemIds]);
   await foldLatest(db, "e.item_id = any($1)", [itemIds]);
+}
+
+const personsOf = (e: { from_id: string; to_id: string }) => [...new Set([e.from_id, e.to_id])].filter(Boolean);
+
+/**
+ * Events whose summary keys changed (item, time, status, people) or that were deleted: `was` holds their keys
+ * before the change. Updates the newest-event rows without reading every event of their items (a big handover
+ * given to another FO used to re-read the whole history of ~145 items, 30–80 s at 15M events, holding their
+ * item locks):
+ * - a kept row that is not one of these events stays right unless a new version beats it, so the events'
+ *   current versions are folded in as new ones;
+ * - a kept row that is one of them is looked up again, newest (oldest) first with limit 1 on the item's
+ *   (item_id, _seq) / (item_id, occurred_at, _seq) index: usually the edited event itself, the first row read;
+ * - per person, n (the item's events involving them) tells whether any is left without looking: the old
+ *   versions are taken off it, and rows left at 0 are deleted rather than searched for.
+ * Call with the events' items locked.
+ */
+async function latestEventsChanged(db: Db, was: EventKeys[]): Promise<void> {
+  if (!was.length) return;
+  const ids = was.map((r) => r.event_id);
+  const oldItems = [...new Set(was.map((r) => r.item_id))];
+  // Which kept rows are copies of these events (as they were), found before anything changes.
+  const keptLatest = await db.query<{ kind: string; item_id: string }>(
+    "select kind, item_id from item_latest where kind = any($1) and item_id = any($2) and event_id = any($3)",
+    [LATEST_KINDS.map((k) => k.kind), oldItems, ids],
+  );
+  const keptPerson = await db.query<{ item_id: string; person_id: string }>(
+    "select item_id, person_id from item_person_latest where item_id = any($1) and event_id = any($2)",
+    [oldItems, ids],
+  );
+  // Take the old versions off the per-person counts; drop the pairs with no event left.
+  const off = new Map<string, number>();
+  for (const r of was) for (const p of personsOf(r)) off.set(`${r.item_id}\u0001${p}`, (off.get(`${r.item_id}\u0001${p}`) ?? 0) + 1);
+  if (off.size) {
+    const keys = [...off.keys()].sort();
+    const params = [keys.map((k) => k.split("\u0001")[0]), keys.map((k) => k.split("\u0001")[1])];
+    await db.query(
+      `update item_person_latest t set n = t.n - u.c
+       from unnest($1::text[], $2::text[], $3::int[]) u(item_id, person_id, c)
+       where t.item_id = u.item_id and t.person_id = u.person_id`,
+      [...params, keys.map((k) => off.get(k))],
+    );
+    // A second statement: one statement's sub-statements can't change a row twice (a delete would see the old n).
+    await db.query(
+      `delete from item_person_latest t using unnest($1::text[], $2::text[]) u(item_id, person_id)
+       where t.item_id = u.item_id and t.person_id = u.person_id and t.n <= 0`,
+      params,
+    );
+  }
+  // The current versions, as if new (adds them to the counts; replaces kept rows they beat).
+  await foldLatest(db, "e.event_id = any($1)", [ids]);
+
+  const cols = COLS.join(", ");
+  const xcols = COLS.map((c) => `x.${c}`).join(", ");
+  const ecols = COLS.map((c) => `e.${c}`).join(", ");
+  const byKind = new Map<string, string[]>();
+  for (const r of keptLatest.rows) byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), r.item_id]);
+  for (const k of LATEST_KINDS) {
+    const items = byKind.get(k.kind);
+    if (!items?.length) continue;
+    const set = ["_seq", ...COLS.filter((c) => c !== '"item_id"')].map((c) => `${c} = excluded.${c}`).join(", ");
+    await db.query(
+      `with x as materialized (
+         select i.id, l._seq, ${COLS.filter((c) => c !== '"item_id"').map((c) => `l.${c}`).join(", ")}, i.id as item_id
+         from unnest($1::text[]) i(id)
+         left join lateral (select e._seq, ${ecols} from events e where e.item_id = i.id and ${condSql(k)}
+                            order by ${orderSql(k)} limit 1) l on true),
+       d as (delete from item_latest t using x where t.kind = '${k.kind}' and t.item_id = x.id and x._seq is null returning 1),
+       u as (insert into item_latest as t (kind, _seq, ${cols})
+             select '${k.kind}', x._seq, ${xcols} from x where x._seq is not null order by x.id
+             on conflict (kind, item_id) do update set ${set}
+             returning 1)
+       select 1`,
+      [[...new Set(items)].sort()],
+    );
+  }
+  // Per person: the kept copies of these events that are still there (n > 0, so a match exists).
+  if (keptPerson.rows.length) {
+    const pairs = keptPerson.rows.sort((a, b) => (a.item_id + "\u0001" + a.person_id < b.item_id + "\u0001" + b.person_id ? -1 : 1));
+    const set = ["_seq", ...COLS.filter((c) => c !== '"item_id"')].map((c) => `${c} = x.${c}`).join(", ");
+    await db.query(
+      `with x as materialized (
+         select p.item_id as pid, p.person_id as pp, l.*
+         from unnest($1::text[], $2::text[]) p(item_id, person_id)
+         join item_person_latest t on t.item_id = p.item_id and t.person_id = p.person_id
+         cross join lateral (select e._seq, ${ecols} from events e
+                             where e.item_id = p.item_id and (e.from_id = p.person_id or e.to_id = p.person_id)
+                             order by e.occurred_at desc, e._seq desc limit 1) l)
+       update item_person_latest t set ${set} from x where t.item_id = x.pid and t.person_id = x.pp`,
+      [pairs.map((r) => r.item_id), pairs.map((r) => r.person_id)],
+    );
+  }
 }
 
 /** The event columns the summaries depend on (besides the copy kept in item_latest). */
@@ -183,10 +282,12 @@ export const summaries = {
     await lockItems(db, [...before.map((r) => r.item_id), ...[...now.values()].map((r) => r.item_id)]);
     await this.eventsAdded(db, eventIds.filter((id) => !old.has(id)));
     const redo = new Set<string>();
+    const changed: EventKeys[] = [];
     const copies: string[] = [];
     for (const [id, was] of old) {
       const is = now.get(id);
       if (!is || KEY_COLS.some((c) => was[c] !== is[c])) {
+        changed.push(was);
         redo.add(was.item_id);
         if (is) redo.add(is.item_id);
       } else copies.push(id);
@@ -201,7 +302,9 @@ export const summaries = {
         [copies],
       );
     }
-    await this.itemsChanged(db, [...redo]);
+    // Moved in their items' histories: the newest-event rows step by step, the rigs' leaderboard replayed.
+    await latestEventsChanged(db, changed);
+    await recomputeBoard(db, [...redo].filter(Boolean).sort());
   },
 
   /** These items' histories changed in other ways (events deleted, edited): recount them. */

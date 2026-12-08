@@ -175,6 +175,21 @@ export async function summariesMatchEvents(
     const o: LatestOptions = { by: "time", itemIds: items };
     assert.deepEqual(latestIds(await raw.latestFromSummary(summaryFor(f, o), undefined, items)), latestIds(await raw.latestRaw(f, o)), `${label}: people ${p}`);
   }
+  // Every person row (not only the lists above): the item's newest event involving them, and how many there are.
+  const persons = await pool.query(
+    `with x as (select item_id, from_id as person, occurred_at, _seq, event_id from events where item_id like $1 and from_id <> ''
+                union all
+                select item_id, to_id, occurred_at, _seq, event_id from events where item_id like $1 and to_id <> '' and to_id <> from_id),
+     want as (select distinct on (item_id, person) item_id, person, event_id, count(*) over (partition by item_id, person)::int as n
+              from x order by item_id, person, occurred_at desc, _seq desc),
+     have as (select item_id, person_id as person, event_id, n from item_person_latest where item_id like $1)
+     select (select count(*)::int from want) as want,
+            (select count(*)::int from ((select * from want except all select * from have)
+                                        union all (select * from have except all select * from want)) d) as diff`,
+    [like],
+  );
+  assert.equal(persons.rows[0].diff, 0, `${label}: item_person_latest rows (newest event, count) differ from a recount`);
+  assert.ok(persons.rows[0].want > 0, `${label}: the items have people to check`);
   const board = (rows: FieldBoardRow[]) => rows.filter((r) => r.person_id.startsWith(prefix)).map((r) => JSON.stringify(r)).sort();
   const all = (await pool.query("select * from items where item_id like $1", [like])).rows as Item[];
   const rigs = all.filter((i) => i.item_type === "rig").map((i) => i.item_id);

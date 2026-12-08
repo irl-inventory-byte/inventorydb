@@ -156,7 +156,13 @@ export async function recomputeBoard(db: Db, itemIds: string[]): Promise<void> {
   const ids = [...new Set(itemIds.filter(Boolean))];
   if (!ids.length) return;
   await lockStates(db, ids);
-  const steps = groupByItem(await readSteps(db, "e.item_id = any($1)", "q.item_id = any($1)", [ids]));
+  // Only rigs have steps (readSteps joins the items too); reading just theirs keeps the planner from fetching
+  // every event of the other items first (seconds for a big handover at 5 lakh events a day).
+  const rigs = await db.query<{ item_id: string }>("select item_id from items where item_id = any($1) and item_type = 'rig'", [ids]);
+  const rigIds = rigs.rows.map((r) => r.item_id);
+  const steps = rigIds.length
+    ? groupByItem(await readSteps(db, "e.item_id = any($1)", "q.item_id = any($1)", [rigIds]))
+    : new Map<string, Step[]>();
   const counts = new Map<string, FieldCounts>();
   const states = new Map<string, State>();
   for (const id of ids) {

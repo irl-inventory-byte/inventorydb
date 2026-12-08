@@ -463,6 +463,26 @@ What this shows:
   (a 47–81 s statement for 145 items at 15M events), holding the items' locks the whole time.
 - With no big saves running (3-minute runs of the two small loops alone), small check-outs took ~40 ms median with
   old and locked-first code alike.
+
+## Results (2026-12-08, 14.9M events): big FO edits without re-reading their items' histories
+The FO edit's newest-event upkeep (item summaries) used to re-read every event of its ~145 items (47–81 s at this
+size, holding their item locks). It now works step by step: a kept row that is not one of the edited events stays
+unless the new version beats it; a kept row that is one of them is looked up again newest-first with limit 1 on the
+item's index (usually the edited event itself); per person, a count of the item's events involving them
+(`item_person_latest.n`) says whether any is left, so a person taken off a handover is dropped without a search.
+The rig leaderboard still replays its rigs (only the rigs: the other items' events are no longer read for it).
+Setup: the dev copy multiplied ×42 and clustered (~10 min), item summaries rebuilt (395 s, so the counts are right
+for the copies); one `MODE=big` and two `MODE=small` loops on one shared pool of 300 items for 5 min, as above.
+
+| | During a big check-out | During a big FO edit | Small saves in 5 min | Big FO edit median (count) |
+|---|---|---|---|---|
+| before (6 runs above) | 574–8,488 ms | 29,390–47,762 ms | 24–57 | 34–54 s (~5–10) |
+| step by step | 441 ms (335) | 885 ms (253), max 8.4 s | 713 | 1.0 s (135), 0.77–8.3 s |
+
+Statement timing of one big FO edit (145 random items, cold): 6.5 s, of which 5.6 s is the rig leaderboard
+replay reading its rigs' whole histories cold; the newest-event upkeep took ~0.3 s in all. The same edit back
+warm: 0.8 s. Only the first, cold edits of a run took 3–8 s; the rest ~0.8–1.5 s. No save failed.
+
 ## Results (2026-12-08, 14.9M events): small check-outs during a big handover's save (step 9) — REGRESSION
 Step 9's script, 10 rounds per run. Small check-outs are of 1–3 items of the big handover itself, two loops. Times in
 ms. "Held" = from the big save's per-item locks to its commit; a small check-out that starts then waits for the rest

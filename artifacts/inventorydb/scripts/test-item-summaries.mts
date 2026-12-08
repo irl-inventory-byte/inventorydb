@@ -86,6 +86,39 @@ try {
   await same("edit that moves an event to another item, plus a new event");
   await a.deleteRow("events", r1[2].event_id);
   await same("event deleted");
+
+  // Edits worked out step by step (not by re-reading the items' histories): a handover given to another FO,
+  // where the old FO also used one item before (its row goes back to that) and never the other (its row goes).
+  await a.append("items", [item("TS-G1", "rig"), item("TS-G2", "mobile")]);
+  await a.append("events", [out("TS-G1", "TS-FO1", at(1)), back("TS-G1", "TS-FO1", at(2))]);
+  const hand = [out("TS-G1", "TS-FO1", at(3)), out("TS-G2", "TS-FO1", at(3))];
+  await a.append("events", hand);
+  await a.upsert("events", hand.map((e) => ({ ...e, to_id: "TS-FO2", to_person: "FO 2" })));
+  await same("handover given to another FO");
+  // Back again, then the newest event moved before older ones, and one with the same person on both sides.
+  await a.upsert("events", hand.map((e) => ({ ...e, to_id: "TS-FO1" })));
+  await same("handover given back to the first FO");
+  await a.upsert("events", [{ ...hand[0], occurred_at: at(1, 30) }, { ...hand[1], from_id: "TS-FO1" }]);
+  await same("newest event back-dated; same person on both sides");
+  // Hardware status kept row edited away from hardware; two edits of one item in one save; a move to another item.
+  const hw = ev("TS-G1", "receive", "with_hardware", at(4), { from_id: "TS-H1" });
+  await a.append("events", [hw, ev("TS-G1", "check_out", "pending_hardware", at(3, 30), { to_id: "TS-H1" })]);
+  await same("hardware rows");
+  await a.upsert("events", [{ ...hw, status_after: "in_stock" }, { ...hand[0], occurred_at: at(5), to_id: "TS-H1" }]);
+  await same("hardware kept row edited away; two edits of one item");
+  await a.upsert("events", [{ ...hw, item_id: "TS-G2", from_id: "TS-FO2" }]);
+  await same("kept event moved to another item");
+  // FO edits racing small check-outs of the same items from another process.
+  const racing: Promise<unknown>[] = [];
+  for (let k = 0; k < 6; k++) {
+    const fo = `TS-FO${k % 2 + 1}`;
+    racing.push(a.upsert("events", hand.map((e) => ({ ...e, to_id: fo }))));
+    racing.push(b.append("events", [out(k % 2 ? "TS-G1" : "TS-G2", fo, at(3, 10 + k))]));
+  }
+  await Promise.all(racing);
+  // The last write to each item is an FO edit, so a missed step would show (see the memory on race tests).
+  await a.upsert("events", hand.map((e) => ({ ...e, to_id: "TS-FO2" })));
+  await same("FO edits racing check-outs of the same items");
   const q = (await pool.query("select check_id from qc_checks where check_id like 'TS-%' order by _seq")).rows;
   await a.upsert("qc_checks", [{ ...qc("TS-R1", "fail", at(3)), check_id: q[0].check_id }]);
   await same("QC result edited");
