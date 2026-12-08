@@ -3,7 +3,9 @@
 // SAVE_LIMITS reads its env overrides once at import, so each limits setup runs in a child process of this file.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LOOSE_LIMITS,
@@ -79,10 +81,42 @@ function pageLimitDrift(source: string): string[] {
   return problems;
 }
 
+/** Source without comments, so a mention of assertReadWaits in a comment does not count as a call. */
+const codeOf = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+/**
+ * Every script in `dir` (other than save-waits.ts, which defines it, and this file) that uses assertReadWaits in
+ * its code, under any name it is imported as, so checkPageLimits' guarantees are checked for each page-timing test.
+ */
+function pageTimingScripts(dir: string): string[] {
+  const own = fileURLToPath(import.meta.url).split(/[\\/]/).at(-1);
+  return readdirSync(dir)
+    .filter((f) => /\.(?:mts|ts|mjs|js)$/.test(f) && f !== "save-waits.ts" && f !== own)
+    .filter((f) => /\bassertReadWaits\b/.test(codeOf(readFileSync(join(dir, f), "utf8"))))
+    .sort();
+}
+
+/** pageLimitDrift for every page-timing script in `dir`, as "file: problem" lines (empty when all use the limits). */
+function pageLimitDriftIn(dir: string): { files: string[]; problems: string[] } {
+  const files = pageTimingScripts(dir);
+  const problems = files.flatMap((f) => {
+    const source = readFileSync(join(dir, f), "utf8");
+    const found = pageLimitDrift(source);
+    // A call through another name (import { assertReadWaits as check }) or from another module cannot be matched
+    // to its timed reads here, so it is refused rather than trusted.
+    if (!/\bassertReadWaits\s*\(/.test(codeOf(source))) found.push("uses assertReadWaits without calling it by name; cannot verify its page reads");
+    return found.map((p) => `${f}: ${p}`);
+  });
+  return { files, problems };
+}
+
 function pageLimitsInUse() {
-  const path = fileURLToPath(new URL("./test-rebuilds-together.mts", import.meta.url));
+  const dir = fileURLToPath(new URL(".", import.meta.url));
+  const all = pageLimitDriftIn(dir);
+  assert.ok(all.files.includes("test-rebuilds-together.mts"), `page-timing scripts not found (found ${JSON.stringify(all.files)})`);
+  assert.deepEqual(all.problems, [], "every script calling assertReadWaits must use the shared page-limit constants");
+  const path = join(dir, "test-rebuilds-together.mts");
   const source = readFileSync(path, "utf8");
-  assert.deepEqual(pageLimitDrift(source), [], "test-rebuilds-together.mts must use the shared page-limit constants");
   // The check itself catches each kind of drift.
   const drifts: [string, string | RegExp, string, string][] = [
     ["timed read timeout", /readPages\(PAGE_READ_TIMEOUT_MS\)/, "readPages(10_000)", 'uses readPages(10_000) instead of PAGE_READ_TIMEOUT_MS'],
@@ -99,7 +133,45 @@ function pageLimitsInUse() {
     const found = pageLimitDrift(changed);
     assert.ok(found.some((p) => p.includes(expected)), `drift "${what}" not caught: ${JSON.stringify(found)}`);
   }
-  console.log("ok   save-wait check: test-rebuilds-together.mts times page reads with the limits checked at start");
+  // A second page-timing script is found and checked too: made-up scripts next to a copy of the real one.
+  const tmp = mkdtempSync(join(tmpdir(), "page-limits-"));
+  try {
+    writeFileSync(join(tmp, "test-rebuilds-together.mts"), source);
+    writeFileSync(join(tmp, "save-waits.ts"), "export function assertReadWaits() {}\n");
+    writeFileSync(join(tmp, "test-no-pages.mts"), "// mentions assertReadWaits only in a comment\nexport {};\n");
+    assert.deepEqual(pageLimitDriftIn(tmp), { files: ["test-rebuilds-together.mts"], problems: [] });
+    const fake = [
+      'import { PAGE_BOUND_SLACK_MS, PAGE_PHASE_MAX_MS, PAGE_READ_TIMEOUT_MS, assertReadWaits } from "./save-waits";',
+      "const bound = usual.map((t) => Math.round(t * 3 + PAGE_BOUND_SLACK_MS));",
+      "const boundOf = (r) => bound[r.i];",
+      "const reads = [];",
+      "for (let round = 0; round < 3; round++) {",
+      "  const read = await readPages(15_000);",
+      "  record(reads, read);",
+      "}",
+      'assertReadWaits(reads, [], boundOf, "made-up");',
+    ].join("\n");
+    writeFileSync(join(tmp, "test-other-pages.mts"), fake);
+    let r = pageLimitDriftIn(tmp);
+    assert.deepEqual(r.files, ["test-other-pages.mts", "test-rebuilds-together.mts"]);
+    assert.deepEqual(r.problems, ['test-other-pages.mts: timed page read "read" uses readPages(15_000) instead of PAGE_READ_TIMEOUT_MS']);
+    // With the shared timeout it passes; called through an alias it is refused as unverifiable.
+    writeFileSync(join(tmp, "test-other-pages.mts"), fake.replace("readPages(15_000)", "readPages(PAGE_READ_TIMEOUT_MS)"));
+    assert.deepEqual(pageLimitDriftIn(tmp).problems, []);
+    writeFileSync(
+      join(tmp, "test-other-pages.mts"),
+      fake.replace("readPages(15_000)", "readPages(PAGE_READ_TIMEOUT_MS)").replace("assertReadWaits }", "assertReadWaits as check }").replace("assertReadWaits(", "check("),
+    );
+    r = pageLimitDriftIn(tmp);
+    assert.ok(r.problems.some((p) => p.startsWith("test-other-pages.mts: ") && p.includes("cannot verify")), JSON.stringify(r.problems));
+    // A script that times pages in a way the check does not recognise is named, not passed.
+    writeFileSync(join(tmp, "test-other-pages.mts"), 'import { assertReadWaits } from "./save-waits";\nassertReadWaits(await timeAll(9000), [], () => 1, "x");\n');
+    r = pageLimitDriftIn(tmp);
+    assert.ok(r.problems.some((p) => p.startsWith("test-other-pages.mts: ") && p.includes("no timed page reads")), JSON.stringify(r.problems));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log(`ok   save-wait check: every page-timing script (${all.files.join(", ")}) times page reads with the limits checked at start`);
 }
 
 /** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
