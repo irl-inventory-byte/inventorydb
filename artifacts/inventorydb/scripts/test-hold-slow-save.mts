@@ -5,7 +5,7 @@
 // items itself would queue every new save behind its lock request until the slow save finishes
 // (check-save-holds.mts catches the plain "lock table" in code; this catches it however the step gets there).
 //
-// For each of the three: a stand-in "slow save" keeps events and items locked for writing for SLOW_MS; the
+// For each of the three: a stand-in "slow save" keeps events and items locked for writing for HOLD_SLOW_SAVE.slowMs; the
 // rebuild is started and, once its first held step is waiting for the slow save (polling pg_locks, or queued on a
 // lock of events/items), a real handover is saved. It must go through quickly (well before the slow save ends),
 // and the rebuild must still finish (after the slow save) with its table ready.
@@ -17,15 +17,14 @@ import { EventTotals } from "../src/lib/store/event-totals";
 import { ReceiptHeads } from "../src/lib/store/receipt-heads";
 import { FoCheckouts } from "../src/lib/store/fo-checkouts";
 import type { Row } from "../src/lib/schema";
+import { HOLD_SLOW_SAVE } from "./save-waits";
 
 if (!process.env.DATABASE_URL) {
   console.log("test-hold-slow-save: skipped (no DATABASE_URL)");
   process.exit(0);
 }
-const SLOW_MS = 1500;
-/** The rebuild's held step must be waiting for the slow save by then, leaving the save time to show a wait. */
-const REACH_BY_MS = 1000;
-const SAVE_BOUND_MS = 400;
+// Timings (how long the slow save lasts, by when the rebuild must be waiting for it, the bound the save made
+// meanwhile must stay under): HOLD_SLOW_SAVE in save-waits.ts, used directly so test-save-waits.mts can check them.
 const ITEMS = 200;
 
 const pool = createPool(process.env.DATABASE_URL);
@@ -112,31 +111,31 @@ async function scenario(r: (typeof REBUILDS)[number], k: number) {
     // The slow save ends on its own timer, so a save stuck behind a lock request fails the check, not hangs.
     let releasedAt = 0;
     release = (async () => {
-      await sleep(Math.max(0, slowStart + SLOW_MS - performance.now()));
+      await sleep(Math.max(0, slowStart + HOLD_SLOW_SAVE.slowMs - performance.now()));
       releasedAt = performance.now();
       await slowSave.query("commit");
     })();
     let doneAt = 0;
     rebuild = r.run().then(() => void (doneAt = performance.now()));
     let waiting: "polling" | "queued" | null = null;
-    while (!waiting && performance.now() < slowStart + REACH_BY_MS) {
+    while (!waiting && performance.now() < slowStart + HOLD_SLOW_SAVE.reachByMs) {
       waiting = await holdWaiting(own, since);
       if (!waiting) await sleep(10);
     }
-    assert.ok(waiting, `${r.name}: the rebuild did not reach a step holding saves within ${REACH_BY_MS} ms`);
+    assert.ok(waiting, `${r.name}: the rebuild did not reach a step holding saves within ${HOLD_SLOW_SAVE.reachByMs} ms`);
     const t = performance.now();
     await save(k);
     const savedMs = performance.now() - t;
     await release;
     await rebuild;
     assert.ok(
-      savedMs < SAVE_BOUND_MS,
-      `${r.name}: a save waited ${Math.round(savedMs)} ms behind a rebuild step (slow save in flight: ${SLOW_MS} ms; the step ${waiting === "queued" ? "requested a lock of events/items instead of waiting through hold-saves.ts" : "was waiting through hold-saves.ts"})`,
+      savedMs < HOLD_SLOW_SAVE.saveBoundMs,
+      `${r.name}: a save waited ${Math.round(savedMs)} ms behind a rebuild step (slow save in flight: ${HOLD_SLOW_SAVE.slowMs} ms; the step ${waiting === "queued" ? "requested a lock of events/items instead of waiting through hold-saves.ts" : "was waiting through hold-saves.ts"})`,
     );
     assert.equal(waiting, "polling", `${r.name}: a rebuild step queued a lock request on events/items behind the slow save`);
     assert.ok(doneAt >= releasedAt, `${r.name}: the rebuild finished after the slow save`);
     assert.ok(await r.ready(), `${r.name}: ready after the rebuild`);
-    console.log(`ok   ${r.name}: a save during the rebuild's held step went through in ${Math.round(savedMs)} ms (slow save in flight: ${SLOW_MS} ms)`);
+    console.log(`ok   ${r.name}: a save during the rebuild's held step went through in ${Math.round(savedMs)} ms (slow save in flight: ${HOLD_SLOW_SAVE.slowMs} ms)`);
   } finally {
     await release?.catch(() => undefined);
     await rebuild?.catch(() => undefined);

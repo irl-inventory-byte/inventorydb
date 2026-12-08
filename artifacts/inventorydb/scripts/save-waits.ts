@@ -302,6 +302,35 @@ export function checkSaveTimeouts<T extends { limitMs: number }>(limits: T): T {
 checkSaveTimeouts(SAVE_LIMITS);
 
 /**
+ * The timings of test-hold-slow-save.mts, which checks that a save made while a rebuild step waits for a slow save
+ * goes straight through instead of queueing behind it. They cannot come from SAVE_LIMITS: its slow bound (2000 ms)
+ * is longer than the whole slow save, so a save that queued behind it would still pass. checkHoldSlowSave keeps the
+ * save bound below the shortest wait a queued save would show, so the check can always fail when it should.
+ * test-save-waits.mts checks that script (and the load-test scripts, which only log save times and judge nothing)
+ * uses no time limits of its own.
+ */
+export function checkHoldSlowSave<T extends { slowMs: number; reachByMs: number; saveBoundMs: number }>(t: T): T {
+  if (!(t.reachByMs < t.slowMs)) {
+    throw new Error(`HOLD_SLOW_SAVE.reachByMs=${t.reachByMs} must be below slowMs=${t.slowMs}: the save must start while the slow save is still in flight`);
+  }
+  if (!(t.saveBoundMs > 0 && t.saveBoundMs < t.slowMs - t.reachByMs)) {
+    throw new Error(
+      `HOLD_SLOW_SAVE.saveBoundMs=${t.saveBoundMs} must be above 0 and below slowMs - reachByMs = ${t.slowMs - t.reachByMs}: ` +
+        `a save queued behind the slow save waits at least that long, so a larger bound would let it pass`,
+    );
+  }
+  return t;
+}
+export const HOLD_SLOW_SAVE = checkHoldSlowSave({
+  /** How long the stand-in slow save keeps events and items locked for writing. */
+  slowMs: 1500,
+  /** The rebuild's held step must be waiting for the slow save by then (counted from the slow save's start). */
+  reachByMs: 1000,
+  /** The save made meanwhile must finish within this; queued behind the slow save it would take ≥ slowMs - reachByMs. */
+  saveBoundMs: 400,
+});
+
+/**
  * One line naming the save-time limits in use, for the top of a test run's log. Any value that differs from the
  * default is marked with the variable that set it and the default, so a run with loosened limits never looks
  * like one at the defaults (a relaxed value left in the environment could otherwise hide real slowdowns).

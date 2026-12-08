@@ -16,8 +16,10 @@ import {
   SAVE_LIMITS,
   SAVE_PHASE_WAIT_MS,
   assertPhaseSpan,
+  HOLD_SLOW_SAVE,
   assertReadWaits,
   assertSaveWaits,
+  checkHoldSlowSave,
   checkLimits,
   checkPageLimits,
   checkSaveTimeouts,
@@ -752,6 +754,111 @@ function saveBoundsInUse() {
   console.log(`ok   save-wait check: every save-timing script (${all.files.join(", ")}) judges saves by the limits checked at start`);
 }
 
+/**
+ * Scripts that time saves without assertSaveWaits / slowMoments, so saveBoundsInUse does not find them:
+ * test-hold-slow-save.mts judges one save by HOLD_SLOW_SAVE (save-waits.ts); the load-test scripts only log save and
+ * rebuild-step times for reading afterwards (LOAD-TEST.md) and judge nothing.
+ */
+const OWN_SAVE_TIMERS = ["load-test-rebuilds.mts", "load-test-saves.mts", "test-hold-slow-save.mts"];
+
+/** A time in an expression: `ms`, `…Ms`, `…_MS` (not `ITEMS`), `x.ms`, `performance.now()` / `Date.now()`. */
+const isTime = (token: string) => /(?:^|\.)(?:ms|MS|[\w$]*[a-z\d]Ms|[\w$]*_MS)$|\.now\(\)$/.test(token);
+/** Also a moment something started or happened (`slowStart`, `releasedAt`), for "time + number" deadlines. */
+const isMoment = (token: string) => isTime(token) || /(?:Start|start|At)$/.test(token);
+const OPERAND = String.raw`[\w$.]+(?:\(\))?(?:\s*[-+]\s*[\w$.]+(?:\(\))?)*`;
+
+/**
+ * Reads a script that times saves on its own (OWN_SAVE_TIMERS) and lists every time limit it sets for itself instead
+ * of taking it from save-waits.ts: a constant named …MS / …Ms set to a number, a time compared with a number or with
+ * anything not imported from ./save-waits, a hard-coded number of ms added to a time (a deadline), an import under
+ * another name, or a save-waits constant changed or read into local copies.
+ */
+function ownSaveTimerDrift(source: string): string[] {
+  const code = codeOf(source);
+  const problems: string[] = [];
+  const imported = /import\s*\{([^}]*)\}\s*from\s*["']\.\/save-waits["']/.exec(code)?.[1] ?? "";
+  const names: string[] = [];
+  for (const raw of imported.split(",").map((s) => s.trim().replace(/^type\s+/, "")).filter(Boolean)) {
+    if (/\s+as\s+/.test(raw)) problems.push(`imports ${raw}; cannot verify the limits it times saves with`);
+    else names.push(raw);
+  }
+  for (const m of code.matchAll(/\b(?:const|let|var)\s+((?:[\w$]*_)?MS|[\w$]*[a-z\d]Ms)\s*=\s*(-?\d[\d_.]*)/g)) {
+    problems.push(`defines its own time limit ${m[1]} = ${m[2]} instead of taking it from save-waits.ts`);
+  }
+  for (const name of names) {
+    if (new RegExp(`\\b${name}\\s*(?:\\.\\s*\\w+|\\[[^\\]]*\\])\\s*(?:[-+*/]?=(?!=)|\\+\\+|--)|Object\\.(?:assign|defineProperty)\\(\\s*${name}\\b|\\{[^}]*\\}\\s*=\\s*${name}\\b(?![.\\w])`).test(code)) {
+      problems.push(`changes ${name} or reads it into local copies`);
+    }
+  }
+  const fromSaveWaits = (side: string) => side.split(/\s*[-+]\s*/).some((t) => names.includes(t.split(".")[0]));
+  const literal = (side: string) => side.split(/\s*[-+]\s*/).find((t) => /^\d[\d_.]*$/.test(t));
+  for (const m of code.matchAll(new RegExp(`(${OPERAND})\\s*(<=|>=|<|>)\\s*(${OPERAND})`, "g"))) {
+    const [, left, op, right] = m;
+    const sides = [left, right];
+    if (!sides.some((s) => s.split(/\s*[-+]\s*/).some(isTime))) continue;
+    if (sides.some(fromSaveWaits)) continue;
+    const n = sides.map(literal).find(Boolean);
+    problems.push(
+      n
+        ? `compares a time with a hard-coded number (${left} ${op} ${right}) instead of a limit from save-waits.ts`
+        : `compares a time with a limit not from save-waits.ts (${left} ${op} ${right})`,
+    );
+  }
+  for (const m of code.matchAll(/([\w$.]+(?:\(\))?)\s*\+\s*(\d[\d_.]*)\b(?!\s*\*)/g)) {
+    if (isMoment(m[1])) problems.push(`adds a hard-coded ${m[2]} ms to ${m[1]} instead of a limit from save-waits.ts`);
+  }
+  return problems;
+}
+
+function ownSaveTimersInUse() {
+  const dir = fileURLToPath(new URL(".", import.meta.url));
+  const sources = new Map(OWN_SAVE_TIMERS.map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+  for (const [f, source] of sources) {
+    assert.ok(/(?:performance|Date)\.now\(\)/.test(codeOf(source)), `${f} no longer times anything; drop it from OWN_SAVE_TIMERS`);
+    assert.deepEqual(ownSaveTimerDrift(source).map((p) => `${f}: ${p}`), [], `${f} must take its save-time limits from save-waits.ts`);
+  }
+  // test-hold-slow-save.mts judges its save by HOLD_SLOW_SAVE, and HOLD_SLOW_SAVE can always catch a queued save.
+  assert.match(codeOf(sources.get("test-hold-slow-save.mts")!), /savedMs\s*<\s*HOLD_SLOW_SAVE\.saveBoundMs/);
+  assert.deepEqual(checkHoldSlowSave(HOLD_SLOW_SAVE), HOLD_SLOW_SAVE);
+  assert.ok(HOLD_SLOW_SAVE.saveBoundMs < SAVE_LIMITS.boundMs, "HOLD_SLOW_SAVE's bound is tighter than SAVE_LIMITS' slow bound");
+  for (const [t, expected] of [
+    [{ slowMs: 1500, reachByMs: 1000, saveBoundMs: 500 }, "saveBoundMs=500 must be above 0 and below slowMs - reachByMs = 500"],
+    [{ slowMs: 1500, reachByMs: 1000, saveBoundMs: 2000 }, "saveBoundMs=2000"],
+    [{ slowMs: 1500, reachByMs: 1000, saveBoundMs: 0 }, "saveBoundMs=0"],
+    [{ slowMs: 1000, reachByMs: 1000, saveBoundMs: 400 }, "reachByMs=1000 must be below slowMs=1000"],
+  ] as const) {
+    assert.throws(() => checkHoldSlowSave(t), (err: Error) => err.message.includes(expected), JSON.stringify(t));
+  }
+  // Each way of setting a limit of its own is named, in every one of the scripts.
+  const hold = sources.get("test-hold-slow-save.mts")!;
+  const saves = sources.get("load-test-saves.mts")!;
+  const rebuilds = sources.get("load-test-rebuilds.mts")!;
+  const drifts: [string, string, string | RegExp, string, string][] = [
+    ["save bound as a number", hold, "savedMs < HOLD_SLOW_SAVE.saveBoundMs", "savedMs < 400", "hard-coded number (savedMs < 400)"],
+    ["save bound as a local constant", hold, "savedMs < HOLD_SLOW_SAVE.saveBoundMs", "savedMs < SAVE_BOUND_MS", "limit not from save-waits.ts (savedMs < SAVE_BOUND_MS)"],
+    ["local constant", hold, "const ITEMS = 200;", "const ITEMS = 200;\nconst SAVE_BOUND_MS = 400;", "own time limit SAVE_BOUND_MS = 400"],
+    ["looser bound", hold, "savedMs < HOLD_SLOW_SAVE.saveBoundMs", "savedMs < 2 * 1000", "hard-coded number"],
+    ["reach deadline", hold, "slowStart + HOLD_SLOW_SAVE.reachByMs", "slowStart + 1000", "hard-coded 1000 ms to slowStart"],
+    ["slow save length", hold, "slowStart + HOLD_SLOW_SAVE.slowMs", "slowStart + 1500", "hard-coded 1500 ms to slowStart"],
+    ["local copies", hold, "import { HOLD_SLOW_SAVE } from \"./save-waits\";", "import { HOLD_SLOW_SAVE } from \"./save-waits\";\nconst { saveBoundMs } = HOLD_SLOW_SAVE;", "changes HOLD_SLOW_SAVE or reads it into local copies"],
+    ["changed", hold, "import { HOLD_SLOW_SAVE } from \"./save-waits\";", "import { HOLD_SLOW_SAVE } from \"./save-waits\";\nHOLD_SLOW_SAVE.saveBoundMs = 2000;", "changes HOLD_SLOW_SAVE"],
+    ["renamed import", hold, "import { HOLD_SLOW_SAVE } from \"./save-waits\";", "import { HOLD_SLOW_SAVE as H } from \"./save-waits\";", "imports HOLD_SLOW_SAVE as H"],
+    ["load-test save judged", saves, "ms = Math.round(ms);", "ms = Math.round(ms);\n  if (ms > 3000) error ||= \"slow\";", "hard-coded number (ms > 3000)"],
+    ["load-test row judged", saves, "ms = Math.round(ms);", "ms = Math.round(ms);\n  const slow = { ms }.ms >= SLOW_SAVE_MS;", "limit not from save-waits.ts"],
+    ["load-test step judged", rebuilds, "const out = await orig.apply(this, args);", "const out = await orig.apply(this, args);\n      if (performance.now() - started > 2_000) console.error(\"slow\");", "hard-coded number"],
+    ["load-test constant", rebuilds, "const pool = createPool(url);", "const STEP_LIMIT_MS = 2000;\nconst pool = createPool(url);", "own time limit STEP_LIMIT_MS = 2000"],
+  ];
+  for (const [what, source, from, to, expected] of drifts) {
+    const changed = source.replace(from, to);
+    assert.notEqual(changed, source, `drift "${what}": the script no longer has ${from}`);
+    const found = ownSaveTimerDrift(changed);
+    assert.ok(found.some((p) => p.includes(expected)), `drift "${what}" not caught as "${expected}": ${JSON.stringify(found)}`);
+  }
+  // A mention in a comment is not code.
+  assert.deepEqual(ownSaveTimerDrift(`${hold}\n// savedMs < 400 was the old bound\n`), []);
+  console.log(`ok   save-wait check: the scripts timing saves on their own (${OWN_SAVE_TIMERS.join(", ")}) set no time limits of their own`);
+}
+
 /** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
 function run(saves: TimedSave[], holds: Hold[], label = "made-up scenario") {
   const printed: string[] = [];
@@ -1013,6 +1120,7 @@ else if (mode?.startsWith("bad-")) {
   await pageLimitsInUse();
   saveLimitsInUse();
   saveBoundsInUse();
+  ownSaveTimersInUse();
   const self = fileURLToPath(import.meta.url);
   const base = { ...process.env };
   delete base.TEST_SAVE_BOUND_MS;
