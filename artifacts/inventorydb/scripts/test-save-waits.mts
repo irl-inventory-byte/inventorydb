@@ -247,6 +247,159 @@ function saveLimitsInUse() {
   console.log("ok   save-wait check: the rebuild save-time tests wait for phases only with SAVE_PHASE_WAIT_MS, checked at start");
 }
 
+const SAVE_CHECKS = ["assertSaveWaits", "slowMoments"] as const;
+
+/** The top-level comma-separated arguments of every call `name(...)` in `code` (strings and nesting respected). */
+function callArgs(code: string, name: string): string[][] {
+  const calls: string[][] = [];
+  for (const m of code.matchAll(new RegExp(`(?<![\\w.$])${name}\\s*\\(`, "g"))) {
+    const args: string[] = [];
+    let depth = 0;
+    let quote: string | null = null;
+    let current = "";
+    for (let i = m.index + m[0].length; i < code.length; i++) {
+      const c = code[i];
+      if (quote) {
+        current += c;
+        if (c === "\\") current += code[++i] ?? "";
+        else if (c === quote) quote = null;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") quote = c;
+      else if ("([{".includes(c)) depth++;
+      else if (")]}".includes(c)) {
+        if (depth === 0) {
+          if (current.trim()) args.push(current.trim());
+          break;
+        }
+        depth--;
+      } else if (c === "," && depth === 0) {
+        args.push(current.trim());
+        current = "";
+        continue;
+      }
+      current += c;
+    }
+    calls.push(args);
+  }
+  return calls;
+}
+
+/**
+ * assertSaveWaits judges saves by SAVE_LIMITS (the limits run-db-tests prints and checks at the start of the run).
+ * Reads a save-timing script and lists every way it could judge saves by limits of its own instead: assertSaveWaits
+ * / slowMoments / SAVE_LIMITS not imported from ./save-waits (or imported under another name), defined or changed
+ * locally, slowMoments given a bound other than SAVE_LIMITS.boundMs (or a gap of its own), assertSaveWaits given
+ * extra arguments, a save's time compared with a hard-coded number, or slow moment lines printed by hand.
+ */
+function saveBoundDrift(source: string): string[] {
+  const code = codeOf(source);
+  const problems: string[] = [];
+  const imported = /import\s*\{([^}]*)\}\s*from\s*["']\.\/save-waits["']/.exec(code)?.[1] ?? "";
+  const names = imported.split(",").map((s) => s.trim().replace(/^type\s+/, ""));
+  for (const name of [...SAVE_CHECKS, "SAVE_LIMITS"]) {
+    const used = new RegExp(`(?<![\\w.$])${name}\\b`).test(code.replace(/import\s*\{[^}]*\}\s*from\s*["'][^"']*["']/g, ""));
+    const alias = names.find((n) => new RegExp(`^${name}\\s+as\\s+\\w+$`).test(n));
+    if (alias) problems.push(`imports ${alias}; cannot verify the save limits it is called with`);
+    else if (used && !names.includes(name)) problems.push(`${name} is not imported from ./save-waits`);
+    if (new RegExp(`\\b(?:function\\s*\\*?\\s*|(?:const|let|var)\\s+)${name}\\b`).test(code)) {
+      problems.push(`${name} is defined locally`);
+    }
+  }
+  if (/\bSAVE_LIMITS\s*(?:\.\s*\w+|\[[^\]]*\])\s*(?:[-+*/]?=(?!=)|\+\+|--)|Object\.(?:assign|defineProperty)\(\s*SAVE_LIMITS\b|\{[^}]*\}\s*=\s*SAVE_LIMITS\b(?![.\w])/.test(code)) {
+    problems.push("changes SAVE_LIMITS or reads it into local copies");
+  }
+  for (const args of callArgs(code, "slowMoments")) {
+    if (args[2] !== "SAVE_LIMITS.boundMs") {
+      problems.push(`slowMoments(${args.join(", ")}) uses its own bound ${args[2] ?? "(none)"} instead of SAVE_LIMITS.boundMs`);
+    }
+    if (args.length > 3) problems.push(`slowMoments(${args.join(", ")}) passes its own gap ${args[3]}`);
+  }
+  for (const args of callArgs(code, "assertSaveWaits")) {
+    if (args.length !== 3) problems.push(`assertSaveWaits(${args.join(", ")}) takes (saves, holds, label), not ${args.length} arguments`);
+  }
+  for (const m of code.matchAll(/\.ms\s*[<>]=?\s*\d[\d_.]*|\b\d[\d_.]*\s*[<>]=?\s*[\w.]+\.ms\b/g)) {
+    problems.push(`compares a save time with a hard-coded number (${m[0]}) instead of SAVE_LIMITS`);
+  }
+  if (/slow moment \(over/.test(code)) problems.push("prints its own slow moment lines instead of leaving them to assertSaveWaits");
+  return problems;
+}
+
+/** Every script in `dir` (other than save-waits.ts and this file) that calls or imports assertSaveWaits / slowMoments. */
+function saveTimingScripts(dir: string): string[] {
+  const own = fileURLToPath(import.meta.url).split(/[\\/]/).at(-1);
+  const uses = new RegExp(`(?<![\\w.$])(?:${SAVE_CHECKS.join("|")})\\s*\\(|import\\s*\\{[^}]*\\b(?:${SAVE_CHECKS.join("|")})\\b[^}]*\\}`);
+  return readdirSync(dir)
+    .filter((f) => /\.(?:mts|ts|mjs|js)$/.test(f) && f !== "save-waits.ts" && f !== own)
+    .filter((f) => uses.test(codeOf(readFileSync(join(dir, f), "utf8"))))
+    .sort();
+}
+
+/** saveBoundDrift for every save-timing script in `dir`, as "file: problem" lines (empty when all use SAVE_LIMITS). */
+function saveBoundDriftIn(dir: string): { files: string[]; problems: string[] } {
+  const files = saveTimingScripts(dir);
+  const problems = files.flatMap((f) => saveBoundDrift(readFileSync(join(dir, f), "utf8")).map((p) => `${f}: ${p}`));
+  return { files, problems };
+}
+
+function saveBoundsInUse() {
+  const dir = fileURLToPath(new URL(".", import.meta.url));
+  const all = saveBoundDriftIn(dir);
+  for (const f of ["test-rebuild-saves.mts", "test-rebuild-kill.mts", "test-totals-kill.mts"]) {
+    assert.ok(all.files.includes(f), `save-timing script ${f} not found (found ${JSON.stringify(all.files)})`);
+  }
+  assert.ok(!all.files.includes("run-db-tests.mts"), "run-db-tests.mts only reads slow moment lines; it should not be scanned");
+  assert.deepEqual(all.problems, [], "every script calling assertSaveWaits / slowMoments must judge saves by SAVE_LIMITS");
+  // Made-up save-timing scripts next to a copy of a real one: each way of using limits of its own is named.
+  const real = readFileSync(join(dir, "test-rebuild-saves.mts"), "utf8");
+  const tmp = mkdtempSync(join(tmpdir(), "save-limits-"));
+  const fake = (body: string, imports = "SAVE_LIMITS, assertSaveWaits, slowMoments") =>
+    `import { ${imports} } from "./save-waits";\n// slowMoments(saves, [], 9000) in a comment is not a call\n${body}\n`;
+  try {
+    writeFileSync(join(tmp, "test-rebuild-saves.mts"), real);
+    writeFileSync(join(tmp, "save-waits.ts"), "export function assertSaveWaits() {}\nexport function slowMoments() {}\n");
+    writeFileSync(join(tmp, "run-db-tests.mts"), "const slowMoments = new Map();\nslowMoments.get('x');\n");
+    writeFileSync(join(tmp, "test-no-saves.mts"), "// mentions assertSaveWaits only in a comment\nexport {};\n");
+    assert.deepEqual(saveBoundDriftIn(tmp), { files: ["test-rebuild-saves.mts"], problems: [] });
+    const good = 'assertSaveWaits(saves, holds, `${label} rebuilt`);\nconst ms = slowMoments(saves, holds, SAVE_LIMITS.boundMs);';
+    writeFileSync(join(tmp, "test-other-saves.mts"), fake(good));
+    let r = saveBoundDriftIn(tmp);
+    assert.deepEqual(r, { files: ["test-other-saves.mts", "test-rebuild-saves.mts"], problems: [] });
+    const cases: [string, string, string?][] = [
+      ["slowMoments(saves, holds, 3000)", "slowMoments(saves, holds, 3000) uses its own bound 3000 instead of SAVE_LIMITS.boundMs"],
+      ["slowMoments(saves, holds, SAVE_LIMITS.boundMs + 500)", "uses its own bound SAVE_LIMITS.boundMs + 500"],
+      ["slowMoments(saves, holds, (s) => (s.kind === 'a' ? 4000 : 2000))", "uses its own bound (s) => (s.kind === 'a' ? 4000 : 2000)"],
+      ["slowMoments(saves, holds, SAVE_LIMITS.boundMs, 5000)", "passes its own gap 5000"],
+      ["assertSaveWaits(saves, holds, 'x', 8000)", "takes (saves, holds, label), not 4 arguments"],
+      ["if (worst.ms > 8000) throw new Error('slow');", "compares a save time with a hard-coded number (.ms > 8000)"],
+      ["assert.ok(10_000 >= worst.ms);", "compares a save time with a hard-coded number (10_000 >= worst.ms)"],
+      ["const SAVE_LIMITS = { boundMs: 9000, limitMs: 60_000, momentsAllowed: 9 };", "SAVE_LIMITS is defined locally"],
+      ["SAVE_LIMITS.limitMs = 60_000;", "changes SAVE_LIMITS"],
+      ["Object.assign(SAVE_LIMITS, { momentsAllowed: 9 });", "changes SAVE_LIMITS"],
+      ["function slowMoments(saves) { return []; }", "slowMoments is defined locally"],
+      ["console.log(`slow moment (over 9000 ms; x): ...`);", "prints its own slow moment lines"],
+      ["assertSaveWaits(saves, holds, 'x');", "imports assertSaveWaits as check; cannot verify", "SAVE_LIMITS, assertSaveWaits as check"],
+      ["assertSaveWaits(saves, holds, 'x');", "assertSaveWaits is not imported from ./save-waits", "SAVE_LIMITS"],
+    ];
+    for (const [line, expected, imports] of cases) {
+      writeFileSync(join(tmp, "test-other-saves.mts"), fake(`${good}\n${line}`, imports));
+      r = saveBoundDriftIn(tmp);
+      assert.ok(
+        r.problems.length > 0 && r.problems.every((p) => p.startsWith("test-other-saves.mts: ")) && r.problems.some((p) => p.includes(expected)),
+        `"${line}" not caught as "${expected}": ${JSON.stringify(r.problems)}`,
+      );
+    }
+    // A script that only calls slowMoments (never assertSaveWaits) is found and checked too.
+    writeFileSync(join(tmp, "test-other-saves.mts"), 'import { slowMoments } from "./save-waits";\nconst m = slowMoments(saves, [], 2500);\n');
+    assert.deepEqual(saveBoundDriftIn(tmp).problems, [
+      "test-other-saves.mts: slowMoments(saves, [], 2500) uses its own bound 2500 instead of SAVE_LIMITS.boundMs",
+    ]);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log(`ok   save-wait check: every save-timing script (${all.files.join(", ")}) judges saves by the limits checked at start`);
+}
+
 /** Runs assertSaveWaits, returning what it printed and the error it threw (if any). */
 function run(saves: TimedSave[], holds: Hold[], label = "made-up scenario") {
   const printed: string[] = [];
@@ -507,6 +660,7 @@ else if (mode?.startsWith("bad-")) {
   limitParsing();
   pageLimitsInUse();
   saveLimitsInUse();
+  saveBoundsInUse();
   const self = fileURLToPath(import.meta.url);
   const base = { ...process.env };
   delete base.TEST_SAVE_BOUND_MS;
