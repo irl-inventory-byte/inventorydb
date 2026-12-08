@@ -15,6 +15,7 @@ import HubSelect from "./HubSelect";
 import { mobileAliases } from "@/lib/scan";
 import { linkProblem, type LoginRole } from "@/lib/user-link";
 import ReceiveScanArea from "./ReceiveScanArea";
+import ReceivedList from "./ReceivedList";
 import BackLink from "../../BackLink";
 import { lastEventsFor } from "@/lib/event-lookup";
 
@@ -174,6 +175,7 @@ export default async function ReceivePage({
               Received {one(sp.done)} rig(s). They are now with you.
             </p>
           )}
+        {one(sp.done) && one(sp.batch) && <ReceivedList batch={one(sp.batch)} />}
           {one(sp.error) && (
             <p className={styles.error} role="alert">
               {one(sp.error)}
@@ -379,6 +381,7 @@ export default async function ReceivePage({
             Received {one(sp.done)} item(s) into stock.
           </p>
         )}
+        {one(sp.done) && one(sp.batch) && <ReceivedList batch={one(sp.batch)} />}
 
         {one(sp.mismatch) && (
           <p className={styles.error} role="alert">

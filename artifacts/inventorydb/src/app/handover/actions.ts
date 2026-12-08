@@ -11,6 +11,8 @@ import {
   planHardwareOutcome,
   planReceive,
   planReceiveHeld,
+  AWAITING_RECEIVE,
+  type Sender,
   planSend,
   receivesHeld,
   type HandoverContext,
@@ -23,6 +25,19 @@ import { HANDLER_ROLES, RECEIVE_ROLES, SEND_ROLES, handoverStoreFor } from "@/li
 import { getStore } from "@/lib/store";
 import { peopleActingAs } from "@/lib/roles";
 import { istTimestamp } from "@/lib/time";
+
+/** For items waiting to be received: who sent each one (its latest send), so receipts read "Sender → Receiver". */
+async function sendersOf(targets: Item[]): Promise<Map<string, Sender>> {
+  const waiting = targets.filter((t) => AWAITING_RECEIVE.has(t.status) && t.last_event_id);
+  const out = new Map<string, Sender>();
+  if (!waiting.length) return out;
+  const events = await getStore().events({ eventIds: waiting.map((t) => t.last_event_id) });
+  for (const e of events) {
+    if (e.action !== "check_out") continue;
+    out.set(String(e.item_id), { id: String(e.from_id ?? ""), name: String(e.from_person ?? "") });
+  }
+  return out;
+}
 
 // The site's own address, used for the QR code link inside the archived PDF.
 // Exported so other handover-style flows (e.g. /ic/transfer) can archive + email a receipt the same way.
@@ -475,9 +490,10 @@ export async function receiveCards(formData: FormData) {
     formData,
     "/handover/receive",
     // QC / hardware team: receive the rigs sent to them. Everyone else: take items into stock at a hub.
-    (targets, ctx) => {
-      if (receivesHeld(ctx.senderRole)) return planReceiveHeld(targets, { note }, ctx);
-      const plan = planReceive(targets, { hub, note, expected }, ctx);
+    async (targets, ctx) => {
+      const sentBy = await sendersOf(targets);
+      if (receivesHeld(ctx.senderRole)) return planReceiveHeld(targets, { note, sentBy }, ctx);
+      const plan = planReceive(targets, { hub, note, expected, sentBy }, ctx);
       if (!plan.errors.length) {
         const where = ctx.hubs.find((h) => h.hub_id === hub);
         const inBangalore = isBangalore(where);
@@ -497,7 +513,11 @@ export async function receiveCards(formData: FormData) {
       }
       return plan;
     },
-    (plan): Record<string, string> => (plan.mismatch ? { mismatch: plan.mismatch } : {}),
+    (plan): Record<string, string> => ({
+      ...(plan.mismatch ? { mismatch: plan.mismatch } : {}),
+      // So the page can show what was just received, from whom.
+      ...(plan.events[0]?.batch_id ? { batch: plan.events[0].batch_id } : {}),
+    }),
     async (plan) => {
       if (qcRows.length) await getStore().appendRows("qc_checks", qcRows);
 
