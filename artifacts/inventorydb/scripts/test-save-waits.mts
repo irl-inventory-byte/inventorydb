@@ -344,15 +344,49 @@ function saveTimersUsed(source: string): string[] {
 }
 
 /**
+ * Where a script records timed saves of its own: arrays declared as TimedSave[] / Array<TimedSave> (or cast to one),
+ * and object literals shaped like a timed save (start and ms keys). Page reads never look like this: assertReadWaits
+ * accepts only the arrays timePageRounds / timePagesUntil return (it refuses any other at run time), so a script
+ * timing only page reads never declares or fills a TimedSave array itself.
+ */
+function saveRecords(code: string): string[] {
+  const ts = String.raw`(?:[\w$]+\s*\.\s*)?TimedSave`;
+  const arrayType = String.raw`(?:${ts}\s*\[\s*\]|(?:Readonly)?Array\s*<\s*${ts}\s*>)`;
+  const found = new Set<string>();
+  for (const m of code.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s+(\w+)\s*:\s*${arrayType}`, "g"))) found.add(m[1]);
+  for (const m of code.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s+(\w+)\s*=\s*\[[^\]]*\]\s*as\s+${arrayType}`, "g"))) found.add(m[1]);
+  for (const m of code.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s+(\w+)\s*=\s*new\s+Array\s*<\s*${ts}\s*>`, "g"))) found.add(m[1]);
+  const key = (k: string) => String.raw`(?<![\w$.])${k}\s*(?=[:,}])`;
+  const literal = new RegExp(String.raw`\{(?=[^{}]*${key("start")})(?=[^{}]*${key("ms")})[^{}]*\}`, "g");
+  for (const m of code.matchAll(literal)) {
+    // A destructuring pattern (`const { start, ms } = r`, `for (const { start, ms } of reads)`, `({ start, ms }) =>`)
+    // reads a timed save; it does not record one.
+    if (/\b(?:const|let|var)\s*$/.test(code.slice(0, m.index)) || /^\s*(?:=(?![=>])|of\b|\)\s*=>)/.test(code.slice(m.index + m[0].length))) continue;
+    found.add(m[0].replace(/\s+/g, " "));
+  }
+  return [...found];
+}
+
+/**
  * A script that times saves must hand them to assertSaveWaits, or nothing holds them to SAVE_LIMITS and it passes
  * however slow saves get. Scripts that time page reads instead (assertReadWaits, checked by the page-timing scan)
- * and HoldWatcher's own test (HOLD_WATCHER_SELF_TESTS, while it uses nothing but HoldWatcher) are let off.
+ * are let off only while they record no saves of their own (saveRecords): checking page reads does not excuse
+ * saves timed alongside them. HoldWatcher's own test (HOLD_WATCHER_SELF_TESTS, while it uses nothing but
+ * HoldWatcher) is let off too.
  */
 function uncheckedSaveTiming(file: string, source: string): string[] {
   const code = codeOf(source);
   const timers = saveTimersUsed(source);
   if (!timers.length) return [];
-  if (callArgs(code, "assertSaveWaits").length || callArgs(code, "assertReadWaits").length) return [];
+  if (callArgs(code, "assertSaveWaits").length) return [];
+  if (callArgs(code, "assertReadWaits").length) {
+    const records = saveRecords(code);
+    if (!records.length) return [];
+    return [
+      `records saves (${records.join(", ")}) besides its page reads but never calls assertSaveWaits; assertReadWaits ` +
+        "checks only the reads, so its saves are never held to SAVE_LIMITS",
+    ];
+  }
   if (HOLD_WATCHER_SELF_TESTS.includes(file) && timers.every((t) => t === "HoldWatcher")) return [];
   return [`times saves (${timers.join(", ")}) but never calls assertSaveWaits, so its saves are never held to SAVE_LIMITS`];
 }
@@ -611,9 +645,42 @@ function saveBoundsInUse() {
         `save timing "${what}" without assertSaveWaits not caught: ${JSON.stringify(r.problems)}`,
       );
     }
+    // Checking page reads with assertReadWaits does not excuse saves recorded alongside them: each way of recording
+    // saves is named, while the reads alone (timed by the shared helpers, as in test-rebuilds-together) pass.
+    const reads =
+      'const watcher = new HoldWatcher(process.env.DATABASE_URL);\nconst reads = await timePageRounds(PAGES, kinds);\n' +
+      'const boundOf = (r: TimedSave) => 900;\nfor (const { start, ms } of reads) console.log(start, ms);\n' +
+      'assertReadWaits(reads, watcher.list(), boundOf, "x");';
+    const readImports = "HoldWatcher, assertReadWaits, timePageRounds, type TimedSave";
+    const savesBesideReads: [string, string, string][] = [
+      ["typed array", `import { ${readImports} } from "./save-waits";\nconst saves: TimedSave[] = [];\n${reads}\nsaves.push(await timeSave());\n`, "saves"],
+      ["Array<TimedSave>", `import { ${readImports} } from "./save-waits";\nlet saves: Array<TimedSave> = [];\n${reads}\n`, "saves"],
+      ["cast", `import { ${readImports} } from "./save-waits";\nconst saves = [] as TimedSave[];\n${reads}\n`, "saves"],
+      ["namespace type", `import { ${readImports} } from "./save-waits";\nimport type * as sw from "./save-waits";\nconst saves: sw.TimedSave[] = [];\n${reads}\n`, "saves"],
+      ["untyped saves", `import { ${readImports} } from "./save-waits";\nconst saves = [];\n${reads}\nconst t = performance.now();\nsaves.push({ kind: "new", start: t, ms: performance.now() - t });\n`, '{ kind: "new", start: t, ms: performance.now() - t }'],
+      ["shorthand", `import { ${readImports} } from "./save-waits";\nconst saves = [];\n${reads}\nsaves.push({ kind, start, ms });\n`, "{ kind, start, ms }"],
+      ["passed to assertReadWaits", timed(readImports, `${record}\nassertReadWaits(saves, watcher.list(), () => 900, "x");`), "saves, { kind: 'new', start: 0, ms: 45_000 }"],
+    ];
+    for (const [what, body, records] of savesBesideReads) {
+      writeFileSync(join(tmp, "test-other-saves.mts"), body);
+      r = saveBoundDriftIn(tmp);
+      assert.ok(r.files.includes("test-other-saves.mts"), `saves beside reads "${what}" not scanned: ${JSON.stringify(r.files)}`);
+      assert.ok(
+        r.problems.includes(
+          `test-other-saves.mts: records saves (${records}) besides its page reads but never calls assertSaveWaits; ` +
+            "assertReadWaits checks only the reads, so its saves are never held to SAVE_LIMITS",
+        ),
+        `saves beside reads "${what}" without assertSaveWaits not caught: ${JSON.stringify(r.problems)}`,
+      );
+    }
     const passing: [string, string][] = [
       ["checked", timed("HoldWatcher, assertSaveWaits, type TimedSave", `${record}\nassertSaveWaits(saves, watcher.list(), "x");`)],
-      ["page reads", timed("HoldWatcher, assertReadWaits, type TimedSave", `${record}\nassertReadWaits(saves, watcher.list(), () => 900, "x");`)],
+      ["page reads", `import { ${readImports} } from "./save-waits";\n${reads}\n`],
+      [
+        "page reads and checked saves",
+        `import { ${readImports}, assertSaveWaits } from "./save-waits";\nconst saves: TimedSave[] = [];\n${reads}\nassertSaveWaits(saves, watcher.list(), "x");\n`,
+      ],
+      ["test-rebuilds-together", readFileSync(join(dir, "test-rebuilds-together.mts"), "utf8")],
     ];
     for (const [what, body] of passing) {
       writeFileSync(join(tmp, "test-other-saves.mts"), body);
