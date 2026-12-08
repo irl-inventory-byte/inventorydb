@@ -26,6 +26,11 @@
 // Afterwards every seeded row must still be there with every column it had unchanged, and readable through the
 // current schema (select * of the current columns). So an upgrade that drops, rewrites or truncates existing data in
 // any user-data table fails here, not only one that errors.
+// The app-kept summary tables of that handover (receipts, movement totals and their copies, FO check-outs and field
+// usage, per-item latest events, rig board) are filled too, with the rows the app's own rebuild code writes for it,
+// and their state rows marked built; after the upgrade each one must either still hold exactly those rows or be
+// marked for rebuild by its state row (gen / built_gen and the other flags), so an upgrade can't leave receipts or
+// counts wrong for existing handovers while the app still trusts them.
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -499,6 +504,230 @@ async function verifySeeded(db: string, seeded: Seeded[], label: string): Promis
   });
 }
 
+// ---- App-kept summaries of the seeded handover ----
+// The app keeps summary tables of the events (receipts, movement totals and their copies, FO check-outs and field
+// usage, per-item latest events, the rig board), trusted only while their state row says so (built_gen = gen, plus
+// the flags below). An upgrade must either leave the seeded handover's summary rows exactly as the app would
+// write them, or mark them for rebuild; an upgrade that resets, reshapes or backfills them wrongly while they stay
+// "trusted" would show wrong receipts or counts for existing data, and fails here.
+// Expected rows come from the app's own rebuild code (src/lib/store), run on a reference scratch database with the
+// current schema and the same known rows (event _seq numbers matched to the older database's, since summaries
+// copy them). Before the upgrade they are written into whichever of those tables the older version has (its
+// columns only) and its state rows are marked built; afterwards each table (or column) whose state still says
+// "trusted" must hold exactly the expected rows for the seeded handover.
+type StateTrust = string; // SQL over the state tables (aliases et, rh, fo, its), true when the app reads the rows
+const SUMMARIES: { table: string; trust: StateTrust; columns?: Record<string, StateTrust> }[] = [
+  ...["event_totals", "event_totals_hubs"].map((table) => ({ table, trust: "et.gen = et.built_gen" })),
+  ...["event_totals_all", "event_totals_hubs_all", "event_totals_days_from", "event_totals_days_to"].map((table) => ({
+    table,
+    trust: "et.gen = et.built_gen and et.copies_built",
+  })),
+  ...["receipt_heads", "receipt_search", "receipt_groups"].map((table) => ({ table, trust: "rh.gen = rh.built_gen" })),
+  { table: "fo_checkouts", trust: "fo.gen = fo.built_gen" },
+  {
+    // Before days_v2 the day rows are read through the older reader (open check-outs from fo_checkouts), so only
+    // the original columns count; prev_d only while the spans are built for this gen.
+    table: "fo_use_days",
+    trust: "fo.gen = fo.built_gen",
+    columns: {
+      item_type: "fo.gen = fo.built_gen and fo.days_v2",
+      open_n: "fo.gen = fo.built_gen and fo.days_v2",
+      open_s: "fo.gen = fo.built_gen and fo.days_v2",
+      prev_d: "fo.gen = fo.built_gen and fo.days_v2 and fo.spans_gen = fo.gen",
+    },
+  },
+  { table: "fo_use_spans", trust: "fo.gen = fo.built_gen and fo.days_v2 and fo.spans_gen = fo.gen" },
+  ...["item_latest", "item_person_latest", "rig_board", "rig_board_state"].map((table) => ({ table, trust: "its.gen = its.built_gen" })),
+];
+const STATE_FROM = `(select 1) one
+  left join event_totals_state et on et.id = 1 left join receipt_heads_state rh on rh.id = 1
+  left join fo_checkouts_state fo on fo.id = 1 left join item_summary_state its on its.id = 1`;
+// Before the upgrade: every state column the older version has that says "built" (gen-valued ones set to gen).
+const BUILT_FLAGS: Record<string, Record<string, "gen" | "true" | "0" | "null">> = {
+  event_totals_state: { built_gen: "gen", copies_built: "true" },
+  receipt_heads_state: { built_gen: "gen" },
+  fo_checkouts_state: { built_gen: "gen", days_v2: "true", spans_gen: "gen", next_gen: "0", next_from: "null" },
+  item_summary_state: { built_gen: "gen" },
+};
+// Every summary row of the seeded handover has one of these in some column (and no sampled real row does).
+const SEED_MARKS = ["%SEED-ITEM-%", "%SEEDBATCH-%", "%Seed Hub%", "%SEED-FO%", "%SEED-LEAD%"];
+type Summaries = Map<string, Record<string, unknown>[]>;
+
+async function seededSummaryRows(c: pg.Client | pg.PoolClient, table: string): Promise<Record<string, unknown>[]> {
+  const r = await c.query(`select to_jsonb(t) as row from ${q(table)} t where to_jsonb(t)::text like any($1::text[])`, [SEED_MARKS]);
+  return (r.rows as { row: Record<string, unknown> }[]).map((x) => x.row);
+}
+
+// The store's rebuilds log their progress; keep this script's output to its own lines.
+const realLog = console.log;
+console.log = (...args: unknown[]) => {
+  if (typeof args[0] === "string" && /^\[(event totals|fo checkouts|item summaries|receipts)\]/.test(args[0])) return;
+  realLog(...args);
+};
+
+const references = new Map<string, Promise<Summaries>>();
+/**
+ * The summary rows the app's rebuild code writes for the known rows, with the given events' _seq numbers
+ * (event_id -> _seq); one reference scratch database per distinct numbering.
+ */
+function expectedSummaries(seqs: Record<string, unknown>, makeDb: () => Promise<string>): Promise<Summaries> {
+  const key = JSON.stringify(Object.entries(seqs).sort());
+  let p = references.get(key);
+  if (!p) {
+    p = (async () => {
+      const db = await makeDb();
+      await apply(db, current, "building the reference database for the summaries");
+      await seed(db, "adding known rows to the reference database");
+      const [{ createPool }, { EventTotals }, { ReceiptHeads }, { FoCheckouts }, { ItemSummaries }] = await Promise.all([
+        import("../src/lib/store/postgres"),
+        import("../src/lib/store/event-totals"),
+        import("../src/lib/store/receipt-heads"),
+        import("../src/lib/store/fo-checkouts"),
+        import("../src/lib/store/item-summaries"),
+      ]);
+      const pool = createPool(urlFor(db));
+      try {
+        for (const [eventId, seq] of Object.entries(seqs)) {
+          await pool.query(`update events set _seq = $2 where event_id = $1`, [eventId, seq]);
+        }
+        await new EventTotals(pool).rebuild({ force: true });
+        await new ReceiptHeads(pool).rebuild({ force: true });
+        await new FoCheckouts(pool).rebuild({ force: true });
+        await new ItemSummaries(pool).rebuild({ force: true });
+        const out: Summaries = new Map();
+        const c = await pool.connect();
+        try {
+          const st = await c.query(
+            `select ${SUMMARIES.map((s, i) => `(${s.trust}) as t${i}`).join(", ")} from ${STATE_FROM}`,
+          );
+          for (const [i, s] of SUMMARIES.entries()) {
+            if (st.rows[0][`t${i}`] !== true) throw new Error(`the app's rebuild left ${s.table} not marked built`);
+            out.set(s.table, await seededSummaryRows(c, s.table));
+          }
+        } finally {
+          c.release();
+        }
+        for (const t of ["event_totals", "receipt_heads", "fo_checkouts", "item_latest"]) {
+          if (!out.get(t)?.length) throw new Error(`the app's rebuild wrote no ${t} rows for the seeded handover`);
+        }
+        return out;
+      } finally {
+        await pool.end().catch(() => {});
+      }
+    })().catch((err) => {
+      throw new Error(`building the expected summaries with the app's rebuild code: ${(err as Error).message}`);
+    });
+    references.set(key, p);
+  }
+  return p;
+}
+
+/**
+ * Writes the expected summary rows into the tables an older-version database has (its columns only) and marks
+ * its state rows built, as if the app had kept them while saving the seeded handover.
+ */
+async function seedSummaries(db: string, seeded: Seeded[], makeDb: () => Promise<string>, label: string): Promise<Summaries> {
+  const events = seeded.find((s) => s.table === "events");
+  if (!events) throw new Error(`${label}: no seeded events`);
+  const seqs: Record<string, unknown> = {};
+  for (const row of events.rows.values()) seqs[String(row.event_id)] = row._seq;
+  const expected = await expectedSummaries(seqs, makeDb);
+  await withClient(db, async (c) => {
+    await c.query("begin");
+    try {
+      for (const [table, rows] of expected) {
+        const cols = (
+          await c.query(`select column_name from information_schema.columns where table_schema = current_schema() and table_name = $1`, [table])
+        ).rows.map((r) => r.column_name as string);
+        if (!cols.length || !rows.length) continue; // that version has no such table yet
+        const list = cols.filter((col) => col in rows[0]).map(q).join(", ");
+        await c.query(`insert into ${q(table)} (${list}) select ${list} from jsonb_populate_recordset(null::${q(table)}, $1::jsonb)`, [
+          JSON.stringify(rows),
+        ]);
+      }
+      for (const [table, flags] of Object.entries(BUILT_FLAGS)) {
+        const cols = new Set(
+          (
+            await c.query(`select column_name from information_schema.columns where table_schema = current_schema() and table_name = $1`, [table])
+          ).rows.map((r) => r.column_name as string),
+        );
+        if (!cols.has("gen")) continue;
+        await c.query(`insert into ${q(table)} (id) values (1) on conflict (id) do nothing`);
+        const sets = Object.entries(flags)
+          .filter(([col]) => cols.has(col))
+          .map(([col, v]) => `${q(col)} = ${v}`);
+        if (sets.length) await c.query(`update ${q(table)} set ${sets.join(", ")} where id = 1`);
+      }
+      await c.query("commit");
+    } catch (err) {
+      await c.query("rollback").catch(() => {});
+      throw new Error(`${label}: ${(err as Error).message}`);
+    }
+  });
+  return expected;
+}
+
+/**
+ * After an upgrade: every summary table (or column) the state still marks trusted holds exactly the expected rows
+ * for the seeded handover. Returns the problems and how many tables were compared / left marked for rebuild.
+ */
+async function verifySummaries(db: string, expected: Summaries, label: string): Promise<{ problems: string[]; checked: number; marked: number }> {
+  return withClient(db, async (c) => {
+    const problems: string[] = [];
+    let checked = 0;
+    let marked = 0;
+    const trusts = [...new Set(SUMMARIES.flatMap((s) => [s.trust, ...Object.values(s.columns ?? {})]))];
+    let state: Record<string, boolean>;
+    try {
+      const r = await c.query(`select ${trusts.map((t, i) => `coalesce(${t}, false) as t${i}`).join(", ")} from ${STATE_FROM}`);
+      state = Object.fromEntries(trusts.map((t, i) => [t, r.rows[0][`t${i}`] === true]));
+    } catch (err) {
+      return { problems: [`${label}: reading the summaries' state rows failed: ${(err as Error).message}`], checked, marked };
+    }
+    for (const s of SUMMARIES) {
+      if (!state[s.trust]) {
+        marked++;
+        continue;
+      }
+      checked++;
+      let now: Record<string, unknown>[];
+      try {
+        now = await seededSummaryRows(c, s.table);
+      } catch (err) {
+        problems.push(`${label}: ${s.table} is marked built but reading it failed: ${(err as Error).message}`);
+        continue;
+      }
+      const pk = (
+        await c.query(
+          `select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+            where i.indrelid = $1::regclass and i.indisprimary order by array_position(i.indkey::int2[], a.attnum)`,
+          [`public.${q(s.table)}`],
+        )
+      ).rows.map((r) => r.attname as string);
+      const want = new Map((expected.get(s.table) ?? []).map((r) => [keyOf(pk, r), r]));
+      const got = new Map(now.map((r) => [keyOf(pk, r), r]));
+      const where = `${s.table} (marked built, so the app reads it)`;
+      for (const [key, w] of want) {
+        const g = got.get(key);
+        if (!g) {
+          problems.push(`${label}: ${where} lost the seeded handover's row ${key}`);
+          continue;
+        }
+        for (const [col, v] of Object.entries(w)) {
+          const colTrust = s.columns?.[col];
+          if (colTrust && !state[colTrust]) continue; // that column is marked for rebuild
+          if (JSON.stringify(g[col]) !== JSON.stringify(v))
+            problems.push(`${label}: ${where} row ${key}: ${col} is ${JSON.stringify(g[col])}, the events give ${JSON.stringify(v)}`);
+        }
+      }
+      for (const key of got.keys()) {
+        if (!want.has(key)) problems.push(`${label}: ${where} has a row ${key} the seeded events do not give`);
+      }
+    }
+    return { problems, checked, marked };
+  });
+}
+
 const admin = new pg.Client({ connectionString: process.env.DATABASE_URL });
 await admin.connect();
 const tag = `${Date.now().toString(36)}_${process.pid}`;
@@ -545,14 +774,20 @@ try {
     });
   }
   let knownTables = 0; // most tables given known rows in any one older version
+  // Reference databases for the expected summaries (created on demand; also dropped at the end).
+  let refs = 0;
+  const makeRefDb = () => createScratch(`schema_check_reference_${refs++}_${tag}`);
+  const summaryStats: string[] = [];
   const upgradeChecks = prevs.map(async (prev, i) => {
     const { pgDb, psqlDb } = upgradeDbs[i];
     let pgSeeded: Seeded[] = [];
+    let pgSummaries: Summaries = new Map();
     try {
       await apply(pgDb, prev.sql, `building schema version ${prev.ref}`);
       await seedInto(pgDb, sample, `schema version ${prev.ref}`);
       pgSeeded = await seed(pgDb, `adding known rows to schema version ${prev.ref}`);
       knownTables = Math.max(knownTables, pgSeeded.length);
+      pgSummaries = await seedSummaries(pgDb, pgSeeded, makeRefDb, `adding the seeded handover's summaries to schema version ${prev.ref}`);
     } catch (err) {
       failures.push((err as Error).message);
       return;
@@ -573,16 +808,29 @@ try {
     } catch (err) {
       failures.push(`checking known rows after upgrading from ${prev.ref}: ${(err as Error).message}`);
     }
+    try {
+      const v = await verifySummaries(pgDb, pgSummaries, `summaries of the seeded handover after upgrading from ${prev.ref}`);
+      failures.push(...v.problems);
+      summaryStats.push(`${prev.ref}: ${v.checked} kept, ${v.marked} marked for rebuild`);
+    } catch (err) {
+      failures.push(`checking the seeded handover's summaries after upgrading from ${prev.ref}: ${(err as Error).message}`);
+    }
     // The same upgrade, applied the way post-merge.sh does it (psql -1 -f), then once more
     // (the next merge must also succeed on the upgraded database).
     try {
       await applyWithPsql(psqlDb, prev.sql, `building schema version ${prev.ref}`);
       await seedInto(psqlDb, sample, `schema version ${prev.ref} (psql)`);
       const seeded = await seed(psqlDb, `adding known rows to schema version ${prev.ref} (psql)`);
+      const summaries = await seedSummaries(psqlDb, seeded, makeRefDb, `adding the seeded handover's summaries to schema version ${prev.ref} (psql)`);
       await applyWithPsql(psqlDb, current, `upgrading a database built from schema version ${prev.ref}`);
       await applyWithPsql(psqlDb, current, `re-applying to the database upgraded from ${prev.ref}`);
       failures.push(
         ...(await verifySeeded(psqlDb, seeded, `known rows after upgrading from ${prev.ref} with psql -1 -f and re-applying`)),
+      );
+      failures.push(
+        ...(
+          await verifySummaries(psqlDb, summaries, `summaries of the seeded handover after upgrading from ${prev.ref} with psql -1 -f and re-applying`)
+        ).problems,
       );
     } catch (err) {
       failures.push((err as Error).message);
@@ -660,7 +908,9 @@ try {
         "A new constraint or unique index must first fix (or skip) existing rows that break it.\n" +
         "Existing rows must survive an upgrade unchanged: never drop a column or table that holds data, and never\n" +
         "rewrite or delete existing rows (backfill only newly added columns). A new summary table the app rebuilds from\n" +
-        "events (so an upgrade may refill it) belongs in SUMMARY_TABLES in scripts/check-schema.mts.",
+        "events (so an upgrade may refill it) belongs in SUMMARY_TABLES in scripts/check-schema.mts.\n" +
+        "A change to an app-kept summary table (receipts, movement totals, field usage, per-item summaries) must keep\n" +
+        "its rows right or mark them for rebuild (bump gen in its state row, as the item_person_latest change does).",
     );
     process.exitCode = 1;
   } else {
@@ -669,7 +919,8 @@ try {
         ` holding ${seededRows} copied rows from ${seededTables} tables` +
         ` (${prevs.map((p) => p.ref).join(", ")}) keeping their known rows in ${knownTables} tables intact, both as one query and with` +
         " psql -1 -f (as post-merge.sh does, with its lock/statement timeouts); a merge gives up instead of waiting" +
-        " on a busy events table",
+        " on a busy events table;" +
+        ` the seeded handover's summary tables stay right or are marked for rebuild (${summaryStats.join("; ")})`,
     );
   }
 } finally {
