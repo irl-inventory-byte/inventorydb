@@ -234,6 +234,8 @@ export const TABS = {
     "recorded_by",
     "recorded_by_name",
   ],
+  // Hub Overview photos uploaded by IMs / admins: one row per photo of a room at a city's hub.
+  hub_photos: ["photo_id", "city", "room", "photo", "recorded_at", "recorded_by", "recorded_by_name"],
 } as const;
 
 export type TabName = keyof typeof TABS;
@@ -532,6 +534,16 @@ export interface TravelBooking extends Row {
   recorded_by_name: string;
 }
 
+export interface HubPhoto extends Row {
+  photo_id: string;
+  city: string; // the hub city as shown on Hub Overview
+  room: string; // e.g. "Kitchen"
+  photo: string; // JPEG as a data: URL (shrunk in the browser)
+  recorded_at: string;
+  recorded_by: string; // login email
+  recorded_by_name: string;
+}
+
 export interface TravelExpense extends Row {
   expense_id: string;
   expense_date: string;
@@ -578,4 +590,5 @@ export interface TabRows {
   login_locations: LoginLocation;
   travel_bookings: TravelBooking;
   travel_expenses: TravelExpense;
+  hub_photos: HubPhoto;
 }

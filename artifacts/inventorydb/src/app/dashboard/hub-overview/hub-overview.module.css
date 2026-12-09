@@ -111,6 +111,10 @@
   color: #fff;
   font-weight: 600;
   text-decoration: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  width: fit-content;
 }
 .person {
   padding: 8px 0;
@@ -118,4 +122,63 @@
 }
 .person:last-child {
   border-bottom: 0;
+}
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+}
+.shot {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+.shot img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: block;
+}
+.remove {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--critical);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.upload {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  max-width: 560px;
+}
+.upload select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font: inherit;
+}
+.upload button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.previews img {
+  width: 80px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 6px;
 }

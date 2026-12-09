@@ -98,6 +98,14 @@ const WORK: Tile[] = [
     roles: ["admin", "im", "hardware","qc"],
   },
   {
+    href: "/dashboard/hub-overview",
+    title: "Hub overview",
+    desc: "Each city's hub: address and map, rent, IM, team, stock, busy hours, facilities and photos.",
+    icon: "pin",
+    // Everyone can view; IMs (own city) and admins can add photos.
+    roles: ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"],
+  },
+  {
     href: "/audit",
     title: "City / Hub Audit",
     desc: "Every SD card, rig and mobile with no activity for 1+ day, by city and hub.",

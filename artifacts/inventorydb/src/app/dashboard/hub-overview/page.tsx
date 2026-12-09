@@ -6,12 +6,16 @@ import { formatMobile } from "@/lib/mobile";
 import { istTimestamp } from "@/lib/time";
 import { readHubSheet, rowForCity, parseLatLng, type HubField, type HubSection } from "@/lib/hub-sheet";
 import type { Status } from "@/lib/schema";
+import { HUB_ROOMS, canUploadTo, uploadCities } from "@/lib/hub-photos";
+import PhotoUpload from "./PhotoUpload";
+import { deleteHubPhoto } from "./actions";
 import { n } from "../charts";
 import styles from "../dashboard.module.css";
 import s from "./hub-overview.module.css";
 
 /**
- * Hub Overview (admin only, view only): one city's hub at a glance. Details people keep by hand
+ * Hub Overview: one city's hub at a glance. Every role can view; IMs (own city) and admins can add
+ * and remove room photos. Details people keep by hand
  * (address, owner, rent, team, facilities, photos, audits) come from the hub Google Sheet
  * (lib/hub-sheet.ts); stock, FOs, IMs and check-in/out numbers come from the app's own data.
  */
@@ -63,9 +67,9 @@ function Missing({ hint }: { hint: string }) {
   return <p className={s.empty}>Not in the hub sheet yet. Add a column such as {hint}.</p>;
 }
 
-function Card({ title, wide, children }: { title: string; wide?: boolean; children: React.ReactNode }) {
+function Card({ title, wide, id, children }: { title: string; wide?: boolean; id?: string; children: React.ReactNode }) {
   return (
-    <section className={`${styles.card} ${wide ? s.wide : ""}`} aria-label={title}>
+    <section id={id} className={`${styles.card} ${wide ? s.wide : ""}`} aria-label={title}>
       <h2>{title}</h2>
       {children}
     </section>
@@ -80,22 +84,31 @@ function facility(value: string): "yes" | "no" | "unknown" {
 }
 
 export default async function HubOverviewPage({ searchParams }: PageProps<"/dashboard/hub-overview">) {
-  await requireRole("admin");
+  const user = await requireRole();
   const sp = await searchParams;
   const store = getStore();
-  const [hubs, people, users, items, sheet] = await Promise.all([
+  const [hubs, people, users, items, sheet, hubPhotos] = await Promise.all([
     store.list("hubs"),
     store.list("people"),
     store.list("users"),
     store.list("items"),
     readHubSheet(),
+    store.list("hub_photos"),
   ]);
 
   const cityOfHub = (h: { city?: string; name: string }) => (h.city ?? "").trim() || h.name;
   const activeHubs = hubs.filter((h) => h.active !== "false");
   const cities = [...new Set(activeHubs.map(cityOfHub))].sort((a, b) => a.localeCompare(b));
   const picked = one(sp.city);
-  const city = cities.find((c) => c.toLowerCase() === picked.toLowerCase()) ?? cities[0] ?? "";
+  const rights = uploadCities(user, hubs, people);
+  const ownCity = cities.find((c) => rights.cities.has(c.toLowerCase()));
+  const city = cities.find((c) => c.toLowerCase() === picked.toLowerCase()) ?? ownCity ?? cities[0] ?? "";
+  const canEdit = canUploadTo(rights, city);
+  const roomPhotos = HUB_ROOMS.map((room) => ({
+    room,
+    photos: hubPhotos.filter((p) => p.city.toLowerCase() === city.toLowerCase() && p.room === room),
+  })).filter((r) => r.photos.length);
+  const flash = one(sp.error) ? { bad: true, text: one(sp.error) } : one(sp.added) ? { bad: false, text: `Added ${one(sp.added)} photo(s).` } : one(sp.removed) ? { bad: false, text: "Photo removed." } : undefined;
 
   const hubIds = hubs.filter((h) => cityOfHub(h).toLowerCase() === city.toLowerCase()).map((h) => h.hub_id);
   const inCity = new Set(hubIds);
@@ -164,6 +177,7 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
         </p>
         <h1>Hub overview</h1>
         <p className={styles.muted}>
+          {canEdit ? "You can add and remove photos for this city. " : "View only. "}
           Hub details come from the hub Google Sheet (refreshed every 5 minutes); stock, people and
           check-in/out numbers come from this app.
         </p>
@@ -394,27 +408,67 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
             )}
           </Card>
 
-          <Card title="Photos">
-            {photos.length ? (
-              <div className={s.photos}>
-                {photos.map((f) => {
-                  const url = urlsIn(f.value)[0];
-                  return url ? (
-                    <a key={f.heading} href={url} target="_blank" rel="noreferrer" className={s.photo}>
-                      <strong>{f.heading}</strong>
-                      <span className={styles.link}>View photos ↗</span>
-                    </a>
-                  ) : (
-                    <div key={f.heading} className={s.photo}>
-                      <strong>{f.heading}</strong>
-                      <span className={styles.muted}>{f.value}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <Missing hint={'"Inventory room photos", "Kitchen photos", "FO waiting area photos" (Drive links)'} />
+          <Card title="Photos" wide id="photos">
+            {flash && (
+              <p role={flash.bad ? "alert" : "status"} style={{ color: flash.bad ? "var(--critical)" : "var(--good)", margin: "0 0 10px" }}>
+                {flash.text}
+              </p>
             )}
+            {roomPhotos.length ? (
+              roomPhotos.map((r) => (
+                <div key={r.room} style={{ marginBottom: 14 }}>
+                  <h3 style={{ margin: "0 0 6px", fontSize: "0.95rem" }}>
+                    {r.room} <span className={styles.muted}>({r.photos.length})</span>
+                  </h3>
+                  <div className={s.gallery}>
+                    {r.photos.map((p) => (
+                      <figure key={p.photo_id} className={s.shot}>
+                        <a href={`/api/hub-photo/${encodeURIComponent(p.photo_id)}`} target="_blank" rel="noreferrer">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={`/api/hub-photo/${encodeURIComponent(p.photo_id)}`} alt={`${r.room}, ${city} hub`} loading="lazy" />
+                        </a>
+                        <figcaption className={styles.muted}>
+                          {p.recorded_by_name || p.recorded_by} · {p.recorded_at.slice(0, 10)}
+                          {canEdit && (
+                            <form action={deleteHubPhoto} style={{ display: "inline" }}>
+                              <input type="hidden" name="id" value={p.photo_id} />
+                              <input type="hidden" name="city" value={city} />
+                              <button type="submit" className={s.remove} aria-label="Remove this photo">
+                                Remove
+                              </button>
+                            </form>
+                          )}
+                        </figcaption>
+                      </figure>
+                    ))}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <p className={s.empty}>No photos uploaded for {city} yet.{canEdit ? "" : " The city's IM can add them."}</p>
+            )}
+            {photos.length > 0 && (
+              <>
+                <h3 style={{ margin: "12px 0 6px", fontSize: "0.95rem" }}>From the hub sheet</h3>
+                <div className={s.photos}>
+                  {photos.map((f) => {
+                    const url = urlsIn(f.value)[0];
+                    return url ? (
+                      <a key={f.heading} href={url} target="_blank" rel="noreferrer" className={s.photo}>
+                        <strong>{f.heading}</strong>
+                        <span className={styles.link}>View photos ↗</span>
+                      </a>
+                    ) : (
+                      <div key={f.heading} className={s.photo}>
+                        <strong>{f.heading}</strong>
+                        <span className={styles.muted}>{f.value}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            {canEdit && <PhotoUpload city={city} rooms={HUB_ROOMS} />}
           </Card>
 
           <Card title="Hub audits">

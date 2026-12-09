@@ -103,7 +103,8 @@ export class Store {
       tab === "attention_notes" ||
       tab === "delay_notes" ||
       tab === "travel_bookings" ||
-      tab === "travel_expenses";
+      tab === "travel_expenses" ||
+      tab === "hub_photos";
     const rows = optional
       ? await this.readOptional(tab)
       : await this.backend.readAll(tab);
@@ -116,7 +117,8 @@ export class Store {
       tab === "delay_notes" ||
       tab === "login_locations" ||
       tab === "travel_bookings" ||
-      tab === "travel_expenses"
+      tab === "travel_expenses" ||
+      tab === "hub_photos"
     )
       return rows as unknown as TabRows[T][];
 
