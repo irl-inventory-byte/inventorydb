@@ -1578,6 +1578,11 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
               Hubs
             </Link>
           )}
+          {user.role === "admin" && (
+            <Link href="/dashboard/hub-overview" className={styles.tab}>
+              Hub overview
+            </Link>
+          )}
           <Link href="/" className={styles.tab}>
             Home
           </Link>

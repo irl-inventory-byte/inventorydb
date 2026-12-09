@@ -36,6 +36,7 @@ Inventory app for IRL field hardware (SD cards, mobiles, rigs, power banks): han
 - Template literals eat backslashes: never write regex escapes such as `\d` inside SQL in a JS template string; use `[0-9]`.
 - Store reads are stale-while-revalidate (`src/lib/store/cached.ts`): a kept table older than 15s is returned at once and refreshed in the background; production also refreshes kept tables every minute and preloads the main tables (not events) at startup (`src/instrumentation.ts`). Supabase is ~0.3s per request away, so never make a page wait on it when a kept copy exists.
 - Production on a 2 GB VM hung twice (heap near limit, GC thrash, no crash) while events were still held in memory. Guard kept: `instrumentation.ts` exits when heap >92% for 3 min and `start-prod.sh` loops to restart.
+- Hub Overview (`/dashboard/hub-overview`, admin only) reads the hub Google Sheet (`HUB_SHEET_ID`, shared with the service account as Viewer). Its columns are sorted into page sections by heading words (`src/lib/hub-sheet.ts`), so new columns appear without code changes; rows match cities by name with small typos allowed.
 - Google OAuth client must list `<host>/api/auth/callback/google` for both the dev URL and the published URL.
 
 ## Pointers
