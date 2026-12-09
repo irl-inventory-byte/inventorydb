@@ -182,7 +182,7 @@ function OpsView({ rows, hubs, people, hubName, now }: { rows: QcBooking[]; hubs
             {b.cancel_reason && <p className={`${s.muted} ${s.small}`}>Cancelled by {b.cancel_by}: {b.cancel_reason}</p>}
             {canChange && (
               <div className={s.row} style={{ alignItems: "flex-start" }}>
-                <details>
+                <details className={s.disclosure}>
                   <summary>Edit</summary>
                   <form action={editBooking} className={s.card} style={{ marginTop: 8 }}>
                     <input type="hidden" name="id" value={b.booking_id} />
@@ -193,7 +193,7 @@ function OpsView({ rows, hubs, people, hubName, now }: { rows: QcBooking[]; hubs
                     <div className={s.row}><button className={`${s.btn} ${s.sm}`}>Save edit</button></div>
                   </form>
                 </details>
-                <details>
+                <details className={s.disclosure}>
                   <summary style={{ color: "var(--error-text)" }}>Cancel booking</summary>
                   <form action={cancelBooking} className={s.row} style={{ marginTop: 8 }}>
                     <input type="hidden" name="id" value={b.booking_id} />

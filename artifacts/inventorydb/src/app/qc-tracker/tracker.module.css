@@ -102,4 +102,4 @@
 .kit b { font-size: 0.95rem; }
 .rigs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
 
-details > summary { cursor: pointer; font-size: 0.85rem; font-weight: 600; }
+.disclosure > summary { cursor: pointer; font-size: 0.85rem; font-weight: 600; }

@@ -51,3 +51,5 @@ Publish's dev→prod schema diff writes a `'-Infinity'::double precision` column
 ## Google service account key loses line breaks
 GOOGLE_PRIVATE_KEY as stored in Replit secrets has no line breaks (spaces instead), so googleapis fails with "DECODER routines::unsupported" and every lookup sheet (SD card, mobile, power bank, rig) silently stops loading.
 **Why:** secrets box flattens multi-line PEMs. **How to apply:** always read the key through the shared googlePrivateKey() helper (rebuilds 64-char PEM lines); never `.replace(/\\n/g, "\n")` the raw env var in new code.
+
+- CSS modules: `next build` (Turbopack) rejects bare element selectors like `details > summary` ("not pure"), but `next dev` does not complain. Every rule needs a local class. **Why:** a publish failed on this. **How to apply:** run `npx next build` before suggesting Publish after adding CSS modules.
