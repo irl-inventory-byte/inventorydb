@@ -14,3 +14,31 @@ mtime_ms = 1796369636174
 storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/54976aae-9214-4e94-b1c9-6f443adc80c4/f5ea0b3d-154c-4656-ad25-5d4be7753369"
 storage_version_token = "1796369640206657"
 content_type = "image/jpeg"
+
+[[outputs]]
+id = "RBJ5eanTh46qp7GQTjX_y"
+uri = "file://generated-artifacts/sample-receive-receipt.png"
+type = "image"
+title = "Sample receive receipt (image)"
+description = "Receive receipt with the FO Grievance & Escalation section, without the contact boxes."
+logical_id = "20762ec3-0ad4-4161-b1f9-badac56ae943"
+content_hash = "sha256:f4678b6cb68d7910a824ddb1ef17c729927d3a25d9f53b9935f7c4d6467d047e"
+size = 102643
+mtime_ms = 1796806232921
+storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/20762ec3-0ad4-4161-b1f9-badac56ae943/fb8ad23b-3928-489d-a4ed-f02c03671d1d"
+storage_version_token = "1796806237552101"
+content_type = "image/png"
+
+[[outputs]]
+id = "QChZCxW5v_7fW3tlObJGS"
+uri = "file://generated-artifacts/sample-receive-receipt.pdf"
+type = "pdf"
+title = "Sample receive receipt (PDF)"
+description = "Same receipt as the PDF that gets emailed."
+logical_id = "3cc6706f-a5b6-417e-aa5d-af278edb2541"
+content_hash = "sha256:e699c8bfbb07e0f2d716d1ad1144d2145f316d6f81f14f9581616730988cec64"
+size = 10195
+mtime_ms = 1796806232601
+storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/3cc6706f-a5b6-417e-aa5d-af278edb2541/6d0f0ff0-196a-48db-a4bb-b0ab847e6935"
+storage_version_token = "1796806237917629"
+content_type = "application/pdf"
