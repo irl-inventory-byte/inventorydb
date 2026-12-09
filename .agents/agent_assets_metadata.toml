@@ -42,3 +42,17 @@ mtime_ms = 1796806232601
 storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/3cc6706f-a5b6-417e-aa5d-af278edb2541/6d0f0ff0-196a-48db-a4bb-b0ab847e6935"
 storage_version_token = "1796806237917629"
 content_type = "application/pdf"
+
+[[outputs]]
+id = "oU57-440NhG_EmPtV7kgG"
+uri = "file://generated-artifacts/qc-checker-tracker-preview.html"
+type = "html"
+title = "QC checker tracker — preview"
+description = "Clickable preview: home tile, Ops (IC login), QC team, IM team, and Records & Excel views. Sample data only."
+logical_id = "f536add1-93e3-492c-bbda-509e39aad119"
+content_hash = "sha256:f847405d54d96cf5b615a4d43d59c67755aab41f78e57817485c4d26b02d1746"
+size = 15061
+mtime_ms = 1796819084578
+storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/f536add1-93e3-492c-bbda-509e39aad119/42ed985d-1815-424a-bc59-e4743db47f26"
+storage_version_token = "1796819100712800"
+content_type = "text/html"

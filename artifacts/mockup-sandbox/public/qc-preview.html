@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QC Checker Tracker — preview</title>
+<style>
+:root{--ink:#171717;--mut:#666;--line:#e5e5e5;--soft:#f5f5f5;--btn:#222;--ok:#1e6b2f;--okb:#e8f5ec;--warn:#8a5a00;--warnb:#fff6e0;--err:#b3261e;--errb:#fdecea;--info:#1d4ed8;--infob:#eaf1ff}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:#fafafa}
+.bar{position:sticky;top:0;z-index:5;background:#111;color:#fff;padding:10px 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bar b{margin-right:8px}.bar button{background:#333;color:#fff;border:1px solid #444;border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit}
+.bar button.on{background:#fff;color:#111}
+.note{font-size:12px;color:#bbb;margin-left:auto}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 10px}.sub{color:var(--mut);margin:0 0 16px}
+.view{display:none}.view.on{display:block}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.tile{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px}
+.tile h3{margin:6px 0 4px;font-size:15px}.tile p{margin:0;color:var(--mut);font-size:13px}
+.tile.new{border:2px solid #111;box-shadow:0 4px 14px rgba(0,0,0,.08)}
+.ico{width:32px;height:32px;border-radius:8px;background:var(--soft);display:grid;place-items:center;font-size:16px}
+.badge{display:inline-block;font-size:11px;font-weight:700;background:#111;color:#fff;border-radius:999px;padding:1px 8px;margin-left:6px;vertical-align:middle}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+@media(max-width:720px){.grid2,.grid3{grid-template-columns:1fr}}
+label{display:block;font-size:12px;font-weight:600;color:#444;margin-bottom:4px}
+input,select,textarea{width:100%;padding:8px 10px;border:1px solid #ccc;border-radius:8px;font:inherit;background:#fff}
+.btn{background:var(--btn);color:#fff;border:0;border-radius:8px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer}
+.btn.ghost{background:#fff;color:#111;border:1px solid #ccc}.btn.red{background:#fff;color:var(--err);border:1px solid #e7b4ae}
+.btn.sm{padding:5px 10px;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--soft);font-weight:600;font-size:12px;color:#444}
+.chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.c-new{background:var(--soft);color:#333}.c-prep{background:var(--infob);color:var(--info)}.c-ready{background:var(--okb);color:var(--ok)}
+.c-wait{background:var(--warnb);color:var(--warn)}.c-late{background:var(--errb);color:var(--err)}.c-done{background:#111;color:#fff}
+.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px}.stat b{display:block;font-size:22px}.stat span{color:var(--mut);font-size:12px}
+.steps{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0}.steps span{font-size:11px;padding:3px 8px;border-radius:6px;background:var(--soft);color:#888}
+.steps span.d{background:var(--okb);color:var(--ok);font-weight:600}.steps span.n{background:#111;color:#fff;font-weight:600}
+.ticket{border:1px solid var(--line);border-radius:12px;padding:14px;background:#fff;margin-bottom:12px}
+.ticket .top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.kit{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px;margin:8px 0}
+.kit div{background:var(--soft);border-radius:8px;padding:6px 8px;font-size:12px}.kit b{font-size:14px}
+.mut{color:var(--mut)}.small{font-size:12px}
+.flow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:13px}.flow i{font-style:normal;color:#999}
+.flow span{background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.flow span.ops{border-color:#111}.flow span.qc{border-color:var(--info)}.flow span.im{border-color:var(--ok)}
+</style></head><body>
+<div class="bar"><b>Preview</b>
+<button data-v="home" class="on">Home tile</button>
+<button data-v="ops">Ops team (IC login)</button>
+<button data-v="qc">QC team</button>
+<button data-v="im">IM team</button>
+<button data-v="rec">Records &amp; Excel</button>
+<span class="note">Sample data · buttons do nothing yet</span></div>
+<main>
+
+<!-- HOME -->
+<section class="view on" id="home">
+<h1>IRL Inventory Dashboard</h1><p class="sub">Good afternoon. Tracking Inventory Across Hubs.</p>
+<div class="tiles">
+<div class="tile"><div class="ico">📊</div><h3>My dashboard</h3><p>Your items and recent handovers.</p></div>
+<div class="tile"><div class="ico">📦</div><h3>Item status</h3><p>Every item's last status, Excel download.</p></div>
+<div class="tile new"><div class="ico">✅</div><h3>QC checker tracker <span class="badge">NEW</span></h3><p>Ops books rigs for an FO, QC prepares and checks them, IM hands them over. Live status and Excel download.</p></div>
+<div class="tile"><div class="ico">📍</div><h3>Hub overview</h3><p>Each city's hub: address, map, team, stock and photos.</p></div>
+<div class="tile"><div class="ico">⚠️</div><h3>Needs attention</h3><p>Items held too long, or sent and not received.</p></div>
+</div>
+<h2>How one booking moves</h2>
+<div class="flow"><span class="ops">Ops (IC login): books rigs for an FO</span><i>→</i><span class="qc">QC: enters rig IDs + kit, marks ready</span><i>→</i><span class="im">IM: FO reported → handover → issued</span><i>→</i><span class="im">IM: FO clear out (rigs back)</span></div>
+<p class="mut small">Who sees the tile: Ops team (IC login), QC team, IM team and Admin. Each team sees only its own part, plus the shared status list.</p>
+</section>
+
+<!-- OPS -->
+<section class="view" id="ops">
+<h1>QC checker tracker · Ops</h1><p class="sub">Book rigs for an FO before the deadline. QC and the IM see it at once.</p>
+<div class="card"><h2 style="margin-top:0">New booking</h2>
+<div class="grid3">
+<div><label>FO name (as per Aadhaar)</label><input value="Ravi Kumar"></div>
+<div><label>FO phone number</label><input value="98450 12345"></div>
+<div><label>FO email (optional)</label><input placeholder="name@example.com"></div>
+<div><label>Location</label><select><option>Bangalore – Koramangala</option><option>Hyderabad – Madhapur</option></select></div>
+<div><label>FO reporting time</label><input value="10 Dec 2026, 9:30 am"></div>
+<div><label>Business start time</label><input value="10 Dec 2026, 11:00 am"></div>
+<div><label>Number of rigs</label><input value="2"></div>
+<div style="grid-column:span 2"><label>Note</label><input placeholder="Anything QC or the IM should know"></div>
+</div>
+<p class="small mut">Kit for 2 rigs (worked out from the kit per rig): 2 power banks · 2 SD cards · 2 Android phones · 2 ethernet cables · 2 PB cables · 2 C-type cables</p>
+<div class="row"><button class="btn">Book rigs</button><span class="chip c-wait">Booking after today's 6:00 pm deadline is marked "Late booking"</span></div>
+</div>
+<h2>My bookings</h2>
+<div class="card" style="padding:0;overflow:auto"><table>
+<tr><th>FO</th><th>Location</th><th>Reporting</th><th>Rigs</th><th>Status</th><th></th></tr>
+<tr><td><b>Ravi Kumar</b><br><span class="mut small">98450 12345</span></td><td>Bangalore</td><td>10 Dec, 9:30 am</td><td>2</td><td><span class="chip c-new">Waiting for QC</span></td><td class="row"><button class="btn ghost sm">Edit</button><button class="btn red sm">Cancel</button></td></tr>
+<tr><td><b>Sneha Rao</b><br><span class="mut small">99000 55512</span></td><td>Bangalore</td><td>10 Dec, 10:00 am</td><td>1</td><td><span class="chip c-ready">Ready with QC</span></td><td class="row"><button class="btn ghost sm">Edit</button><button class="btn red sm">Cancel</button></td></tr>
+<tr><td><b>Arjun M</b><br><span class="mut small">90080 77731</span></td><td>Bangalore</td><td>9 Dec, 9:00 am</td><td>3</td><td><span class="chip c-done">Issued 9:42 am</span></td><td></td></tr>
+<tr><td><b>Kiran S</b><br><span class="mut small">97400 11223</span></td><td>Bangalore</td><td>9 Dec, 9:00 am</td><td>1</td><td><span class="chip c-late">Not reported</span></td><td></td></tr>
+</table></div>
+<p class="small mut">Edit needs a reason and is allowed only before the FO reports. Cancel asks for a reason.</p>
+</section>
+
+<!-- QC -->
+<section class="view" id="qc">
+<h1>QC checker tracker · QC team</h1><p class="sub">Prepare rigs for each booking, soonest reporting time first.</p>
+<div class="grid3" style="margin-bottom:14px">
+<div class="stat"><b>14</b><span>Rigs in stock with QC (passed QC)</span></div>
+<div class="stat"><b>6</b><span>Rigs needed today</span></div>
+<div class="stat"><b style="color:var(--ok)">Enough</b><span>Stock covers today</span></div>
+</div>
+<h2>To prepare, soonest first</h2>
+<div class="ticket"><div class="top"><div><b>Ravi Kumar</b> · 2 rigs · Bangalore<br><span class="mut small">Booked by Priya (Ops) · Reporting 10 Dec, 9:30 am</span></div><span class="chip c-wait">Reports in 45 min</span></div>
+<div class="steps"><span class="d">Booked</span><span class="n">QC prepare</span><span>Ready</span><span>FO reported</span><span>Handover</span><span>Issued</span></div>
+<div class="grid2"><div><label>Rig 1 — scan or type rig ID</label><input value="RIG-1042"></div><div><label>Rig 2 — scan or type rig ID</label><input placeholder="RIG-…"></div></div>
+<p class="small mut" style="margin:6px 0 0">Only rigs whose latest QC result is Pass and that are in QC stock are accepted. The same rig can't be used for two bookings.</p>
+<div class="kit"><div>Power bank<br><b>2</b></div><div>SD card<br><b>2</b></div><div>Android phone<br><b>2</b></div><div>Ethernet cable<br><b>2</b></div><div>PB cable<br><b>2</b></div><div>C-type cable<br><b>2</b></div></div>
+<div class="row"><button class="btn ghost">Save rig IDs</button><button class="btn">Mark ready</button></div></div>
+<div class="ticket"><div class="top"><div><b>Sneha Rao</b> · 1 rig · Bangalore<br><span class="mut small">Booked by Priya (Ops) · Reporting 10 Dec, 10:00 am</span></div><span class="chip c-ready">Ready · RIG-1077</span></div>
+<div class="steps"><span class="d">Booked</span><span class="d">QC prepare</span><span class="d">Ready</span><span class="n">FO reported</span><span>Handover</span><span>Issued</span></div>
+<div class="row"><button class="btn ghost sm">Pull back rig</button></div></div>
+</section>
+
+<!-- IM -->
+<section class="view" id="im">
+<h1>QC checker tracker · IM team</h1><p class="sub">FOs arriving today. Tap each step as it happens; the time is saved.</p>
+<div class="grid3" style="margin-bottom:14px">
+<div class="stat"><b>5</b><span>FOs arriving today</span></div>
+<div class="stat"><b>2</b><span>FO is waiting</span></div>
+<div class="stat"><b>12 min</b><span>Avg FO wait (reported → issued)</span></div>
+</div>
+<div class="card" style="padding:0;overflow:auto"><table>
+<tr><th>FO</th><th>Reporting</th><th>Rigs</th><th>Status</th><th>Next step</th></tr>
+<tr><td><b>Sneha Rao</b><br><span class="mut small">99000 55512</span></td><td>10:00 am</td><td>RIG-1077</td><td><span class="chip c-ready">Ready with QC</span></td><td class="row"><button class="btn sm">FO reported</button><button class="btn ghost sm">FO on leave</button></td></tr>
+<tr><td><b>Meena P</b><br><span class="mut small">98860 44120</span></td><td>9:30 am</td><td>RIG-1011, RIG-1013</td><td><span class="chip c-wait">FO waiting 8 min</span></td><td><button class="btn sm">Start handover</button></td></tr>
+<tr><td><b>Rahul D</b><br><span class="mut small">95350 66001</span></td><td>9:15 am</td><td>RIG-1020</td><td><span class="chip c-prep">Handover started</span></td><td><button class="btn sm">Assets issued</button></td></tr>
+<tr><td><b>Arjun M</b><br><span class="mut small">90080 77731</span></td><td>Yesterday</td><td>3 rigs</td><td><span class="chip c-done">Issued</span></td><td><button class="btn ghost sm">FO clear out</button></td></tr>
+<tr><td><b>Ravi Kumar</b><br><span class="mut small">98450 12345</span></td><td>9:30 am</td><td>—</td><td><span class="chip c-late">QC not ready</span></td><td class="mut small">Waiting for QC</td></tr>
+</table></div>
+<p class="small mut">"Assets issued" also records the rigs as sent to the FO in the inventory, so stock stays correct. "FO clear out" closes the cycle when the rigs come back.</p>
+</section>
+
+<!-- RECORDS -->
+<section class="view" id="rec">
+<h1>QC checker tracker · Records</h1><p class="sub">Every booking with all its times. Everyone with the tile can see and download.</p>
+<div class="card"><div class="grid3">
+<div><label>From date</label><input value="1 Dec 2026"></div><div><label>To date</label><input value="10 Dec 2026"></div><div><label>Location</label><select><option>All locations</option></select></div>
+</div><div class="row" style="margin-top:10px"><input style="max-width:260px" placeholder="Search FO name or rig ID"><button class="btn">⬇ Download in Excel</button></div></div>
+<div class="grid3" style="margin-bottom:14px">
+<div class="stat"><b>148</b><span>Bookings</span></div><div class="stat"><b>9</b><span>Late FOs (Ops in-charge shown)</span></div><div class="stat"><b>4</b><span>No-shows</span></div>
+<div class="stat"><b>38 min</b><span>Avg QC prepare time</span></div><div class="stat"><b>12 min</b><span>Avg FO wait</span></div><div class="stat"><b>6</b><span>Late bookings (after deadline)</span></div>
+</div>
+<div class="card" style="padding:0;overflow:auto"><table>
+<tr><th>FO</th><th>Ops</th><th>Booked</th><th>QC ready</th><th>Reported</th><th>Issued</th><th>Rig IDs</th><th>Status</th></tr>
+<tr><td>Arjun M</td><td>Priya</td><td>8 Dec 5:10 pm</td><td>9 Dec 8:40 am (Suresh)</td><td>9:05 am</td><td>9:42 am (Anil)</td><td>RIG-1003, 1004, 1009</td><td><span class="chip c-done">Issued</span></td></tr>
+<tr><td>Kiran S</td><td>Priya</td><td>8 Dec 6:20 pm <span class="chip c-wait">Late booking</span></td><td>9 Dec 8:55 am</td><td>—</td><td>—</td><td>RIG-1015</td><td><span class="chip c-late">No-show</span></td></tr>
+<tr><td>Deepa N</td><td>Rohit</td><td>7 Dec 4:00 pm</td><td>8 Dec 8:30 am</td><td>9:20 am</td><td>9:31 am</td><td>RIG-1001</td><td><span class="chip c-new">Cleared out</span></td></tr>
+</table></div>
+<p class="small mut">Excel has one row per booking with every time and who did it, plus sheets for late FOs, no-shows and time per step.</p>
+</section>
+</main>
+<script>
+document.querySelectorAll('.bar button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.bar button').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id===b.dataset.v));scrollTo(0,0)});
+</script>
+</body></html>
