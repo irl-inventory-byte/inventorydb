@@ -592,6 +592,57 @@ export async function buildReceiptPdf(
     }
   }
 
+  // Receive receipts: where to raise a concern (FO Grievance & Escalation, without the two contact boxes).
+  if (summary.action === "receive") {
+    const navy = rgb(0.07, 0.13, 0.3);
+    const intro = wrap(
+      "To avoid any confusion on the ground, please use the designated channel below for any concerns or grievances related to your work.",
+      regular,
+      9.5,
+      contentWidth - 24
+    );
+    const introH = intro.length * 13 + 14;
+    const total = 30 + 10 + introH + 10 + 44 + 10 + 28;
+    y -= 18;
+    ensureSpace(total);
+
+    // Title bar.
+    page.drawRectangle({ x: margin, y: y - 20, width: contentWidth, height: 28, color: navy });
+    const title = "FO Grievance & Escalation";
+    page.drawText(title, {
+      x: margin + (contentWidth - bold.widthOfTextAtSize(title, 13)) / 2,
+      y: y - 11, size: 13, font: bold, color: rgb(1, 1, 1),
+    });
+    y -= 40;
+
+    // Intro text.
+    page.drawRectangle({ x: margin, y: y - introH + 12, width: contentWidth, height: introH, color: rgb(0.93, 0.95, 0.99) });
+    y -= 4;
+    for (const l of intro) {
+      text(l, margin + 12, 9.5, regular, black);
+      y -= 13;
+    }
+    y -= 20;
+
+    // Email box.
+    page.drawRectangle({ x: margin, y: y - 32, width: contentWidth, height: 44, color: navy });
+    text("Raise your grievance / concern at:", margin + 12, 10, bold, rgb(1, 1, 1));
+    y -= 18;
+    const email = "focomplaintbox@instawork.com";
+    const emailW = bold.widthOfTextAtSize(email, 12) + 16;
+    page.drawRectangle({ x: margin + 10, y: y - 5, width: emailW, height: 18, color: rgb(0.99, 0.91, 0.55) });
+    text(email, margin + 18, 12, bold, navy);
+    y -= 32;
+
+    // Closing note.
+    page.drawRectangle({ x: margin, y: y - 10, width: contentWidth, height: 26, color: rgb(0.91, 0.97, 0.92) });
+    text(
+      "Please use the above channel to ensure your concern reaches the right owner and gets a timely resolution.",
+      margin + 12, 9, bold, rgb(0.1, 0.35, 0.15)
+    );
+    y -= 30;
+  }
+
   // Footer on every page: receipt link and page number.
   const pages = doc.getPages();
   pages.forEach((p: PDFPage, i: number) => {
