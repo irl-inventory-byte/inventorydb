@@ -13,6 +13,18 @@ import { n } from "../charts";
 import styles from "../dashboard.module.css";
 import s from "./hub-overview.module.css";
 
+
+/** Map pins set here instead of in the hub sheet, by city (lower case). */
+const BANGALORE_PIN = {
+  pos: [12.9278255, 77.632838] as [number, number],
+  query: "Instawork India, Koramangala, Bengaluru",
+  link: "https://www.google.com/maps/place/Instawork+India/data=!4m2!3m1!1s0x0:0x46b2109d381882f4",
+};
+const MAP_PINS: Record<string, { pos: [number, number]; query: string; link: string }> = {
+  bangalore: BANGALORE_PIN,
+  bengaluru: BANGALORE_PIN,
+};
+
 /**
  * Hub Overview: one city's hub at a glance. Every role can view; IMs (own city) and admins can add
  * and remove room photos. Details people keep by hand
@@ -161,9 +173,12 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
   // --- From the sheet ------------------------------------------------------------------------------
   const address = section("address");
   const mapField = section("map")[0];
-  const pos = mapField ? parseLatLng(mapField.value) : undefined;
+  // A fixed map pin for a city wins over the sheet (e.g. Bangalore → the Instawork India office).
+  const pinned = MAP_PINS[city.trim().toLowerCase()];
+  const pos = pinned?.pos ?? (mapField ? parseLatLng(mapField.value) : undefined);
   const addressText = address.map((f) => f.value).join(", ");
-  const mapQuery = pos ? `${pos[0]},${pos[1]}` : addressText;
+  const mapQuery = pinned ? pinned.query : pos ? `${pos[0]},${pos[1]}` : addressText;
+  const mapLink = pinned?.link ?? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapQuery)}`;
   const rent = section("rent");
   const photos = section("photos");
   const audits = section("audits");
@@ -222,7 +237,7 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
                 <p style={{ marginTop: 6 }}>
                   <a
                     className={styles.link}
-                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapQuery)}`}
+                    href={mapLink}
                     target="_blank"
                     rel="noreferrer"
                   >
