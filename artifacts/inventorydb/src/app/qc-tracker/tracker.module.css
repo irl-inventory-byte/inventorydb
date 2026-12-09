@@ -100,6 +100,8 @@
 .kit { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
 .kit div { background: var(--soft-bg); border-radius: 8px; padding: 6px 8px; font-size: 0.78rem; }
 .kit b { font-size: 0.95rem; }
+.kitInputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
 .rigs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
 
 .disclosure > summary { cursor: pointer; font-size: 0.85rem; font-weight: 600; }
+.span3 { grid-column: 1 / -1; }

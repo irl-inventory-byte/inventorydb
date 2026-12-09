@@ -17,15 +17,31 @@ export const QC_TRACKER_BOOK_ROLES: Role[] = ["admin", "ic"];
 export const QC_TRACKER_QC_ROLES: Role[] = ["admin", "qc"];
 export const QC_TRACKER_IM_ROLES: Role[] = ["admin", "im"];
 
-/** Kit that goes with each rig (count per rig). */
-export const KIT_PER_RIG: { name: string; perRig: number }[] = [
-  { name: "Power bank", perRig: 1 },
-  { name: "SD card", perRig: 1 },
-  { name: "Android phone", perRig: 1 },
-  { name: "Ethernet cable", perRig: 1 },
-  { name: "PB cable", perRig: 1 },
-  { name: "C-type cable", perRig: 1 },
+/**
+ * Kit that goes with a booking. Ops can type each count; a blank count means `perRig` × rigs.
+ * Stored in `qc_tracker.kit` as counts joined by ";" in this order (blank = default). Only append new kinds.
+ */
+export const KIT_PER_RIG: { key: string; name: string; perRig: number }[] = [
+  { key: "pb", name: "Power bank", perRig: 1 },
+  { key: "sd", name: "SD cards", perRig: 1 },
+  { key: "phone", name: "Android phone", perRig: 1 },
+  { key: "eth", name: "Ethernet cable", perRig: 1 },
+  { key: "pbc", name: "Power bank cable", perRig: 1 },
+  { key: "typec", name: "Type-C cable", perRig: 1 },
 ];
+export const MAX_KIT_COUNT = 200;
+export const SD_CARD_NOTE =
+  "By default, a 512 GB SD card will be provided. If unavailable, two 256 GB SD cards will be provided instead, subject to availability.";
+
+/** Kit counts for a booking, in KIT_PER_RIG order. */
+export function kitCounts(b: Pick<QcBooking, "rigs" | "kit">): number[] {
+  const rigs = Number(b.rigs) || 0;
+  const saved = (b.kit ?? "").split(";");
+  return KIT_PER_RIG.map((k, i) => {
+    const v = saved[i]?.trim();
+    return v && /^[0-9]+$/.test(v) ? Number(v) : k.perRig * rigs;
+  });
+}
 
 /** Bookings made after this IST hour on the day before the FO reports (or on the day itself) are late. */
 export const BOOKING_DEADLINE_HOUR = 18;
@@ -182,6 +198,7 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     "FO reported at", "Reported by", "Late FO", "Handover started", "Handover by", "Issued at", "Issued by",
     "Cleared out at", "Cleared by", "FO on leave", "Cancelled at", "Cancelled by", "Cancel reason",
     "Edits", "Last edit reason", "Note",
+    ...KIT_PER_RIG.map((k) => k.name),
     "Booked → ready (min)", "FO wait: reported → issued (min)", "Handover → issued (min)",
   ];
   const data: Cell[][] = sorted.map((b) => [
@@ -191,6 +208,7 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     when(b.reported_at), b.reported_by, isLateFo(b) ? "Yes" : "", when(b.hand_at), b.hand_by, when(b.issued_at), b.issued_by,
     when(b.exit_at), b.exit_by, b.leave_at ? formatIst(b.leave_at) : "", when(b.cancel_at), b.cancel_by, b.cancel_reason,
     Number(b.edit_count) || 0, b.edit_reason, b.note,
+    ...kitCounts(b),
     mins(b.created_at, b.ready_at), mins(b.reported_at, b.issued_at), mins(b.hand_at, b.issued_at),
   ]);
   const s = trackerStats(rows, now);

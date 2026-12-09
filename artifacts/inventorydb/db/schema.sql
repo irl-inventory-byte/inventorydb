@@ -726,6 +726,7 @@ create table if not exists "qc_tracker" (
   "updated_at" text not null default ''
 );
 create index if not exists qc_tracker_seq_idx on "qc_tracker" (_seq);
+alter table "qc_tracker" add column if not exists "kit" text not null default '';
 
 create unique index if not exists acknowledgments_token_idx on acknowledgments (token);
 create index if not exists acknowledgments_batch_id_idx on acknowledgments (batch_id);

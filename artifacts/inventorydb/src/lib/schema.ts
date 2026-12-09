@@ -245,6 +245,7 @@ export const TABS = {
     "fo_name",
     "fo_phone",
     "rigs",
+    "kit",
     "note",
     "report_at",
     "business_at",
@@ -591,6 +592,8 @@ export interface QcBooking extends Row {
   fo_name: string;
   fo_phone: string;
   rigs: string;
+  /** Kit counts joined by ";" in KIT_PER_RIG order; blank = per-rig default. */
+  kit: string;
   note: string;
   report_at: string;
   business_at: string;

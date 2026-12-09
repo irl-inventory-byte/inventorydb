@@ -13,7 +13,9 @@ import {
   filterBookings,
   isLateFo,
   isOpen,
+  kitCounts,
   rigList,
+  SD_CARD_NOTE,
   stageOf,
   toLocalInput,
   trackerStats,
@@ -23,6 +25,7 @@ import { getStore } from "@/lib/store";
 import { formatIst, istDay } from "@/lib/time";
 import DownloadExcel from "../item-status/DownloadExcel";
 import { cancelBooking, createBooking, editBooking, imStep, issueAssets, prepareBooking, pullBack } from "./actions";
+import KitFields from "./KitFields";
 import s from "./tracker.module.css";
 
 type View = "ops" | "qc" | "im" | "records";
@@ -138,6 +141,14 @@ function BookingFields({ hubs, people, b }: { hubs: HubRow[]; people: PersonRow[
       <label className={s.field}>Note
         <input name="note" maxLength={500} defaultValue={b?.note ?? ""} placeholder="Anything QC or the IM should know" />
       </label>
+      <div className={s.span3}>
+        <KitFields
+          kit={KIT_PER_RIG}
+          initial={b ? kitCounts(b) : KIT_PER_RIG.map((k) => k.perRig)}
+          touched={!!b?.kit?.replace(/;/g, "")}
+        />
+        <p className={`${s.muted} ${s.small}`} style={{ marginTop: 6 }}>* Note: {SD_CARD_NOTE}</p>
+      </div>
     </div>
   );
 }
@@ -147,14 +158,13 @@ function OpsView({ rows, hubs, people, hubName, now }: { rows: QcBooking[]; hubs
   const mine = rows
     .filter((b) => isOpen(b) || t(b.report_at) >= weekAgo)
     .sort((a, b) => t(b.report_at) - t(a.report_at));
-  const kit = KIT_PER_RIG.map((k) => k.name).join(", ");
   return (
     <>
       <form action={createBooking} className={s.card}>
         <h2 style={{ margin: 0 }}>New booking</h2>
         <BookingFields hubs={hubs} people={people} />
         <p className={`${s.muted} ${s.small}`}>
-          Each rig goes with: {kit}. Bookings made after {BOOKING_DEADLINE_HOUR}:00 the day before the FO reports are marked &ldquo;Late booking&rdquo;. FO not on the list? Add them in Manage people.
+          Kit counts follow the number of rigs; change any of them if this FO needs a different number. Bookings made after {BOOKING_DEADLINE_HOUR}:00 the day before the FO reports are marked &ldquo;Late booking&rdquo;. FO not on the list? Add them in Manage people.
         </p>
         <div className={s.row}><button className={s.btn}>Book rigs</button></div>
       </form>
@@ -269,7 +279,7 @@ async function QcView({ rows, all, hubName, now, today }: { rows: QcBooking[]; a
                 ))}
               </div>
               <div className={s.kit}>
-                {KIT_PER_RIG.map((k) => <div key={k.name}>{k.name}<br /><b>{k.perRig * n}</b></div>)}
+                {kitCounts(b).map((c, i) => <div key={KIT_PER_RIG[i].key}>{KIT_PER_RIG[i].name}<br /><b>{c}</b></div>)}
               </div>
               <p className={`${s.muted} ${s.small}`}>Only rigs whose latest QC result is Pass and that are in stock or with QC are accepted. A rig can be set aside for one booking only.</p>
               <div className={s.row}>

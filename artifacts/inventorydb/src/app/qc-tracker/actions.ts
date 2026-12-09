@@ -8,6 +8,8 @@ import { requireRole } from "@/lib/authz";
 import { planSend, type HandoverPlan } from "@/lib/handover";
 import { newId } from "@/lib/new-id";
 import {
+  KIT_PER_RIG,
+  MAX_KIT_COUNT,
   MAX_RIGS_PER_BOOKING,
   QC_TRACKER_BOOK_ROLES,
   QC_TRACKER_IM_ROLES,
@@ -62,7 +64,15 @@ async function bookingFields(fd: FormData, view: string) {
   if (!Number.isInteger(rigs) || rigs < 1 || rigs > MAX_RIGS_PER_BOOKING) {
     back(view, { error: `Number of rigs must be 1 to ${MAX_RIGS_PER_BOOKING}.` });
   }
+  const kit = KIT_PER_RIG.map((k) => {
+    const v = field(fd, `kit_${k.key}`);
+    if (!v) return "";
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > MAX_KIT_COUNT) back(view, { error: `${k.name} must be a whole number from 0 to ${MAX_KIT_COUNT}.` });
+    return String(n);
+  });
   return {
+    kit: kit.join(";"),
     hub: hub!.hub_id,
     fo_id: fo!.person_id,
     fo_name: fo!.name,
