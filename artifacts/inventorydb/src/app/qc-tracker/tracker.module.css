@@ -1,0 +1,105 @@
+.page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px 16px 60px;
+  display: grid;
+  gap: 14px;
+}
+.page h1 { margin: 0; font-size: 1.4rem; }
+.page h2 { margin: 8px 0 0; font-size: 1.05rem; }
+.muted { margin: 0; color: var(--muted-text); font-size: 0.9rem; }
+.small { font-size: 0.8rem; }
+.ok { margin: 0; color: var(--ok-text); font-weight: 600; }
+.error { margin: 0; color: var(--error-text); font-weight: 600; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.tab {
+  padding: 7px 14px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 25%, transparent);
+  border-radius: 999px;
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: inherit;
+}
+.tabOn { background: var(--btn-bg); color: var(--btn-text); border-color: transparent; }
+
+.card {
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+  border-radius: 12px;
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+}
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.span2 { grid-column: span 2; }
+@media (max-width: 720px) {
+  .grid { grid-template-columns: 1fr; }
+  .span2 { grid-column: auto; }
+}
+.field { display: grid; gap: 4px; font-size: 0.8rem; font-weight: 600; }
+.field input, .field select, .input {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 25%, transparent);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 400;
+  background: var(--background);
+  color: inherit;
+  min-width: 0;
+}
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+.btn {
+  background: var(--btn-bg);
+  color: var(--btn-text);
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ghost { background: transparent; color: inherit; border: 1px solid color-mix(in srgb, var(--foreground) 25%, transparent); }
+.danger { background: transparent; color: var(--error-text); border: 1px solid color-mix(in srgb, var(--error-text) 40%, transparent); }
+.sm { padding: 5px 10px; font-size: 0.82rem; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.stat {
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.stat b { display: block; font-size: 1.35rem; }
+.stat span { color: var(--muted-text); font-size: 0.8rem; }
+
+.tableWrap { overflow-x: auto; border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); border-radius: 12px; }
+.table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.table th, .table td { text-align: left; padding: 8px; border-bottom: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); vertical-align: top; }
+.table th { background: var(--soft-bg); font-size: 0.78rem; }
+
+.chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; white-space: nowrap; }
+.grey { background: var(--soft-bg); color: var(--muted-text); }
+.blue { background: #e8efff; color: #1d4ed8; }
+.green { background: #e6f4ea; color: #1e6b2f; }
+.amber { background: #fff4d6; color: #8a5a00; }
+.red { background: #fdecea; color: #b3261e; }
+.dark { background: var(--btn-bg); color: var(--btn-text); }
+
+.ticket {
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+  border-radius: 12px;
+  padding: 14px;
+  display: grid;
+  gap: 8px;
+}
+.ticketTop { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.steps { display: flex; gap: 4px; flex-wrap: wrap; }
+.steps span { font-size: 0.72rem; padding: 3px 8px; border-radius: 6px; background: var(--soft-bg); color: var(--muted-text); }
+.steps .done { background: #e6f4ea; color: #1e6b2f; font-weight: 700; }
+.kit { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+.kit div { background: var(--soft-bg); border-radius: 8px; padding: 6px 8px; font-size: 0.78rem; }
+.kit b { font-size: 0.95rem; }
+.rigs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+
+details > summary { cursor: pointer; font-size: 0.85rem; font-weight: 600; }
