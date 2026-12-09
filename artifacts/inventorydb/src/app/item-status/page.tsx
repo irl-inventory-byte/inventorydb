@@ -6,6 +6,7 @@ import { REPORT_TYPE_LABEL } from "@/lib/monthly-report";
 import { STATUSES } from "@/lib/schema";
 import { formatIst } from "@/lib/time";
 import styles from "../admin/admin.module.css";
+import DownloadExcel from "./DownloadExcel";
 
 const num = (n: number) => n.toLocaleString("en-IN");
 
@@ -84,10 +85,12 @@ export default async function ItemStatusPage({ searchParams }: PageProps<"/item-
       </div>
 
       {/* Separate download of what is shown. Plain link (not next/link): the browser downloads the file. */}
-      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <a href={view ? `/api/inventory-status?type=${view}` : "/api/inventory-status"} download style={{ ...link, borderStyle: "dashed" }}>
-          ⬇ Download {view ? REPORT_TYPE_LABEL[view] ?? view : "all items"} in Excel
-        </a>
+      <div style={{ display: "flex", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+        <DownloadExcel
+          href={view ? `/api/inventory-status?type=${view}` : "/api/inventory-status"}
+          label={`Download ${view ? REPORT_TYPE_LABEL[view] ?? view : "all items"} in Excel`}
+          style={{ ...link, borderStyle: "dashed" }}
+        />
         <span className={styles.muted}>
           {view
             ? "Summary sheet and one row per item with its last status, hub, holder and last movement."
