@@ -70,3 +70,17 @@ mtime_ms = 1796880242789
 storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/59cea926-9067-4802-bb86-3e62d3077c2a/edac981d-34aa-4f4e-8dd3-d5c1bca140c2"
 storage_version_token = "1796880245752847"
 content_type = "text/html"
+
+[[outputs]]
+id = "0Xbn8GYb1by9iNNI8MztT"
+uri = "file://docs/IRL-Inventory-Guide.pdf"
+type = "pdf"
+title = "IRL Inventory user guide (PDF)"
+description = "8-page PDF: every tile, who sees it, and how to use it, including the QC checker tracker."
+logical_id = "cf0bbb83-e6fa-4577-826f-e625ed14e20d"
+content_hash = "sha256:ac26e9a2243532a110934ea2bea47234c491673bd4e99aa555040442cb87dd30"
+size = 252877
+mtime_ms = 1796880349716
+storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/cf0bbb83-e6fa-4577-826f-e625ed14e20d/d85c30cd-cc23-4d76-bc0a-04dabaf42934"
+storage_version_token = "1796880358755718"
+content_type = "application/pdf"
