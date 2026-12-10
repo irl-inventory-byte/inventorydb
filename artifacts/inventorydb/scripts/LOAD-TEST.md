@@ -30,8 +30,13 @@ How the movement-totals checks were measured at full scale. Everything runs agai
    handover from 1–60 days ago, one JSON line per save with its time in ms. It talks to the database directly, so it
    measures the save transactions, not the page around them. `MODE=small` makes only the small check-outs,
    `MODE=big` big handovers (`BIG`=200 picked items, then that handover given to another FO, as a receipt edit),
-   `MODE=big-new` only the big check-outs; the same `ITEMS_SEED` (and `ITEMS`, default 500) makes several loops
-   pick the same items, so big and small saves of the same items can run against each other.
+   `MODE=big-new` only the big check-outs, `MODE=big-mixed` a big check-out then a receipt edit of it that also adds
+   `ADD`=150 rows of other items to the same handover (one upsert; `MIXED_EDIT`=`recorded_by` (default) or `note` is
+   changed on the stored rows; its line also has `insert`, `wait` and `held`: ms inserting the new rows, asking for
+   the per-item locks, and from getting them to the commit). The same `ITEMS_SEED` (and `ITEMS`, default 500) makes
+   several loops pick the same items, so big and small saves of the same items can run against each other; with
+   `FOLLOW=<file>` shared by all loops, the small loops check out items of whatever big save is running (so `ITEMS`
+   can be every item, keeping the big saves' items uncached).
 8. **Rebuilds alongside**: `DATABASE_URL=…/lt15m npx tsx scripts/load-test-rebuilds.mts rebuild.jsonl` forces the
    receipts and field usage rebuilds at once (as two server processes would) and logs every step that holds saves
    (`ms` from asking to commit, `work` the part spent holding saves). Start the save loops ~20 s earlier. Killing it
@@ -526,3 +531,61 @@ What this shows:
   partial check-out index (~565 per item at this scale; 156k page reads, 4.9 s) to keep 1 per item. The
   `delete from fo_use_days where item_id = any($1) and uses = 0` likewise reads all day rows of the items (187k rows,
   43k pages, 0.4 s) to find none. Both grow with each item's history, not with the size of the save.
+## Results (2026-12-08, 14.9M events): small check-outs while a receipt edit adds rows to a big handover
+Mixed event upserts (edit the stored rows of a handover and add new ones in one save) now insert their new rows before
+taking any item lock, then lock every item in one sorted call, count the edited rows' old values, update the stored
+rows and do the rest of the save (field usage, item summaries, receipts, totals). This run measured how long small
+check-outs of the same items wait meanwhile. Setup: steps 1–2 (multiply ~4 min, indexes ~3 min, `cluster` ~5 min;
+14.93M events, 3,956 items), summaries left as copied. One `MODE=big-mixed` loop (a check-out of 200 picks ≈ 195
+items, then a mixed upsert of its ~195 stored rows with `recorded_by` changed plus 150 new check-out rows of other
+items: ~345 events) and two `MODE=small` loops, `ITEMS`=all items, `FOLLOW` set so the small check-outs (1–5 items)
+take items of the big save running at that moment. 5-minute runs alternating the new code and the code before this
+change (`ae47cc2`: mixed upserts lock all items first, then insert), a fresh item pick per run. No save failed.
+**The kept tables were left as copied from dev** (`fo_checkouts` / `fo_use_days` ~11k rows), so field usage, the
+part that holds the item locks, is ~5–10x cheaper here than at real size: the waits below are a lower bound. Step 9's
+results above (full-size tables) show what a big save's field usage step really costs; this run isolates the insert
+placement, which does not depend on those tables.
+
+Small check-outs (ms, median / p90 / max, count) by what the big loop was doing when they started:
+
+| Run | During the mixed upsert | During the big check-out | No big save running | Mixed upsert: total / insert (median) |
+|---|---|---|---|---|
+| new | 567 / 906 / 24,144 (225) | 599 / 1,148 (316) | 41 (98) | 757 / 11 |
+| old | 829 / 1,183 / 2,027 (243) | 731 / 1,168 (287) | 42 (135) | 907 / 37 |
+| new | 755 / 1,180 / 41,833 (144) | 812 / 2,199 (191) | 50 (83) | 910 / 12 |
+| old | 882 / 1,344 / 2,547 (205) | 876 / 1,465 (259) | 45 (120) | 992 / 28 |
+| new, `MIXED_EDIT=note` | 494 / 1,075 / 19,239 (196) | 894 / 2,133 (157) | 51 (65) | 975 / 15 |
+| old, `MIXED_EDIT=note` | 717 / 1,157 / 2,207 (281) | 1,011 / 1,709 (244) | 46 (96) | 1,081 / 35 |
+| old | 997 / 1,339 / 18,009 (101) | 1,037 / 2,513 (178) | 66 (51) | 1,073 / 32 |
+| new | 899 / 1,356 / 51,847 (129) | 1,108 / 2,828 (165) | 102 (71) | 1,141 / 22 |
+| new | 995 / 1,479 / 2,301 (195) | 1,121 / 1,757 (244) | 51 (78) | 1,188 / 17 (locks held 1,123) |
+| old | 1,135 / 1,676 / 7,654 (126) | 1,197 / 2,353 (208) | 51 (79) | 1,226 / 41 (locks held 1,187) |
+| new | 1,094 / 1,531 / 19,753 (149) | 1,214 / 2,103 (150) | 59 (73) | 1,302 / 22 (locks held 1,226) |
+| old | 1,311 / 1,959 / 7,732 (116) | 1,281 / 2,594 (209) | 68 (69) | 1,353 / 110 (locks held 1,318) |
+
+Small loops alone (no big saves): 49 / 228 / 5,212 ms (990 saves) before the runs, 50 / 89 / 962 ms (1,141) after.
+In the old code "locks held" includes the insert. Everything got slower over the hour in both versions (today's field
+usage day rows and summary rows of the same ~4,000 items rewritten thousands of times), so compare neighbouring runs.
+
+Statement timing of a warm mixed upsert (300 events, 150 stored + 150 new, no other load), after taking the item locks:
+field usage recompute of the items' check-outs 0.38–0.49 s, their day rows 0.23–0.53 s, everything else (counting the
+old values, updating the stored rows, item summaries, receipts, totals) ~0.1–0.2 s; the insert of the new rows
+before the locks 0.03–0.19 s. Cold (first save of fresh items): 37 s, of which the insert 2.8 s (outside the locks),
+field usage 21 s and the per-person item summary update 11.5 s.
+
+What this shows:
+- **The insert is out of the locked part, but it was never the big part once warm.** New code: median small
+  check-out during a mixed upsert ~100–260 ms lower than in the neighbouring old run in all six pairs (the insert
+  of the new rows, 10–40 ms warm, plus the rows it no longer makes small saves queue behind). Cold inserts of
+  1.4–2.7 s (first saves, disk stalls) now run with no item locks; in the old code a 2.1 s one ran inside them.
+- **Check-outs of the same items still wait for the locked step: ~0.5–1.1 s median, p90 0.9–1.5 s.** That is the
+  mixed upsert's work under the item locks (~0.75–1.2 s at this scale), mostly the field usage refresh for its ~345
+  events. Small check-outs wait the same during a big check-out of ~195 items (append), which does the same refresh.
+  So even with field usage made cheap, "well under a second" holds for the median early on, not for p90 or as the
+  day's rows build up; with real-size field usage tables the wait is several seconds (step 9 results above). The
+  field usage refresh of a big save is what keeps small saves of its items waiting, not the insert or the edit
+  counting.
+- Check-outs of items no big save touches stay at ~40–100 ms median throughout.
+- The 18–80 s maxes (both versions; the small loops' other saves stall at the same moments) are disk stalls: a
+  `pg_stat_activity` sampler saw the field usage statements of the big saves in `DataFileRead` for their whole length,
+  the same ~10-minute bursts as in the runs above, not lock waits on the code under test.
