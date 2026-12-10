@@ -14,7 +14,9 @@
 // picked; FOLLOW=<file> (a path shared by all the loops) makes the big loops write the items of the big save they are
 // making to that file, and the small loops check out items from it while it exists, so small saves hit the items of
 // whatever big save is running even when ITEMS is large (fresh, uncached items for the big saves); with ITEMS_SEED set the pick is the same for every process given that seed, so big and small saves can
-// share items.
+// share items. Every line also has `st`: ms the save's transactions spent per kind of statement (foGone, foCompute,
+// foZero: field usage's delete of the changed check-outs, their recompute, the zero-use day rows delete; spans,
+// summaries, receipts, totals, insert, other), to see which part grows over a long run.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { PostgresBackend, createPool } from "../src/lib/store/postgres";
 import { FO_LOCK_CLASS } from "../src/lib/store/fo-checkouts";
@@ -52,6 +54,20 @@ const pool = createPool(url);
 // event rows, the first per-item lock request (not the per-event locks taken before it) and its grant, and the
 // commit. Set to {} to record one save.
 let marks: Record<string, number> | null = null;
+// ms per kind of statement (see `kind` below) in the save being timed; null between saves.
+let stmts: Record<string, number> | null = null;
+/** The kind of statement a save's transaction ran, for `st`. Checked in this order: the field usage SQL names several tables. */
+function kindOf(sql: string): string {
+  if (sql.startsWith('insert into "events"')) return "insert";
+  if (sql.includes("with gone as")) return "foGone";
+  if (sql.includes("with ins as")) return "foCompute";
+  if (/^delete from fo_use_days\b/.test(sql)) return "foZero";
+  if (sql.includes("fo_use_spans")) return "spans";
+  if (/item_latest|item_person_latest|rig_board/.test(sql)) return "summaries";
+  if (sql.includes("receipt_")) return "receipts";
+  if (sql.includes("event_totals")) return "totals";
+  return "other";
+}
 // Only promise-style connects (the backend's transactions) are wrapped; pool.query connects with a callback.
 const connect = pool.connect.bind(pool) as (...a: unknown[]) => Promise<import("pg").PoolClient> | void;
 pool.connect = ((...cb: unknown[]) => (cb.length ? connect(...cb) : timed())) as typeof pool.connect;
@@ -68,6 +84,10 @@ async function timed() {
       const at = performance.now();
       const out = await query(...args);
       if (marks && step && !(`${step}Start` in marks)) Object.assign(marks, { [`${step}Start`]: at, [`${step}End`]: performance.now() });
+      if (stmts && sql) {
+        const k = kindOf(sql);
+        stmts[k] = (stmts[k] ?? 0) + performance.now() - at;
+      }
       return out;
     }) as typeof client.query;
   }
@@ -204,6 +224,7 @@ for (let i = 0; !existsSync(stopFile); i++) {
   let ms = 0;
   let error = "";
   let steps: Record<string, number> = {};
+  stmts = {};
   try {
     [n, ms] =
       kind === "new" ? await newHandover()
@@ -217,7 +238,9 @@ for (let i = 0; !existsSync(stopFile); i++) {
     marks = null;
   }
   ms = Math.round(ms);
-  appendFileSync(out, `${JSON.stringify({ t: new Date().toISOString(), kind, n, ms, error, ...steps })}\n`);
+  const st = Object.fromEntries(Object.entries(stmts).map(([k, v]) => [k, Math.round(v)]));
+  stmts = null;
+  appendFileSync(out, `${JSON.stringify({ t: new Date().toISOString(), kind, n, ms, error, ...steps, st })}\n`);
   await sleep(250);
 }
 await pool.end();

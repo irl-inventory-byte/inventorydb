@@ -1,0 +1,57 @@
+// Load-test helper (see scripts/LOAD-TEST.md, step 7): times the field usage spans upkeep (refreshSpans: prev_d then
+// the spans of each item) that a save of N (default 300) random items runs for today, against DATABASE_URL (a scratch
+// database, never the real one), inside a transaction that is rolled back. PAST=k first adds k made-up day rows per
+// item for every day from the start of the current 128-day span block to yesterday (rolled back too), to see what the
+// same save costs once an item's block holds a real 5 lakh/day history. Prints one JSON line with the day rows per
+// item in the block and each statement's ms (two refreshes, the second warm).
+import { createPool } from "../src/lib/store/postgres";
+import { dayNum, dayText, refreshSpans, MAX_LVL } from "../src/lib/store/fo-spans";
+import { lockItems } from "../src/lib/store/fo-checkouts";
+import { readEnvNumber } from "../src/lib/env-number";
+
+const url = process.env.DATABASE_URL ?? "";
+if (!/\/lt[^/]*$/.test(url)) {
+  console.error("usage: DATABASE_URL=…/lt15m [N=300] [PAST=0] tsx scripts/load-test-spans.mts");
+  process.exit(1);
+}
+let n: number;
+let past: number;
+try {
+  n = readEnvNumber("N", process.env.N, 300, { min: 1, whole: true, what: "number of items" });
+  past = readEnvNumber("PAST", process.env.PAST, 0, { min: 0, whole: true, what: "number of rows" });
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(1);
+}
+const pool = createPool(url);
+const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+const blockStart = dayText(Math.floor(dayNum(today) / 2 ** MAX_LVL) * 2 ** MAX_LVL);
+const ids = (await pool.query<{ item_id: string }>("select item_id from items order by random() limit $1", [n])).rows.map((r) => r.item_id);
+const c = await pool.connect();
+const query = c.query.bind(c) as (...a: unknown[]) => Promise<unknown>;
+const times: [string, number][] = [];
+try {
+  await c.query("begin");
+  await lockItems(c, ids);
+  if (past)
+    await c.query(
+      `insert into fo_use_days (day, item_id, to_id, to_person, hub, from_hub, uses, secs, item_type)
+       select to_char(d, 'YYYY-MM-DD'), i, 'LTP-' || k, 'LTP ' || k, 'h', 'h', 1, 3600, 'sd_card'
+       from unnest($1::text[]) i, generate_series($2::date, $3::date - 1, interval '1 day') d, generate_series(1, $4::int) k`,
+      [ids, blockStart, today, past],
+    );
+  const inBlock = (await c.query("select count(*)::int as n from fo_use_days where item_id = any($1) and day >= $2", [ids, blockStart])).rows[0].n;
+  c.query = (async (...a: unknown[]) => {
+    const at = performance.now();
+    const out = await query(...a);
+    const sql = String(a[0]);
+    times.push([sql.includes("prev_d = w.pv") ? "prevD" : sql.includes("fo_use_spans") ? "spans" : sql.slice(0, 30), Math.round(performance.now() - at)]);
+    return out;
+  }) as typeof c.query;
+  for (let i = 0; i < 2; i++) await refreshSpans(c, ids.map((item_id) => ({ item_id, day: today })));
+  console.log(JSON.stringify({ items: n, past, blockStart, dayRowsPerItem: +(inBlock / n).toFixed(1), times }));
+} finally {
+  await query("rollback");
+  c.release();
+  await pool.end();
+}

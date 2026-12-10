@@ -120,3 +120,10 @@ The user confirmed (2026-12-04) the app must handle ~5 lakh events per day, and 
 - Random ids are `prefix-` + hex; 8 hex digits (32 bits) is too short for events at 5 lakh/day: at ~15M stored, a new event matches an old id ~1 in 300 tries. Event ids use 16 digits; batch numbers (printed on receipts) still use 8.
 - Appends of events skip ids already stored with identical values (same save twice / retried) and refuse a different event under a stored id, rolling the whole save back.
   **Why:** a double save at the same moment used to fail one save on the unique key.
+## Saves slowing through a busy day (measured 2026-12-10, 14.9M events, 1 h 50 min of constant saving)
+- Not dead rows/bloat: autovacuum kept up, and vacuum + reindex mid-run changed nothing. The cause is field usage work
+  that grows with rows per item: the spans upkeep rebuilds each changed item's spans from every day row since the
+  start of the current 128-day block (linear: 300 items × ~2,200 rows ≈ 9 s), and refreshFo's OR conditions read the
+  item's whole check-out history.
+  **How to apply:** a save-path step must cost per changed row, not per item history; spans cost cycles with the
+  128-day block, so test with a filled block (load-test-spans PAST=…), not a fresh scratch copy.

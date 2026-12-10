@@ -36,7 +36,14 @@ How the movement-totals checks were measured at full scale. Everything runs agai
    the per-item locks, and from getting them to the commit). The same `ITEMS_SEED` (and `ITEMS`, default 500) makes
    several loops pick the same items, so big and small saves of the same items can run against each other; with
    `FOLLOW=<file>` shared by all loops, the small loops check out items of whatever big save is running (so `ITEMS`
-   can be every item, keeping the big saves' items uncached).
+   can be every item, keeping the big saves' items uncached). Every line also has `st`: the save's ms per kind of
+   statement (field usage `foGone` / `foCompute` / `foZero`, `spans`, `summaries`, `receipts`, `totals`, `insert`,
+   `other`, which includes waiting for item locks). For long runs, start
+   `DATABASE_URL=…/lt15m npx tsx scripts/load-test-table-stats.mts stats.jsonl stop-file` beside them: every `EVERY`
+   (60) s it logs live / dead rows, HOT updates, heap and index size and autovacuum runs of the tables saves rewrite,
+   today's field usage rows, and two probes over a fixed pick of items (the zero-use day rows lookup and the items'
+   check-out history, with page reads). `scripts/load-test-spans.mts` times the spans upkeep alone for `N` items
+   (rolled back), with `PAST` made-up day rows per item per day added to the current 128-day block first.
 8. **Rebuilds alongside**: `DATABASE_URL=…/lt15m npx tsx scripts/load-test-rebuilds.mts rebuild.jsonl` forces the
    receipts and field usage rebuilds at once (as two server processes would) and logs every step that holds saves
    (`ms` from asking to commit, `work` the part spent holding saves). Start the save loops ~20 s earlier. Killing it
@@ -589,3 +596,68 @@ What this shows:
 - The 18–80 s maxes (both versions; the small loops' other saves stall at the same moments) are disk stalls: a
   `pg_stat_activity` sampler saw the field usage statements of the big saves in `DataFileRead` for their whole length,
   the same ~10-minute bursts as in the runs above, not lock waits on the code under test.
+
+## Results (2026-12-10, 14.9M events): saves through a long busy stretch on the same items (step 7, 1 h 50 min)
+Does saving keep getting slower as the same items are moved again and again (seen over the hour of the 2026-12-08 run
+above), and is it dead rows piling up? Setup: steps 1–2 (multiply + indexes ~16 min, `cluster` ~5 min; 14.93M events,
+3,954 items), kept tables as copied from dev (field usage tables empty, so they hold only the run's own rows). One
+`MODE=big-mixed` loop and two `MODE=small` loops, `ITEMS`=all, `FOLLOW` set (as on 2026-12-08), plus the table sampler
+every 60 s, 04:59–06:51 UTC. The loops added ~5.5 lakh check-outs in 1 h 50 min (about 26 lakh/day, ~5x the target,
+all on ~4,000 items): by the end each item had ~86 day rows and ~140 check-out rows for today. No save failed.
+
+Median ms per 10 minutes (mixed upsert ≈ 345 events; `held` = under the item locks; small = 1–5 items of the big save
+running, so mostly waiting for its locks: their own statements took ~20 ms throughout):
+
+| min | mixed upsert / held | big check-out | small | spans | foGone | foCompute | foZero | summaries | other |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 928 / 881 | 699 | 541 | 314 | 19 | 355 | 6 | 49 | 90 |
+| 20 | 1,776 / 1,716 | 888 | 816 | 922 | 78 | 412 | 16 | 70 | 201 |
+| 40 | 2,112 / 2,066 | 1,075 | 930 | 1,123 | 128 | 434 | 20 | 77 | 229 |
+| 60 | 2,338 / 2,257 | 1,179 | 1,032 | 1,195 | 169 | 478 | 24 | 85 | 249 |
+| 80 | 2,528 / 2,464 | 1,354 | 1,247 | 1,221 | 205 | 534 | 29 | 103 | 272 |
+| 100 | 2,626 / 2,534 | 1,610 | 1,346 | 1,259 | 245 | 557 | 31 | 109 | 281 |
+| 110 | 2,658 / 2,557 | 1,470 | 1,212 | 1,290 | 254 | 577 | 32 | 116 | 275 |
+
+Receipts and totals stayed at 3–8 ms. The slowdown did not level off: fast for the first 30 min, then slower
+(~+50–100 ms per 10 min), because the loops themselves slowed down (fewer new rows per minute).
+
+Tables (sampler): dead rows did **not** pile up. Autovacuum ran on `fo_use_days` 33 times, on `fo_use_spans` 99 times
+(31,632 rows rewritten all the time), on `fo_checkouts` 24 times; dead rows stayed at 1–20% of live
+(`fo_use_days` 2k–66k dead against 0.1–0.34M live). The indexes did grow faster than the tables (no HOT updates on the
+field usage tables): `fo_use_days` 59 MB heap / 219 MB indexes at the end.
+
+Control: `vacuum` + `reindex table concurrently` of `fo_use_days`, `fo_use_spans` and `fo_checkouts` at 59 min
+(indexes 163 → 89 MB and 28 → 7 MB) and again at 106 min. Save times did not drop after either (spans 1,239 ms
+before, 1,195 / 1,131 ms in the next minutes), and `load-test-spans.mts` (300 items) took the same before and after
+(~0.5–0.65 s). **The slowdown is not dead rows or bloat.**
+
+The cause is work that grows with each item's history (rows per item), in two places:
+- **Spans upkeep** (`refreshSpans` → `writeSpans` in `fo-spans.ts`), the biggest part: on every save it rereads every
+  day row of each item from the start of the current 128-day span block (`rlo`: today's block started 2026-10-10) and
+  adds each up into all 8 span levels. Its cost is linear in those rows (`load-test-spans.mts`, quiet database, warm):
+
+  | day rows per item in the block | 300 items | 3–5 items |
+  |---|---|---|
+  | ~89 (this run's today only) | 0.54 s | — |
+  | ~395 (`PAST=5`) | 1.8–2.1 s | — |
+  | ~1,120 (`PAST=17`) | 4.0–4.5 s | 49–106 ms |
+  | ~2,220 (`PAST=35`) | 8.5–8.9 s | 61–72 ms |
+
+  So it grows through every day **and** through the whole 128-day block, and drops back when a new block starts. At
+  5 lakh events a day (~2M check-out day rows per 30 days; ~17 per item per day if spread over ~4,000 items), an item
+  has ~2,100 day rows in its block by the block's end: a 300-item save would hold its items ~9 s for spans alone, and
+  small check-outs of those items wait as long. This run only reached ~90 rows per item because the field usage tables
+  started empty.
+- **The changed check-outs' delete and recompute** (`refreshFo`: `foGone` 19 → 254 ms, `foCompute` 355 → 577 ms): their
+  conditions `occurred_at >= lo or next_at is null or next_at >= lo` and `occurred_at >= lo or event_id = any(…)` read
+  every `fo_checkouts` row / every check-out event of each item (the OR stops the index range), so they grow with each
+  item's whole history and never drop back.
+
+Proposed fixes (not made here):
+- Spans: update the spans containing a changed day by its difference instead of rebuilding them from the block's rows:
+  uses, secs, open_n and open_s are sums (add the same deltas `DAYS_CTE` adds to the day rows); `pairs` and `gaps` change
+  only for the (item, FO) pairs of the changed day rows, so look those pairs up on `fo_use_days_pair_idx` (first use in
+  the span, previous use before it) instead of reading every row. Cost then follows the save, not the history.
+- `refreshFo`: split each OR into index-friendly parts (`occurred_at >= lo` on the item's range, plus the one open
+  check-out and the rows with `next_at >= lo` from their own small lookups) so only the rows from the changed time on
+  are read.
