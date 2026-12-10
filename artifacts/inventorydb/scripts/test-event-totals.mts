@@ -9,6 +9,8 @@
 // check-out of the same item does not wait for it; an upsert racing another save of the same event is run again.
 // The same handover appended twice at the same moment (or again after it was stored) is stored and counted once;
 // an append reusing a stored event's id for a different event is refused whole with a clear error.
+// A burst of receipt edits that add rows to shared handovers, racing appends of their new events and item type
+// changes, ends with every kept table equal to the events and (almost) no deadlocks.
 // Test rows use ids starting with TT- and are removed at the end.
 import assert from "node:assert/strict";
 import { EventIdTaken, PostgresBackend, createPool } from "../src/lib/store/postgres";
@@ -666,6 +668,98 @@ try {
   await same("simultaneous receipt edits", [HOUR, PREV]);
   const burstAll = await a.countEvents({}, []);
   assert.equal(burstAll[0].n, (await pool.query("select count(*)::int as n from events")).rows[0].n, "all-time count after the burst");
+
+  // A burst of receipt edits that add rows to shared handovers (mixed upserts: edit stored events and add new
+  // ones), all at once, racing appends of the same new events and item type changes of the same items. Each
+  // pair of edits adds the same new events (one runs after the other: both lock those event ids), while an
+  // append stores one of them too; whichever is first, the others must replace it as an edit (SaveRaced) or,
+  // for the append, be refused whole (EventIdTaken). Edits alternate between editing events of items Q0-Q2 while adding
+  // rows for Q3-Q5, and the other way round, so they lock the same items as "old" and "new" in crossed orders:
+  // only one sorted lock call over all their items (write) keeps them from deadlocking, and only inserting the
+  // new rows before that lock keeps an append of the same event (which inserts, then locks its item) from
+  // deadlocking with them. Each deadlock is run again, so both regressions show up as many deadlocks (or saves
+  // giving up after 5 tries); a normal burst has at most a couple (totals rows, see the burst above).
+  {
+    const qItems = Array.from({ length: 6 }, (_, k) => `TT-Q${k}`);
+    const qBatches = ["TT-QB0", "TT-QB1", "TT-QB2"];
+    const qTypes = ["rig", "mobile", "power_bank"];
+    await a.append("items", qItems.map((id, k) => item(id, qTypes[k % 3])));
+    const qEvent = (id: string, itemIdx: number, n: number, k: number): Row => {
+      const [toId, toPerson] = people[(n + k) % people.length];
+      return ev(id, qItems[itemIdx], {
+        batch_id: qBatches[(n + k) % qBatches.length],
+        occurred_at: `${(n + k) % 2 ? PREV : HOUR}:${String((n * 7 + k) % 60).padStart(2, "0")}:00+05:30`,
+        hub: hubs[(n + k) % hubs.length], to_id: toId, to_person: toPerson,
+      });
+    };
+    // Two stored events per item: TT-Q-E{n} is on item n % 6.
+    const qStored = (n: number, k: number) => qEvent(`TT-Q-E${n}`, n % 6, n, k);
+    await a.append("events", Array.from({ length: 12 }, (_, n) => qStored(n, 0)));
+    const deadlocksBefore = a.deadlockRetries + b.deadlockRetries;
+    const racesBefore = a.raceRetries + b.raceRetries;
+    let refused = 0; // racing appends refused because an edit stored their new event first
+    let saves = 0;
+    const ROUNDS = 3;
+    const EDITS = 24;
+    for (let round = 0; round < ROUNDS; round++) {
+      const work: Promise<unknown>[] = [];
+      for (let k = 0; k < EDITS; k++) {
+        const g = Math.floor(k / 2);
+        const low = k % 2 === 0; // edits events of Q0-Q2 and adds rows for Q3-Q5, else the other way round
+        const editItems = low ? [0, 1, 2] : [3, 4, 5];
+        const addItems = low ? [3, 4, 5] : [0, 1, 2];
+        const edited = editItems.map((i) => qStored(i + 6 * ((k >> 1) % 2), round * EDITS + k + 1));
+        // The pair's new events: on items of the "add" group, the first shared by both edits of the pair.
+        const added = [0, 1].map((j) => qEvent(`TT-Q-N${round}-${g}-${j}`, addItems[(g + j) % 3], g + j, round + k));
+        const rows = k % 4 < 2 ? [...edited, ...added] : [...added, ...edited.reverse()];
+        work.push((k % 3 ? a : b).upsert("events", rows));
+        if (k % 2 === 0) {
+          // An append of the pair's first new event (same id and item), as a second device saving it, in a
+          // handover with a row for every burst item: it holds that event's new row while it waits for the
+          // item locks the edits hold, which is when an edit that locked its items first would deadlock with it.
+          const handover = [
+            qEvent(`TT-Q-N${round}-${g}-0`, addItems[g % 3], g, 99),
+            ...qItems.map((_, i) => qEvent(`TT-Q-A${round}-${g}-${i}`, i, g + i, 99)),
+          ];
+          work.push(
+            a.append("events", handover).catch((err: unknown) => {
+              // Its event id is already a different event (an edit stored it first): refused whole.
+              if (!(err instanceof EventIdTaken)) throw err;
+              refused++;
+            }),
+          );
+        }
+        if (k % 6 === 5) {
+          const i = (k + round) % 6;
+          work.push(b.upsert("items", [item(qItems[i], qTypes[(i + round + 1) % 3])]));
+        }
+      }
+      saves += work.length;
+      const results = await Promise.allSettled(work);
+      const failed = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+      assert.equal(failed.length, 0, `round ${round + 1}: clashing saves failed: ${failed.map((f) => f.reason).join("; ")}`);
+    }
+    const deadlocks = a.deadlockRetries + b.deadlockRetries - deadlocksBefore;
+    const races = a.raceRetries + b.raceRetries - racesBefore;
+    console.log(`     ${saves} clashing saves: ${deadlocks} deadlock(s) and ${races} raced insert(s) run again, ${refused} duplicate append(s) refused`);
+    assert.ok(races > 0, "no edit's new event was stored first by a racing append: the burst did not race the inserts");
+    assert.ok(deadlocks <= 3, `${deadlocks} deadlocks among receipt edits adding rows (item locks out of order, or taken before the insert?)`);
+    const label = "receipt edits adding rows to shared handovers, racing appends and item type changes";
+    await same(label, [HOUR, PREV]);
+    await foMatchesEvents(pool, `${label}, field usage`, "TT-");
+    const boardRows = await summariesMatchEvents(a, pool, label, "TT-", [["TT-P1"], ["TT-P2", "TT-P3"], ["TT-P4"]]);
+    assert.ok(boardRows > 0, `${label}: leaderboard rows to compare`);
+    await receiptSideTablesInStep(pool, label);
+    const added = (await pool.query("select count(*)::int as n from events where event_id like 'TT-Q-N%'")).rows[0].n;
+    assert.equal(added, ROUNDS * EDITS, `${label}: every new event stored once`);
+    for (const itemTypes of [undefined, ["rig"], ["mobile"], ["power_bank"]]) {
+      const page = await receiptsMatchEvents(a, `${label} ${JSON.stringify(itemTypes)} receipts`, {
+        itemTypes, pool: {}, batchIds: qBatches, limit: 100_000, offset: 0,
+      });
+      assert.ok(page.total > 0, `${label} ${JSON.stringify(itemTypes)}: receipts to compare`);
+    }
+    console.log(`ok   ${label}: totals, field usage, item summaries and receipts equal the events`);
+  }
 
   // Item type changes while other saves add events of the same items (a handover's second step upserts its items;
   // a row without item_type changes a rig to an SD card). A type change takes the item's events off one type's

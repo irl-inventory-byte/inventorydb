@@ -232,6 +232,8 @@ export class PostgresBackend implements TableBackend {
   readonly summaries: ItemSummaries;
   /** Saves run again after a deadlock since this process started (see tx). */
   deadlockRetries = 0;
+  /** Saves run again because another save stored one of their new events meanwhile (SaveRaced, see write). */
+  raceRetries = 0;
 
   constructor(private pool: Pool) {
     this.totals = new EventTotals(pool);
@@ -258,6 +260,7 @@ export class PostgresBackend implements TableBackend {
         const deadlock = (err as { code?: string } | null)?.code === "40P01";
         if ((!deadlock && !(err instanceof SaveRaced)) || attempt >= 5) throw err;
         if (deadlock) this.deadlockRetries++;
+        else this.raceRetries++;
         await new Promise((r) => setTimeout(r, 20 * attempt + Math.random() * 50));
       }
     }
