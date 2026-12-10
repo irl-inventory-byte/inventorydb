@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IRL Inventory: what's in the app and how to use it</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; color: #1c1c1c; margin: 0; background: #f6f6f4; line-height: 1.5; }
+  main { max-width: 900px; margin: 0 auto; padding: 28px 18px 60px; background: #fff; }
+  h1 { font-size: 1.7rem; margin: 0 0 4px; }
+  h2 { font-size: 1.25rem; margin: 34px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #222; }
+  h3 { font-size: 1.05rem; margin: 22px 0 6px; }
+  p, li { font-size: 0.95rem; }
+  .muted { color: #666; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; margin: 8px 0 14px; }
+  th, td { border: 1px solid #ddd; padding: 7px 8px; text-align: left; vertical-align: top; }
+  th { background: #f0efea; }
+  .tile { border: 1px solid #ddd; border-radius: 10px; padding: 12px 14px; margin: 10px 0; page-break-inside: avoid; }
+  .tile h3 { margin: 0 0 4px; }
+  .who { display: inline-block; font-size: 0.78rem; background: #eef2ff; color: #2b3a8f; padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; }
+  .tile ol, .tile ul { margin: 6px 0 0; padding-left: 20px; }
+  .flow { background: #f0efea; border-radius: 10px; padding: 10px 14px; font-weight: 600; }
+  .toc a { color: inherit; }
+  .print { float: right; padding: 6px 12px; border: 1px solid #222; border-radius: 8px; background: #fff; cursor: pointer; }
+  @media print { body { background: #fff; } main { padding: 0; } .print { display: none; } h2 { page-break-after: avoid; } }
+</style>
+</head>
+<body>
+<main>
+<button class="print" onclick="window.print()">Print / Save as PDF</button>
+<h1>IRL Inventory: user guide</h1>
+<p class="muted">Every tile in the app, who sees it, and how to use it. Last updated 10 Dec 2026.</p>
+
+<div class="toc">
+<p><b>Contents</b></p>
+<ol>
+  <li><a href="#basics">Signing in and the basics</a></li>
+  <li><a href="#roles">Roles: who sees what</a></li>
+  <li><a href="#view">Looking up stock</a></li>
+  <li><a href="#move">Moving items (send, receive, transfer)</a></li>
+  <li><a href="#qc">Rigs and QC</a></li>
+  <li><a href="#tracker">QC checker tracker, step by step</a></li>
+  <li><a href="#audits">Audits and follow-up</a></li>
+  <li><a href="#hubs">Hubs, people and travel</a></li>
+  <li><a href="#admin">Admin-only tiles</a></li>
+  <li><a href="#rules">Rules to remember</a></li>
+</ol>
+</div>
+
+<h2 id="basics">1. Signing in and the basics</h2>
+<ul>
+  <li><b>Sign in with Google.</b> Only email addresses that an admin has added in <i>Manage users</i> can sign in. Each email has a role, and that role decides which tiles you see.</li>
+  <li><b>The home page is a set of tiles.</b> You only see the tiles your role is allowed to use.</li>
+  <li><b>Items</b> are the field hardware: SD cards, mobiles, rigs, power banks and cables. Each item has an ID, a hub, a status and a current holder.</li>
+  <li><b>Scanning:</b> wherever you enter item IDs, you can scan with the phone camera or type them in, one per line.</li>
+  <li><b>Receipts:</b> each send, receive or transfer creates a receipt. It is emailed to the people involved and listed in <i>Receipts</i>.</li>
+  <li><b>Excel:</b> most list pages have a <i>Download Excel</i> button.</li>
+</ul>
+
+<h2 id="roles">2. Roles: who sees what</h2>
+<table>
+  <tr><th>Role</th><th>Who it is</th></tr>
+  <tr><td>Admin</td><td>Full access to everything, including the admin tiles.</td></tr>
+  <tr><td>IM</td><td>Inventory manager of a hub. Sends, receives and hands over items.</td></tr>
+  <tr><td>IC (Ops)</td><td>Operations. Books rigs for FOs and transfers items from one FO to another.</td></tr>
+  <tr><td>QC team</td><td>Checks rigs, prepares bookings and sends failed rigs to hardware.</td></tr>
+  <tr><td>Hardware team</td><td>Repairs rigs.</td></tr>
+  <tr><td>Rig team</td><td>Builds and handles rigs.</td></tr>
+  <tr><td>Internal</td><td>Internal staff holding items.</td></tr>
+  <tr><td>FO / IFO</td><td>Field officers who take items out to the field.</td></tr>
+</table>
+
+<table>
+  <tr><th>Tile</th><th>Admin</th><th>IM</th><th>IC</th><th>QC</th><th>Hardware</th><th>Rig</th><th>Internal</th><th>FO/IFO</th></tr>
+  <tr><td>My dashboard</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td></tr>
+  <tr><td>Dashboard</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>FO</td></tr>
+  <tr><td>Inventory</td><td>✓</td><td>✓</td><td></td><td>✓</td><td></td><td>✓</td><td></td><td>FO</td></tr>
+  <tr><td>Item status</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td></td><td>✓</td><td></td></tr>
+  <tr><td>Receipts</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>FO</td></tr>
+  <tr><td>Rig checks</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td></td></tr>
+  <tr><td>QC Fail to Hardware</td><td>✓</td><td></td><td></td><td>✓</td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>QC checker tracker</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>Needs attention</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+  <tr><td>Rig Audit</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td></td><td></td><td></td></tr>
+  <tr><td>Hub overview</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+  <tr><td>City / Hub Audit</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td>✓</td><td></td><td>FO</td></tr>
+  <tr><td>Send items</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td></tr>
+  <tr><td>Receive items</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td></tr>
+  <tr><td>Transfer FO to FO</td><td>✓</td><td></td><td>✓</td><td></td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>FO Assets</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>Manage people</td><td>✓</td><td>✓</td><td>FOs only</td><td></td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>Travel Desk</td><td>✓</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+</table>
+
+<h2 id="view">3. Looking up stock</h2>
+
+<div class="tile"><h3>My dashboard</h3><span class="who">Everyone except FO/IFO</span>
+<p>Your own activity: items you sent, items you received, corrections and history.</p></div>
+
+<div class="tile"><h3>Dashboard</h3><span class="who">All signed-in roles except IFO</span>
+<p>Live stock by hub, status and person, with the hub tree (city → hub). Use the filters at the top to narrow it down. It also shows the field-usage boxes: most used, least used and never used items. Click a number to open the list behind it, such as items in transit, lost or retired.</p></div>
+
+<div class="tile"><h3>Inventory</h3><span class="who">Admin, IM, QC, Rig team, FO</span>
+<p>Search for any item by ID or filter by type, hub or status. Open an item to see its full history: every movement, who held it, and its QC and hardware records.</p></div>
+
+<div class="tile"><h3>Item status</h3><span class="who">Admin, IM, Internal</span>
+<p>The last status of every item, all together and split by type. Use <i>Download Excel</i> for a full sheet.</p></div>
+
+<div class="tile"><h3>Receipts</h3><span class="who">All signed-in roles except IFO</span>
+<p>Every receipt from sends, receives and transfers. Search and filter, then open or download a receipt. Admins can edit or delete a receipt.</p></div>
+
+<h2 id="move">4. Moving items</h2>
+
+<div class="tile"><h3>Send items</h3><span class="who">Admin, IM, QC, Hardware, Rig team, Internal</span>
+<ol>
+  <li>Choose who you are sending to: an IM, IFO, FO, the rig team, QC, hardware or an internal person.</li>
+  <li>Scan or type the item IDs.</li>
+  <li>Check the list and submit.</li>
+</ol>
+<p>The items are now with that person, and a receipt is emailed. The app shows an error for an ID it doesn't recognise or an item that can't be sent.</p></div>
+
+<div class="tile"><h3>Receive items</h3><span class="who">Admin, IM, QC, Hardware, Rig team, Internal</span>
+<ol>
+  <li>Choose who the items are coming from, or pick a pending send to you.</li>
+  <li>Scan or type the item IDs.</li>
+  <li>Submit. The items return to your hub's stock. QC and hardware receive the rigs sent to them here.</li>
+</ol></div>
+
+<div class="tile"><h3>Transfer FO to FO</h3><span class="who">Admin, IC</span>
+<p>Moves items straight from one field officer to another, without passing through the hub. Choose the giving FO, the receiving FO and the items. Both FOs get the receipt by email.</p></div>
+
+<div class="tile"><h3>FO Assets</h3><span class="who">Admin, IM</span>
+<p>Every FO and IFO with their mobile number and the items they hold now. Click a person to see their items in detail.</p></div>
+
+<h2 id="qc">5. Rigs and QC</h2>
+
+<div class="tile"><h3>Rig checks</h3><span class="who">Admin, IM, QC, Hardware</span>
+<p>Every rig with its latest QC result (Pass or Fail) and its latest hardware update.</p></div>
+
+<div class="tile"><h3>QC Fail to Hardware</h3><span class="who">Admin, QC</span>
+<p>Hand rigs that failed QC over to the hardware team. Scan the failed rigs and submit. The hardware team then receives them in <i>Receive items</i>.</p></div>
+
+<div class="tile"><h3>Rig Audit</h3><span class="who">Admin, IM, QC, Hardware</span>
+<p>Rigs with no activity for 2 or more days. For each one, record where it is, who has it and why, with a photo.</p></div>
+
+<h2 id="tracker">6. QC checker tracker, step by step</h2>
+<p><span class="who">Admin, IC (Ops), QC, IM</span></p>
+<p>This tile tracks each FO who needs rigs, from the booking until the rigs are issued. It replaces the old Google Script tracker.</p>
+<p class="flow">Ops books → QC prepares and marks ready → IM records reported → handover → assets issued → clear out</p>
+
+<h3>Ops (IC) tab: book rigs</h3>
+<ol>
+  <li>Choose the <b>FO</b> (name as per Aadhaar) and the <b>Location</b>. If the FO isn't on the list, add them in <i>Manage people</i> first.</li>
+  <li>Enter the <b>Number of rigs</b>, the <b>FO reporting time</b>, and the <b>Business start time</b> if known.</li>
+  <li>Check the kit counts: <b>Power bank, SD cards, Android phone, Ethernet cable, Power bank cable, Type-C cable</b>. They follow the number of rigs, and you can change any of them.</li>
+  <li>Add a note if needed, then click <b>Book rigs</b>.</li>
+</ol>
+<p>SD cards: by default a 512 GB SD card is provided. If none is available, two 256 GB SD cards are provided instead, subject to availability.</p>
+<p>Ops can edit a booking (with a reason) or cancel it until the FO reports. An FO can have only one open booking at a time.</p>
+
+<h3>QC tab: prepare the rigs</h3>
+<ol>
+  <li>Open the booking. It shows the reporting time and the kit to pack.</li>
+  <li>Scan or type one rig ID for each rig. Only rigs whose latest QC result is <b>Pass</b> and that are in stock or with QC are accepted. A rig can be set aside for only one booking.</li>
+  <li>Click <b>Save rig IDs</b> to save your progress, or <b>Mark ready</b> when done. The IM can then see the booking.</li>
+</ol>
+
+<h3>IM tab: hand over</h3>
+<ol>
+  <li><b>FO reported</b>: when the FO arrives.</li>
+  <li><b>Handover started</b>: when you start giving the kit.</li>
+  <li><b>Assets issued</b>: the rigs are recorded as sent to the FO, the same as Send items, with a normal receipt. Stock updates at once.</li>
+  <li><b>FO clear out</b>: when the cycle is over. Take the returned rigs back in <i>Receive items</i> as usual.</li>
+  <li>If the FO doesn't come, mark <b>FO on leave</b>.</li>
+</ol>
+
+<h3>Records tab</h3>
+<p>All bookings with filters, totals and averages, plus <b>Download Excel</b>. The Excel has three sheets: Summary, Bookings (including the kit counts) and Late FOs.</p>
+
+<h3>Automatic flags</h3>
+<table>
+  <tr><th>Flag</th><th>When it shows</th></tr>
+  <tr><td>Late booking</td><td>The booking was made after 18:00 on the day before the FO reports.</td></tr>
+  <tr><td>Late FO</td><td>The FO reported more than 15 minutes after the reporting time.</td></tr>
+  <tr><td>No-show</td><td>No report 3 hours after the reporting time.</td></tr>
+</table>
+
+<h2 id="audits">7. Audits and follow-up</h2>
+
+<div class="tile"><h3>Needs attention</h3><span class="who">Everyone</span>
+<p>Items that an FO, IFO, the rig team or an internal person has held too long, and items sent to a hub but not yet received. Work through this list every day.</p></div>
+
+<div class="tile"><h3>City / Hub Audit</h3><span class="who">Admin, IM, QC, Hardware, Rig team, FO</span>
+<p>Every SD card, rig and mobile with no activity for 1 or more days, grouped by city and hub. Use it to find items that are sitting idle.</p></div>
+
+<div class="tile"><h3>Lost and retired items</h3><span class="who">Opened from the Dashboard</span>
+<p>Lists of items reported lost or retired. You can also report an item as lost or retired here by scanning it.</p></div>
+
+<h2 id="hubs">8. Hubs, people and travel</h2>
+
+<div class="tile"><h3>Hub overview</h3><span class="who">Everyone</span>
+<p>Each city's hub: address and map, rent, IM, team, stock, busy hours, facilities and photos. The details come from the hub Google Sheet, so a new column in the sheet appears here automatically. IMs can upload room photos for their own city, and admins for any city.</p></div>
+
+<div class="tile"><h3>Manage people</h3><span class="who">Admin, IM, IC (FOs only)</span>
+<p>Add or edit the IMs, IFOs, FOs and rig team, with their mobile numbers. People added here appear in the Send items and QC checker tracker lists.</p></div>
+
+<div class="tile"><h3>Travel Desk</h3><span class="who">Admin</span>
+<p>Daily IFO travel and stay bookings, the kit they carried, and spend by who paid.</p></div>
+
+<h2 id="admin">9. Admin-only tiles</h2>
+<table>
+  <tr><th>Tile</th><th>What it does</th></tr>
+  <tr><td>Manage hubs</td><td>Add hubs and arrange the city → hub tree.</td></tr>
+  <tr><td>Manage users</td><td>Choose which emails can sign in, and with which role.</td></tr>
+  <tr><td>Deleted items log</td><td>Which admin deleted which item, and when.</td></tr>
+  <tr><td>Correction entries</td><td>Every item corrected by hand: what changed, when and by whom.</td></tr>
+  <tr><td>Move database</td><td>Database tools: the completed move from Supabase, and rebuilds of the stock totals if numbers ever look wrong.</td></tr>
+  <tr><td>Login Locations</td><td>Where each sign-in happened, from the browser's location prompt.</td></tr>
+  <tr><td>CCTV Audit</td><td>Opens the CCTV portal in a new tab.</td></tr>
+</table>
+
+<h2 id="rules">10. Rules to remember</h2>
+<ul>
+  <li>Always scan or type the exact item ID.</li>
+  <li>An item can be with only one person or hub at a time. Receive it before sending it on.</li>
+  <li>To fix a wrong entry, ask an admin. Admins can edit or delete a receipt, and every correction is logged.</li>
+  <li>Only rigs that passed QC can be issued through the QC checker tracker.</li>
+  <li>Times are Indian Standard Time (IST).</li>
+</ul>
+</main>
+</body>
+</html>

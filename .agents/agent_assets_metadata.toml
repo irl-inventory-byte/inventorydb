@@ -56,3 +56,17 @@ mtime_ms = 1796819084578
 storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/f536add1-93e3-492c-bbda-509e39aad119/42ed985d-1815-424a-bc59-e4743db47f26"
 storage_version_token = "1796819100712800"
 content_type = "text/html"
+
+[[outputs]]
+id = "PXXiTu005XfIfTKqJOI7j"
+uri = "file://docs/IRL-Inventory-Guide.html"
+type = "html"
+title = "IRL Inventory user guide"
+description = "Every tile, who can see it, and how to use it, including the QC checker tracker step by step."
+logical_id = "59cea926-9067-4802-bb86-3e62d3077c2a"
+content_hash = "sha256:eeffee48083a1563fdc2733faadb8ee17a1e5720262ba59784bb570b5145b030"
+size = 15327
+mtime_ms = 1796880242789
+storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:aeffdbf1-5b16-41c1-8570-79dc28b61383/59cea926-9067-4802-bb86-3e62d3077c2a/edac981d-34aa-4f4e-8dd3-d5c1bca140c2"
+storage_version_token = "1796880245752847"
+content_type = "text/html"
