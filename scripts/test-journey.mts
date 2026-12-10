@@ -1,5 +1,6 @@
 ﻿import assert from "node:assert/strict";
 import { computeDashboard } from "../src/lib/dashboard";
+import { factsFrom } from "./test-store.js";
 import { planReceive, planSend, type HandoverContext, type HandoverPlan } from "../src/lib/handover";
 import type { Hub, Item, ItemEvent, Person } from "../src/lib/schema";
 
@@ -37,7 +38,7 @@ const ctxFor = (actor: string): HandoverContext => ({
   newId: (p) => `${p}-${++ids}`,
 });
 const now = () => new Date(Date.UTC(2026, 8, 20, 12));
-const dash = (h = "") => computeDashboard(items, events, people, hubs, { hub: h, days: 30, now: now() });
+const dash = (h = "") => computeDashboard(items, factsFrom(items, events, now(), 30), people, hubs, { hub: h, days: 30, now: now() });
 // A send names the person and the location. Here the location is where that person works.
 const send = (actor: string, to: string, at: string = items[0].current_hub) =>
   commit(planSend(items, { fromHub: items[0].current_hub, recipient: to, toHub: at, note: "" }, ctxFor(actor)));

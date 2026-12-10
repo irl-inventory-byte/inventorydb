@@ -3,11 +3,13 @@ import { requireRole } from "@/lib/authz";
 import { allowedTypes, storeForAll, type ItemType } from "@/lib/access";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { OUT_STATUSES, type ItemEvent, type Role, type Status } from "@/lib/schema";
-import { hubCityMap, manyValues, matchesMove, moveFilterOptions, pickRange } from "@/lib/daily-moves";
-import { formatIst, istDate } from "@/lib/time";
+import { hubCityMap, manyValues, moveEventFilter, moveFilterOptions, pickRange, rangeFilter } from "@/lib/daily-moves";
+import { eventMatcher } from "@/lib/store/event-query";
+import { formatIst, eventTime } from "@/lib/time";
 import styles from "../dashboard.module.css";
 import BackLink from "../BackLink";
 import { n } from "../charts";
+import { lastEventsFor } from "@/lib/event-lookup";
 
 const TYPE_LABELS: Record<string, string> = {
   sd_card: "SD cards",
@@ -70,9 +72,8 @@ export default async function EventsPage({
 
   // Every item type this login can see, not just the one the dashboard tab is currently on.
   const store = storeForAll(user.role);
-  const [items, events, hubs, people] = await Promise.all([
+  const [items, hubs, people] = await Promise.all([
     store.list("items"),
-    store.list("events"),
     store.list("hubs"),
     store.list("people"),
   ]);
@@ -87,20 +88,19 @@ export default async function EventsPage({
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
   const personById = new Map(people.map((p) => [p.person_id, p]));
   const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
-  const itemById = new Map(items.map((i) => [i.item_id, i]));
-  const eventById = new Map(events.map((e) => [e.event_id, e]));
 
-  // Choices for the City / Role dropdowns: only ones that actually appear in this date range's events.
-  const options = moveFilterOptions(events, hubs, people, range);
-
-  const inRange = (e: ItemEvent): boolean => {
-    const t = Date.parse(e.occurred_at);
-    if (Number.isNaN(t)) return false;
-    const day = istDate(new Date(t));
-    return day >= range.from && day <= range.to;
-  };
-  const matches = (e: ItemEvent): boolean =>
-    inRange(e) && matchesMove(e, { city: cityFilter, role: roleFilter }, city, roleOf);
+  // Sends and receives in this range after the City / Role filter, counted in the database.
+  const moveFilter = { ...moveEventFilter({ city: cityFilter, role: roleFilter }, hubs, people), ...rangeFilter(range) };
+  const awaiting = items.filter((i) => (AWAITING_RECEIPT as readonly string[]).includes(i.status));
+  const selectedPersonId = one(sp.person);
+  const [options, typeCounts, lastOfAwaiting] = await Promise.all([
+    // Choices for the City / Role dropdowns: only ones that actually appear in this date range's events.
+    moveFilterOptions(store, hubs, people, range),
+    store.countEvents({ ...moveFilter, actions: ["check_out", "receive"] }, ["item_type", "action"]),
+    // Every item still waiting to be received, with its latest event (one indexed read by event id).
+    lastEventsFor(store, awaiting),
+  ]);
+  const matches = eventMatcher(moveFilter);
 
   // 1 + 2. Counts per item type: how many checked out / received in this range, after the filters.
   const types = allowedTypes(user.role) as readonly ItemType[];
@@ -108,14 +108,11 @@ export default async function EventsPage({
     ItemType,
     { sent: number; received: number }
   >;
-  for (const e of events) {
-    if (!matches(e)) continue;
-    if (e.action !== "check_out" && e.action !== "receive") continue;
-    const item = itemById.get(e.item_id);
-    const t = item?.item_type as ItemType | undefined;
-    if (!t || !counts[t]) continue;
-    if (e.action === "check_out") counts[t].sent++;
-    else counts[t].received++;
+  for (const c of typeCounts) {
+    const t = c.item_type as ItemType;
+    if (!counts[t]) continue;
+    if (c.action === "check_out") counts[t].sent += c.n;
+    else counts[t].received += c.n;
   }
   const totalSent = Object.values(counts).reduce((s, c) => s + c.sent, 0);
   const totalReceived = Object.values(counts).reduce((s, c) => s + c.received, 0);
@@ -123,19 +120,19 @@ export default async function EventsPage({
   // 3. Items checked out in this range that haven't been received yet: the item's LAST event is still
   // that same check-out (nothing has happened to it since — a later receive, or a later send, would
   // have moved last_event_id on), and its current status is one of the "awaiting receipt" states.
-  const checkoutsInRange = events.filter((e) => e.action === "check_out" && matches(e));
-  const checkoutEventIds = new Set(checkoutsInRange.map((e) => e.event_id));
-  const checkoutByItem = new Map(checkoutsInRange.map((e) => [e.item_id, e]));
-  const notReceived = items.filter(
-    (i) => checkoutEventIds.has(i.last_event_id) && (AWAITING_RECEIPT as readonly string[]).includes(i.status),
-  );
+  const checkoutByItem = new Map<string, ItemEvent>();
+  for (const i of awaiting) {
+    const e = lastOfAwaiting.get(i.last_event_id);
+    if (e && e.action === "check_out" && e.item_id === i.item_id && matches(e)) checkoutByItem.set(i.item_id, e);
+  }
+  const notReceived = awaiting.filter((i) => checkoutByItem.has(i.item_id));
 
   const notReceivedRows: NotReceivedRow[] = notReceived
     .map((i) => {
       const sendEvent = checkoutByItem.get(i.item_id);
       const holder = personById.get(i.current_holder);
       const holderRole = holder?.role ?? roleOf.get(i.current_holder) ?? "";
-      const sentAtMs = sendEvent ? Date.parse(sendEvent.occurred_at) : NaN;
+      const sentAtMs = sendEvent ? eventTime(sendEvent) : NaN;
       const hoursOut = Number.isNaN(sentAtMs) ? null : Math.max(0, (now.getTime() - sentAtMs) / 3_600_000);
       return {
         item_id: i.item_id,
@@ -177,7 +174,6 @@ export default async function EventsPage({
   // Selected person (from ?person=): everything CURRENTLY out with them and not yet received, across
   // all time — not limited to the date range above, since "show me this FO's details" means their whole
   // open workload, not just what moved today.
-  const selectedPersonId = one(sp.person);
   const selectedPerson = selectedPersonId ? personById.get(selectedPersonId) : undefined;
   const personRows: PersonItemRow[] = selectedPerson
     ? items
@@ -186,8 +182,8 @@ export default async function EventsPage({
             i.current_holder === selectedPersonId && (AWAITING_RECEIPT as readonly string[]).includes(i.status),
         )
         .map((i) => {
-          const sendEvent = eventById.get(i.last_event_id);
-          const sentAtMs = sendEvent ? Date.parse(sendEvent.occurred_at) : NaN;
+          const sendEvent = lastOfAwaiting.get(i.last_event_id);
+          const sentAtMs = sendEvent ? eventTime(sendEvent) : NaN;
           const hoursOut = Number.isNaN(sentAtMs) ? null : Math.max(0, (now.getTime() - sentAtMs) / 3_600_000);
           return {
             item_id: i.item_id,

@@ -419,3 +419,9 @@ html[data-theme="light"] {
   size: A4;
   margin: 8mm;
 }
+/* Floating Home button (HomeButton.tsx): not on printed pages. */
+@media print {
+  .home-button {
+    display: none !important;
+  }
+}

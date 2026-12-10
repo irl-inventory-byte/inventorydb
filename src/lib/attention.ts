@@ -1,7 +1,9 @@
-import { LATE_AFTER_HOURS, computeDashboard } from "./dashboard";
+import { LATE_AFTER_HOURS, computeDashboard, lastMoveTimes, loadEventFacts, type EventFacts } from "./dashboard";
+import type { Store } from "./store";
 import { ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { Hub, Item, ItemEvent, Person, Status } from "./schema";
 import { formatIst } from "./time";
+import { lastEventsFor } from "./event-lookup";
 
 /**
  * Shared "Need attention" row builder for the standalone /attention page and its PDF download
@@ -15,7 +17,8 @@ import { formatIst } from "./time";
 export const TYPE_NAME: Record<string, string> = { sd_card: "SD card", rig: "Rig", mobile: "Mobile", power_bank: "Power bank" };
 
 /** A time as an IST date, e.g. "8 Oct 2026". */
-const istDay = (t: number) => new Date(t).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+const IST_DAY = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+const istDay = (t: number) => IST_DAY.format(new Date(t));
 
 const inventory = (params: Record<string, string>) => `/inventory?${new URLSearchParams(params)}`;
 
@@ -91,9 +94,19 @@ export function filterOptions<T extends { type: string; role: string; city: stri
   };
 }
 
+/** What buildAttentionReport needs from the event history: EventFacts plus each item's last_event_id row. */
+export interface AttentionFacts extends EventFacts {
+  byEventId: ReadonlyMap<string, ItemEvent>;
+}
+
+export async function loadAttentionFacts(store: Store, items: Item[], now: Date): Promise<AttentionFacts> {
+  const [facts, byEventId] = await Promise.all([loadEventFacts(store, now, 14), lastEventsFor(store, items)]);
+  return { ...facts, byEventId };
+}
+
 /** Everything needing attention right now, across every item type passed in. Pure, like computeDashboard. */
-export function buildAttentionReport(items: Item[], events: ItemEvent[], people: Person[], hubs: Hub[], now: Date): AttentionReport {
-  const d = computeDashboard(items, events, people, hubs, { hub: "", days: 14, now });
+export function buildAttentionReport(items: Item[], facts: AttentionFacts, people: Person[], hubs: Hub[], now: Date): AttentionReport {
+  const d = computeDashboard(items, facts, people, hubs, { hub: "", days: 14, now });
 
   const attention: AttentionItem[] = [];
   const attentionLate = new Map<string, Item[]>();
@@ -109,7 +122,7 @@ export function buildAttentionReport(items: Item[], events: ItemEvent[], people:
   }
   const personHub = new Map(people.map((p) => [p.person_id, p.hub]));
 
-  const eventById = new Map(events.map((e) => [e.event_id, e]));
+  const eventById = facts.byEventId;
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
   const senders = (list: Item[]) => {
     const count = new Map<string, number>();
@@ -124,11 +137,7 @@ export function buildAttentionReport(items: Item[], events: ItemEvent[], people:
     const shown = sorted.slice(0, 3).map(([who, c]) => `${who} (${c})`).join(", ");
     return sorted.length > 3 ? `${shown} +${sorted.length - 3} more` : shown;
   };
-  const lastMove = new Map<string, number>();
-  for (const e of events) {
-    const t = Date.parse(e.occurred_at);
-    if (!Number.isNaN(t) && t > (lastMove.get(e.item_id) ?? -Infinity)) lastMove.set(e.item_id, t);
-  }
+  const lastMove = lastMoveTimes(facts);
   const hoursOut = (i: Item) => {
     const t = lastMove.get(i.item_id) ?? Date.parse(i.updated_at);
     return Number.isNaN(t) ? 0 : Math.max(0, (now.getTime() - t) / 3_600_000);

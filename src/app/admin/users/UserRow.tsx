@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ROLE_LABELS } from "@/lib/labels";
 import type { AppUser, Person } from "@/lib/schema";
 import styles from "../admin.module.css";
@@ -20,6 +21,14 @@ export default function UserRow({
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const submit = () => formRef.current?.requestSubmit();
+  // The full person list (hundreds of names) is only put in the dropdown when it is about to open. Rendering
+  // it in every row made this page ~7 MB of HTML. Until then the row shows just its current choice.
+  const [showAll, setShowAll] = useState(false);
+  const openList = () => {
+    if (!showAll) flushSync(() => setShowAll(true));
+  };
+  const current = linkable.find((p) => p.person_id === user.person_id);
+  const options = showAll ? linkable : current ? [current] : [];
 
   return (
     <form ref={formRef} action={saveUser} className={styles.row}>
@@ -66,9 +75,16 @@ export default function UserRow({
         <option value="ic">Secondary: IC</option>
         {!isMe && <option value="admin">Secondary: Admin</option>}
       </select>
-      <select name="person" defaultValue={user.person_id} onChange={submit}>
+      <select
+        name="person"
+        defaultValue={current ? user.person_id : ""}
+        onChange={submit}
+        onPointerDown={openList}
+        onFocus={openList}
+        onKeyDown={openList}
+      >
         <option value="">Linked person: none</option>
-        {linkable.map((p) => (
+        {options.map((p) => (
           <option key={p.person_id} value={p.person_id}>
             {p.name} ({ROLE_LABELS[p.role]})
           </option>

@@ -1,8 +1,9 @@
 "use client";
 
-import Form from "next/form";
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMemo } from "react";
 import styles from "../../handover/form.module.css";
+import SearchSelect from "./SearchSelect";
 
 export interface FromFoOption {
   id: string;
@@ -11,39 +12,40 @@ export interface FromFoOption {
 }
 
 /**
- * The "From" picker at the top of Transfer between FOs: City then FO name, same two-step pattern as
- * the recipient picker below it. Unlike the recipient picker, choosing a name here reloads the page
- * (via a GET form to /ic/transfer?fromCity=&from=) because the server then has to compute that FO's
- * overdue items (lib/handover.ts has no client-reachable equivalent) — city alone only narrows the
- * Name dropdown client-side, same as FoNamePicker.
+ * The "From" picker at the top of Transfer between FOs: City, then the FO's name (type to search).
+ * Both reload the page (/ic/transfer?fromCity=&from=): the city fixes the "Send to" city below, and the
+ * FO's items are worked out on the server.
  */
 export default function FromFoPicker({
   fos,
+  cities: allCities,
   defaultCity,
   defaultFrom,
 }: {
+  /** Every active city (from the hubs list). */
+  cities: string[];
   fos: FromFoOption[];
   defaultCity: string;
   defaultFrom: string;
 }) {
-  const [city, setCity] = useState(defaultCity);
-  const [from, setFrom] = useState(defaultFrom);
+  const router = useRouter();
+  const city = defaultCity;
 
-  const cities = useMemo(() => [...new Set(fos.map((f) => f.city))].sort((a, b) => a.localeCompare(b)), [fos]);
-  const filtered = useMemo(() => fos.filter((f) => !city || f.city === city), [fos, city]);
+  const cities = allCities;
+  const filtered = useMemo(() => fos.filter((f) => f.city === city), [fos, city]);
+
+  const go = (params: Record<string, string>) =>
+    router.push(`/ic/transfer?${new URLSearchParams(Object.entries(params).filter(([, v]) => v))}`, { scroll: false });
 
   return (
-    <Form action="/ic/transfer" scroll={false} style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
       <select
-        name="fromCity"
         value={city}
-        onChange={(e) => {
-          setCity(e.target.value);
-          setFrom("");
-        }}
+        onChange={(e) => go({ fromCity: e.target.value })}
         aria-label="From city"
+        style={{ flex: "1 1 220px" }}
       >
-        <option value="">All cities</option>
+        <option value="">Select a city</option>
         {cities.map((c) => (
           <option key={c} value={c}>
             {c}
@@ -51,29 +53,24 @@ export default function FromFoPicker({
         ))}
       </select>
 
-      <select
-        name="from"
-        value={from}
-        onChange={(e) => {
-          setFrom(e.target.value);
-          e.currentTarget.form?.requestSubmit();
-        }}
-        disabled={!city}
-        aria-label="From field officer"
-      >
-        <option value="">{city ? "Select a field officer" : "Pick a city first"}</option>
-        {filtered.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.name}
-          </option>
-        ))}
-      </select>
+      <div style={{ flex: "1 1 260px" }}>
+        <SearchSelect
+          key={city}
+          name="from"
+          options={filtered}
+          value={defaultFrom}
+          onChange={(id) => id && go({ fromCity: city, from: id })}
+          placeholder={city ? "Type or pick a field officer" : "Pick a city first"}
+          disabled={!city}
+          ariaLabel="From field officer"
+        />
+      </div>
 
-      {defaultFrom && (
+      {(defaultFrom || defaultCity) && (
         <a href="/ic/transfer" className={styles.hint}>
           Clear
         </a>
       )}
-    </Form>
+    </div>
   );
 }

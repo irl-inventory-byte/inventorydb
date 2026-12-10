@@ -13,8 +13,9 @@ import { authConfig } from "./auth.config";
 // themselves were already made public (no requireRole), but this proxy runs BEFORE any route
 // handler and was still redirecting to /login first — removing requireRole alone couldn't fix it
 // without excluding the path here too.
+// docs/ (the same PDFs in public/docs/) is public too, so links in emails sent earlier still open.
 export default NextAuth(authConfig).auth;
 
 export const config = {
-  matcher: ["/((?!api/auth|api/docs|login|handover/ack|_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!api/auth|api/docs|docs/|login|handover/ack|_next/static|_next/image|favicon.ico).*)"],
 };

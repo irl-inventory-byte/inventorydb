@@ -1,5 +1,18 @@
 import { TABS, type Row, type TabName } from "../schema";
-import type { DeleteItemResult, TableBackend } from "./backend";
+import type {
+  CountDim,
+  DeleteItemResult,
+  EventCount,
+  EventFilter,
+  EventPage,
+  FieldBoardRow,
+  FoUseStats,
+  LatestOptions,
+  ReceiptPage,
+  ReceiptQuery,
+  TableBackend,
+} from "./backend";
+import { bumpDataVersion } from "./version";
 
 /**
  * Wraps a backend (Google Sheets) so the same tab is not downloaded again and again.
@@ -10,8 +23,15 @@ import type { DeleteItemResult, TableBackend } from "./backend";
  *   - a tab read in the last few seconds is reused (TTL_MS);
  *   - any write to a tab clears that tab's copy, so the next read is fresh.
  * Each caller gets its own copy of the rows, so nobody can change another caller's data.
+ *
+ * Older than TTL_MS, a kept copy is still returned AT ONCE and a fresh copy is fetched in the background
+ * ("stale while revalidate"). Supabase is far away (~0.3 s per request) and some tables need many requests,
+ * so waiting for that download made the first click after a quiet spell take 5–15 s. Only a copy older than
+ * MAX_STALE_MS (or a tab never read, or cleared by a write / invalidate) makes the caller wait.
+ * keepWarm() refreshes kept tabs on a timer, so even after a quiet hour the copies are at most a minute old.
  */
-const TTL_MS = 15_000; // a tab read in the last 15 s is reused; this server's own writes update it at once
+const TTL_MS = 15_000; // a copy younger than this is used as is; older ones are refreshed in the background
+const MAX_STALE_MS = 10 * 60_000; // older than this (e.g. the warm-up timer failed): wait for a fresh copy
 
 export class CachedBackend implements TableBackend {
   private cache = new Map<TabName, { at: number; rows: Row[] }>();
@@ -23,12 +43,18 @@ export class CachedBackend implements TableBackend {
         try {
           return await inner.deleteItemAndHistory!(itemId);
         } finally {
-          this.clear("items", "events");
+          this.clear("items", "events", "lost_notes", "lost_attachments");
         }
       };
     }
     // Pass straight through: it's already a small, targeted fetch, so there's nothing here worth
     // caching, and the whole point is to skip the full "events" tab entirely.
+    if (inner.queryEvents) this.queryEvents = (q) => inner.queryEvents!(q);
+    if (inner.countEvents) this.countEvents = (f, by) => inner.countEvents!(f, by);
+    if (inner.latestPerItem) this.latestPerItem = (f, opts) => inner.latestPerItem!(f, opts);
+    if (inner.foUse) this.foUse = (f, now) => inner.foUse!(f, now);
+    if (inner.fieldBoard) this.fieldBoard = (ids) => inner.fieldBoard!(ids);
+    if (inner.receipts) this.receipts = (q) => inner.receipts!(q);
     if (inner.getEventsByIds) {
       this.getEventsByIds = (ids: string[]) => inner.getEventsByIds!(ids);
     }
@@ -46,13 +72,27 @@ export class CachedBackend implements TableBackend {
 
   deleteItemAndHistory?: (itemId: string) => Promise<DeleteItemResult>;
   getEventsByIds?: (ids: string[]) => Promise<Row[]>;
+  queryEvents?: (q: EventPage) => Promise<Row[]>;
+  countEvents?: (f: EventFilter, by: readonly CountDim[]) => Promise<EventCount[]>;
+  latestPerItem?: (f: EventFilter, opts: LatestOptions) => Promise<Row[]>;
+  foUse?: (f: EventFilter, now: string) => Promise<FoUseStats[]>;
+  fieldBoard?: (rigIds: string[]) => Promise<FieldBoardRow[]>;
+  receipts?: (q: ReceiptQuery) => Promise<ReceiptPage>;
   deleteRow?: (tab: TabName, id: string) => Promise<void>;
 
   private clear(...tabs: TabName[]) {
+    bumpDataVersion();
     for (const t of tabs) {
       this.cache.delete(t);
       this.inFlight.delete(t);
     }
+  }
+
+  /** Drop every kept table (after switching databases). */
+  clearAll() {
+    bumpDataVersion();
+    this.cache.clear();
+    this.inFlight.clear();
   }
 
   /** Public version of clear(), for callers that need to force a fresh read (see backend.ts). */
@@ -60,7 +100,9 @@ export class CachedBackend implements TableBackend {
     this.clear(tab);
   }
 
-  private copy(rows: Row[]): Row[] {
+  private copy(rows: Row[], tab?: TabName): Row[] {
+    // Events are shared row objects (see SupabaseBackend.readAll): only the array is copied.
+    if (tab === "events") return rows.slice();
     return rows.map((r) => ({ ...r }));
   }
 
@@ -74,9 +116,41 @@ export class CachedBackend implements TableBackend {
   }
 
   async readAll(tab: TabName): Promise<Row[]> {
+    // The events table is never kept: at 5 lakh rows a day a copy would fill the memory. Pages use the
+    // targeted event reads above instead (a backend without them reads it whole, uncached).
+    if (tab === "events") return this.inner.readAll(tab);
     const hit = this.cache.get(tab);
-    if (hit && Date.now() - hit.at < TTL_MS) return this.copy(hit.rows);
+    const age = hit ? Date.now() - hit.at : Infinity;
+    if (hit && age < TTL_MS) return this.copy(hit.rows, tab);
+    if (hit && age < MAX_STALE_MS) {
+      this.refreshInBackground(tab);
+      return this.copy(hit.rows, tab);
+    }
+    return this.copy(await this.fetchTab(tab), tab);
+  }
 
+  /** Start a fresh download of a tab without waiting for it; a failure is logged and the old copy kept. */
+  private refreshInBackground(tab: TabName) {
+    if (this.inFlight.has(tab)) return;
+    this.fetchTab(tab).catch((err) => console.error(`[cache] background refresh of ${tab} failed:`, err));
+  }
+
+  /**
+   * Refresh every kept tab that is older than TTL_MS, every `everyMs`, so a visitor after a quiet spell
+   * still gets a recent copy at once. Safe to call more than once (only one timer runs).
+   */
+  keepWarm(everyMs = 60_000) {
+    if (this.warmTimer) return;
+    this.warmTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [tab, hit] of this.cache) if (now - hit.at >= TTL_MS) this.refreshInBackground(tab);
+    }, everyMs);
+    this.warmTimer.unref?.();
+  }
+  private warmTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** Download a tab (sharing a download already running) and keep the result. */
+  private fetchTab(tab: TabName): Promise<Row[]> {
     let pending = this.inFlight.get(tab);
     if (!pending) {
       pending = this.inner.readAll(tab).then(
@@ -95,36 +169,47 @@ export class CachedBackend implements TableBackend {
       );
       this.inFlight.set(tab, pending);
     }
-    return this.copy(await pending);
+    return pending;
   }
 
   // Writes go to the backend first. On success the cached copy is updated in place (write-through), so the
   // page shown right after a send, receive or correction does not download the whole tab again. If the
   // write fails, the copy is dropped and the next read is fresh.
   async append(tab: TabName, rows: Row[]) {
+    bumpDataVersion();
     try {
       await this.inner.append(tab, rows);
     } catch (err) {
       this.clear(tab);
       throw err;
     }
+    bumpDataVersion(); // again after the write, so nothing computed during it is reused
     const hit = this.cache.get(tab);
-    if (hit && !this.inFlight.has(tab)) hit.rows.push(...this.copy(rows));
-    else this.clear(tab);
+    if (!hit) {
+      this.clear(tab);
+      return;
+    }
+    // A download running now may or may not include this write: drop its result and keep the updated copy.
+    this.inFlight.delete(tab);
+    hit.rows.push(...this.copy(rows));
   }
 
   async upsert(tab: TabName, rows: Row[]) {
+    bumpDataVersion();
     try {
       await this.inner.upsert(tab, rows);
     } catch (err) {
       this.clear(tab);
       throw err;
     }
+    bumpDataVersion(); // again after the write, so nothing computed during it is reused
     const hit = this.cache.get(tab);
-    if (!hit || this.inFlight.has(tab)) {
+    if (!hit) {
       this.clear(tab);
       return;
     }
+    // A download running now may or may not include this write: drop its result and keep the updated copy.
+    this.inFlight.delete(tab);
     // Same rule as the backend: a row with a known key (first column) replaces it, others are added.
     const key = TABS[tab][0];
     const at = new Map(hit.rows.map((r, i) => [r[key], i]));

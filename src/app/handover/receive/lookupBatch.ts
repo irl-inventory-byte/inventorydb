@@ -22,7 +22,7 @@ export async function lookupBatch(raw: string): Promise<BatchLookupResult> {
   if (!batchId) return { ok: false, message: "Scan or paste a batch receipt first.", ids: [] };
 
   const store = handoverStoreFor(me.role);
-  const [events, items, hubs] = await Promise.all([store.list("events"), store.list("items"), store.list("hubs")]);
+  const [events, items, hubs] = await Promise.all([store.events({ batchIds: [batchId] }), store.list("items"), store.list("hubs")]);
   const summary = summarizeBatch(events, items, hubs, batchId);
   if (!summary) return { ok: false, message: `No batch found for "${batchId}".`, ids: [] };
 

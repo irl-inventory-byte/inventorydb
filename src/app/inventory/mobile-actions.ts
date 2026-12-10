@@ -1,6 +1,6 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { MOBILE_ADD_ROLES } from "@/lib/access";
@@ -20,7 +20,6 @@ import type { Item, ItemEvent } from "@/lib/schema";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
 
-const newId = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`;
 const NO_HUB = `No active hub named "${MOBILE_HUB_NAME}". Add it on the Hubs page first.`;
 const MOBILE_BULK_LIMIT = 200;
 

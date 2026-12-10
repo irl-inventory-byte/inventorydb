@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { fieldUsage, usageFilterOptions } from "../src/lib/field-usage";
 import { hourlyMoves } from "../src/lib/daily-moves";
 import type { Hub, Item, ItemEvent, Person } from "../src/lib/schema";
+import { storeWith } from "./test-store.js";
 
 const hub = (id: string, city = id): Hub => ({ hub_id: id, name: id, city, is_central: "false", active: "true", parent_hub: "" });
 const hubs = [hub("blr", "Bangalore"), hub("kdp", "Kadapa")];
@@ -37,7 +38,9 @@ const events = [
   // E: in Kadapa, never used
 ];
 
-const u = fieldUsage(items, events, hubs, people, range, {}, now);
+const store = await storeWith({ items, events });
+
+const u = await fieldUsage(store, items, hubs, people, range, {}, now);
 assert.deepEqual(u.used.map((r) => [r.item.item_id, r.uses, r.fieldDays, r.fos]), [["A", 2, 3, 2], ["B", 1, 2, 1]]);
 assert.deepEqual(u.never.map((r) => r.item.item_id), ["E", "C"], "never on field first, then oldest last use");
 assert.equal(u.never[1].lastUsed, "2026-09-01T10:00:00+05:30");
@@ -45,29 +48,29 @@ assert.equal(u.never[1].lastFo, "FO2");
 assert.equal(u.items, 4, "retired D hidden by default");
 assert.equal(u.totalUses, 3);
 
-const withOut = fieldUsage(items, events, hubs, people, range, { includeOut: true }, now);
+const withOut = await fieldUsage(store, items, hubs, people, range, { includeOut: true }, now);
 assert.ok(withOut.used.some((r) => r.item.item_id === "D"));
 
-const fo1 = fieldUsage(items, events, hubs, people, range, { person: "fo1" }, now);
+const fo1 = await fieldUsage(store, items, hubs, people, range, { person: "fo1" }, now);
 assert.deepEqual(fo1.used.map((r) => [r.item.item_id, r.uses]), [["A", 1], ["B", 1]]);
 
-const blr = fieldUsage(items, events, hubs, people, range, { city: "Bangalore" }, now);
+const blr = await fieldUsage(store, items, hubs, people, range, { city: "Bangalore" }, now);
 assert.deepEqual(blr.used.map((r) => r.item.item_id), [], "all FO check-outs were in Kadapa");
 assert.deepEqual(blr.never.map((r) => r.item.item_id).sort(), ["A", "B", "C"], "never-used uses home/current hub city");
 
 // Several FOs / cities at once
-const twoFos = fieldUsage(items, events, hubs, people, range, { person: ["fo1", "fo2"] }, now);
+const twoFos = await fieldUsage(store, items, hubs, people, range, { person: ["fo1", "fo2"] }, now);
 assert.deepEqual(twoFos.used.map((r) => [r.item.item_id, r.uses]), [["A", 2], ["B", 1]]);
-const twoCities = fieldUsage(items, events, hubs, people, range, { city: ["Bangalore", "Kadapa"] }, now);
+const twoCities = await fieldUsage(store, items, hubs, people, range, { city: ["Bangalore", "Kadapa"] }, now);
 assert.deepEqual(twoCities.used.map((r) => r.item.item_id), ["A", "B"]);
 
-const opts = usageFilterOptions(items, events, hubs, people);
+const opts = await usageFilterOptions(store, items, hubs, people);
 assert.deepEqual(opts.fos.map((f) => f.id), ["fo1", "fo2"]);
 assert.deepEqual(opts.cities, ["Bangalore", "Kadapa"]);
 assert.deepEqual(opts.models, ["Insta X3"]);
 
 // Hourly: India time hours, check-outs and receives only, inside the range
-const h = hourlyMoves(events, hubs, range, {}, people);
+const h = await hourlyMoves(store, hubs, range, {}, people);
 assert.equal(h.length, 24);
 assert.equal(h[10].sent, 3, "A, C(traveling), D at 10:00");
 assert.equal(h[10].received, 1);
@@ -75,17 +78,17 @@ assert.equal(h[9].sent, 1);
 assert.equal(h[9].received, 1);
 assert.equal(h[12].sent, 1);
 assert.equal(h.reduce((s, x) => s + x.sent + x.received, 0), 7, "September events are outside the range");
-const hf = hourlyMoves(events, hubs, range, { person: "fo2" }, people);
+const hf = await hourlyMoves(store, hubs, range, { person: "fo2" }, people);
 assert.equal(hf.reduce((s, x) => s + x.sent, 0), 1);
 
 // Several values in one filter (multi-select): either FO counts
-const both = hourlyMoves(events, hubs, range, { person: ["fo1", "fo2"] }, people);
+const both = await hourlyMoves(store, hubs, range, { person: ["fo1", "fo2"] }, people);
 assert.equal(both.reduce((s, x) => s + x.sent, 0), 4, "A twice, B, D");
-const listText = hourlyMoves(events, hubs, range, { person: "fo1,fo2" }, people);
+const listText = await hourlyMoves(store, hubs, range, { person: "fo1,fo2" }, people);
 assert.deepEqual(listText, both, "'a,b' text works like a list");
-const noCity = hourlyMoves(events, hubs, range, { city: ["Bangalore"] }, people);
+const noCity = await hourlyMoves(store, hubs, range, { city: ["Bangalore"] }, people);
 assert.equal(noCity.reduce((s, x) => s + x.sent + x.received, 0), 0);
-const anyCity = hourlyMoves(events, hubs, range, { city: ["Bangalore", "Kadapa"] }, people);
+const anyCity = await hourlyMoves(store, hubs, range, { city: ["Bangalore", "Kadapa"] }, people);
 assert.equal(anyCity.reduce((s, x) => s + x.sent + x.received, 0), 7);
 
 console.log("field usage + hourly: all checks passed");

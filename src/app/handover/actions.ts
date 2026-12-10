@@ -1,15 +1,18 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { actorOptions, allowedActors, defaultActor, displayName, resolveActor } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
+import { adminOnlyError } from "@/lib/admin-only-items";
 import {
   planHardwareOutcome,
   planReceive,
   planReceiveHeld,
+  AWAITING_RECEIVE,
+  type Sender,
   planSend,
   receivesHeld,
   type HandoverContext,
@@ -23,9 +26,26 @@ import { getStore } from "@/lib/store";
 import { peopleActingAs } from "@/lib/roles";
 import { istTimestamp } from "@/lib/time";
 
+/** For items waiting to be received: who sent each one (its latest send), so receipts read "Sender → Receiver". */
+async function sendersOf(targets: Item[]): Promise<Map<string, Sender>> {
+  const waiting = targets.filter((t) => AWAITING_RECEIVE.has(t.status) && t.last_event_id);
+  const out = new Map<string, Sender>();
+  if (!waiting.length) return out;
+  const events = await getStore().events({ eventIds: waiting.map((t) => t.last_event_id) });
+  for (const e of events) {
+    if (e.action !== "check_out") continue;
+    out.set(String(e.item_id), { id: String(e.from_id ?? ""), name: String(e.from_person ?? "") });
+  }
+  return out;
+}
+
 // The site's own address, used for the QR code link inside the archived PDF.
 // Exported so other handover-style flows (e.g. /ic/transfer) can archive + email a receipt the same way.
+// AUTH_URL (set to the published address in production, the preview address in development) comes first,
+// so links in receipt emails always point at this app on Replit.
 export async function siteUrl() {
+  const fixed = process.env.AUTH_URL?.trim().replace(/\/+$/, "");
+  if (fixed && /^https?:\/\//.test(fixed)) return fixed;
   const h = await headers();
   const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
   const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
@@ -106,6 +126,8 @@ export async function run(
 
   // Two spellings of the same card (SD-1 and sd-1) count once, and the stored serial is what gets used.
   const targets = [...new Map(ids.map((id) => [found.get(id)!.item_id, found.get(id)!])).values()];
+  const adminOnly = adminOnlyError(user.role, targets.map((t) => t.item_id));
+  if (adminOnly) redirect(go(path, { error: adminOnly }));
 
   // The sender's role decides the rig rules (an admin's email has no person row). A QC or hardware login acts
   // as QC / hardware even if the person it is linked to has another role in People.
@@ -122,7 +144,7 @@ export async function run(
       actorPersonId: actor,
       by: user.email ?? "unknown",
       now: istTimestamp(),
-      newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}`,
+      newId,
     },
   );
   if (plan.errors.length) redirect(go(path, { error: `${plan.errors.join(" ")} Nothing was saved.` }));
@@ -307,8 +329,11 @@ export async function sendCards(formData: FormData) {
     }),
     async (plan) => {
       // Save the rig QC change (QC result, back to QC pending, or repaired) with the handover.
-      if (qcRows.length) await getStore().appendRows("qc_checks", qcRows);
-      if (hwRows.length) await getStore().appendRows("hardware_updates", hwRows);
+      // Both at the same time: each is one round trip to Supabase.
+      await Promise.all([
+        qcRows.length ? getStore().appendRows("qc_checks", qcRows) : undefined,
+        hwRows.length ? getStore().appendRows("hardware_updates", hwRows) : undefined,
+      ]);
 
       // Save the receipt PDF to Drive and log it in the "Receipts" tab.
       // This runs after the page has redirected, so the user never waits for it,
@@ -465,9 +490,10 @@ export async function receiveCards(formData: FormData) {
     formData,
     "/handover/receive",
     // QC / hardware team: receive the rigs sent to them. Everyone else: take items into stock at a hub.
-    (targets, ctx) => {
-      if (receivesHeld(ctx.senderRole)) return planReceiveHeld(targets, { note }, ctx);
-      const plan = planReceive(targets, { hub, note, expected }, ctx);
+    async (targets, ctx) => {
+      const sentBy = await sendersOf(targets);
+      if (receivesHeld(ctx.senderRole)) return planReceiveHeld(targets, { note, sentBy }, ctx);
+      const plan = planReceive(targets, { hub, note, expected, sentBy }, ctx);
       if (!plan.errors.length) {
         const where = ctx.hubs.find((h) => h.hub_id === hub);
         const inBangalore = isBangalore(where);
@@ -487,7 +513,11 @@ export async function receiveCards(formData: FormData) {
       }
       return plan;
     },
-    (plan): Record<string, string> => (plan.mismatch ? { mismatch: plan.mismatch } : {}),
+    (plan): Record<string, string> => ({
+      ...(plan.mismatch ? { mismatch: plan.mismatch } : {}),
+      // So the page can show what was just received, from whom.
+      ...(plan.events[0]?.batch_id ? { batch: plan.events[0].batch_id } : {}),
+    }),
     async (plan) => {
       if (qcRows.length) await getStore().appendRows("qc_checks", qcRows);
 

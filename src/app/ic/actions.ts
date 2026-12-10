@@ -1,11 +1,12 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
+import { newId } from "@/lib/new-id";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { IC_TRANSFER_ROLES } from "@/lib/access";
 import { requireRole } from "@/lib/authz";
+import { adminOnlyError } from "@/lib/admin-only-items";
 import { planCorrection } from "@/lib/correction";
 import { planSend, type HandoverPlan } from "@/lib/handover";
 import { archiveReceipt } from "@/lib/receipt-archive";
@@ -107,6 +108,8 @@ export async function transferFoToFo(formData: FormData) {
   }
 
   const targets = [...new Map(ids.map((id) => [found.get(id)!.item_id, found.get(id)!])).values()];
+  const adminOnly = adminOnlyError(user.role, targets.map((t) => t.item_id));
+  if (adminOnly) redirect(go({ ferror: adminOnly }));
 
   const notWithFo = targets.filter((t) => t.status !== "with_fo").map((t) => `${t.item_id} (${t.status})`);
   if (notWithFo.length) {
@@ -119,8 +122,8 @@ export async function transferFoToFo(formData: FormData) {
 
   const recipientId = String(formData.get("recipient") ?? "");
   const recipient = people.find((p) => p.person_id === recipientId && p.active !== "false");
-  if (!recipient || recipient.role !== "fo") {
-    redirect(go({ ferror: "Choose the field officer (FO) you are moving these items to." }));
+  if (!recipient || (recipient.role !== "fo" && recipient.role !== "ifo")) {
+    redirect(go({ ferror: "Choose the field officer (FO or IFO) you are moving these items to." }));
   }
 
   const note = String(formData.get("note") ?? "").trim();
@@ -134,7 +137,7 @@ export async function transferFoToFo(formData: FormData) {
       people,
       by: user.email ?? "unknown",
       now: istTimestamp(),
-      newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}`,
+      newId,
     },
   );
   if (plan.errors.length) redirect(go({ ferror: `${plan.errors.join(" ")} Nothing was saved.` }));

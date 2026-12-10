@@ -8,10 +8,12 @@ import { formatIst } from "@/lib/time";
 import styles from "../admin/admin.module.css";
 import { markAudited } from "./actions";
 import BackLink from "../BackLink";
+import Pager, { pageOf } from "../Pager";
 
 const TYPE_NAME: Record<string, string> = { sd_card: "SD card", rig: "Rig", mobile: "Mobile" };
 const MIN_DAYS = 1;
 const FORM_ID = "audit-select-form";
+const PAGE_SIZE = 100; // rows per page; only one page is sent to the browser (the list had 1,200+ rows)
 
 /**
  * CITY / HUB AUDIT: every in-stock item (SD card, rig or mobile) with no status change (handover)
@@ -25,7 +27,7 @@ export default async function AuditPage({
 }) {
   // VIEW_ROLES minus "internal" — Internal doesn't get City / Hub Audit (per request); kept in sync
   // with the tile's own roles list on the home page (src/app/page.tsx).
-  const user = await requireRole(...VIEW_ROLES.filter((r) => r !== "internal"));
+  const user = await requireRole(...VIEW_ROLES.filter((r) => r !== "internal" && r !== "ic"));
   const sp = await searchParams;
   const q = one(sp.q).trim().toLowerCase();
   const city = one(sp.city);
@@ -37,9 +39,10 @@ export default async function AuditPage({
   const auditError = one(sp.error);
 
   const store = storeForAll(user.role);
-  const [items, events, hubs, audits] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
+  const items = await store.list("items");
+  // Each in-stock item's latest event (its last handover), not the whole history.
+  const [events, hubs, audits] = await Promise.all([
+    store.getEventsByIds(items.filter((i) => i.status === "in_stock").map((i) => i.last_event_id)),
     store.list("hubs"),
     store.list("audits"),
   ]);
@@ -75,6 +78,8 @@ export default async function AuditPage({
     if (!q) return true;
     return [u.item_id, u.hub, u.city].some((v) => (v ?? "").toLowerCase().includes(q));
   });
+
+  const shownPage = pageOf(shown, sp.page, PAGE_SIZE);
 
   const keep = (extra: Record<string, string>) =>
     `/audit?${new URLSearchParams({
@@ -206,7 +211,8 @@ export default async function AuditPage({
         <p className={styles.muted}>{typeFiltered.length ? "No items match." : "Every in-stock item has had activity in the last day."}</p>
       ) : (
         <form id={FORM_ID} action={markAudited}>
-          <input type="hidden" name="back" value={keep({})} />
+          <input type="hidden" name="back" value={keep(shownPage.page > 1 ? { page: String(shownPage.page) } : {})} />
+          <Pager path="/audit" params={sp} param="page" page={shownPage.page} pages={shownPage.pages} start={shownPage.start} shown={shownPage.rows.length} total={shownPage.total} />
           <div role="region" aria-label="City / hub audit" tabIndex={0} style={{ overflowX: "auto" }}>
             <table className={styles.table}>
               <thead>
@@ -223,7 +229,7 @@ export default async function AuditPage({
                 </tr>
               </thead>
               <tbody>
-                {shown.map((u) => (
+                {shownPage.rows.map((u) => (
                   <tr key={u.item_id}>
                     <td>
                       <input type="checkbox" name="ids" value={u.item_id} aria-label={`Select ${u.item_id} to audit`} />
@@ -245,6 +251,7 @@ export default async function AuditPage({
               </tbody>
             </table>
           </div>
+          <Pager path="/audit" params={sp} param="page" page={shownPage.page} pages={shownPage.pages} start={shownPage.start} shown={shownPage.rows.length} total={shownPage.total} />
           <div style={{ marginTop: 12 }}>
             <button type="submit">Mark selected as audited</button>
           </div>

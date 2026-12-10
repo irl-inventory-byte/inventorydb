@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Replit's preview runs the dev server behind a proxy on *.replit.dev, so allow those origins in dev.
+  allowedDevOrigins: ["**.replit.dev", "**.repl.co", "**.replit.app"],
   experimental: {
     // Next.js caches a visited dynamic page in the browser for a little while (30s by default) and can
     // reuse it for the NEXT dynamic navigation under some conditions. That's almost certainly why every
@@ -9,6 +11,10 @@ const nextConfig: NextConfig = {
     // cached dynamic page client-side — every click to /inventory/[id] always fetches fresh.
     staleTimes: {
       dynamic: 0,
+    },
+    // Travel Desk imports upload the whole Excel workbook (~0.6 MB today); the default limit is 1 MB.
+    serverActions: {
+      bodySizeLimit: "10mb",
     },
   },
 };

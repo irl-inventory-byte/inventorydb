@@ -1,5 +1,6 @@
 ﻿import assert from "node:assert/strict";
-import { computeDashboard, LATE_AFTER_HOURS } from "../src/lib/dashboard";
+import { computeDashboard as compute, loadEventFacts, LATE_AFTER_HOURS, type DashboardOptions } from "../src/lib/dashboard";
+import { storeWith } from "./test-store.js";
 import type { Hub, Item, ItemEvent, Person } from "../src/lib/schema";
 
 const hub = (id: string): Hub => ({ hub_id: id, name: id, city: id, is_central: "false", active: "true", parent_hub: "" });
@@ -16,6 +17,12 @@ const event = (id: string, item_id: string, over: Partial<ItemEvent> = {}): Item
 });
 const now = new Date("2026-09-25T12:00:00Z");
 
+// The dashboard with its event facts read from a store holding these items and events.
+async function computeDashboard(items: Item[], events: ItemEvent[], people: Person[], hubs: Hub[], opts: DashboardOptions) {
+  const store = await storeWith({ items, events });
+  return compute(items, await loadEventFacts(store, opts.now, opts.days, opts.endOffsetDays), people, hubs, opts);
+}
+
 const items = [
   item("A"),
   item("B", { status: "with_fo", current_hub: "kadapa", current_holder: "fo-ravi", last_event_id: "E1" }),
@@ -31,7 +38,7 @@ const events = [
   event("E5", "A", { action: "correct", status_after: "in_stock", hub: "bangalore", occurred_at: "2026-09-25T09:30:00Z" }),
 ];
 
-const d = computeDashboard(items, events, people, hubs, { hub: "", days: 7, now });
+const d = await computeDashboard(items, events, people, hubs, { hub: "", days: 7, now });
 
 assert.equal(d.total, 5);
 assert.equal(d.byStatus.in_stock, 1);
@@ -42,7 +49,7 @@ assert.equal(d.outCount, 3);
 
 // endOffsetDays shifts the activity window back without touching current-state numbers ("Yesterday" on Analytics).
 // E2 (check_out) occurred on the 24th; E4/E5 occurred on the 25th, which is "now".
-const yesterday = computeDashboard(items, events, people, hubs, { hub: "", days: 1, now, endOffsetDays: 1 });
+const yesterday = await computeDashboard(items, events, people, hubs, { hub: "", days: 1, now, endOffsetDays: 1 });
 assert.equal(yesterday.activity.length, 1);
 assert.equal(yesterday.activity[0].date, "2026-09-24");
 assert.equal(yesterday.activity[0].sent, 1);
@@ -61,19 +68,19 @@ assert.equal(d.usable, 4);
 assert.equal(d.utilization, 75); // 3 out of 4 usable cards
 assert.equal(d.waiting, 1); // card D, pending
 assert.equal(d.oldestWaitingDays, 0); // sent this morning
-assert.equal(computeDashboard(items, events, people, hubs, { hub: "empty", days: 7, now }).utilization, null); // no cards, no ratio
+assert.equal((await computeDashboard(items, events, people, hubs, { hub: "empty", days: 7, now })).utilization, null); // no cards, no ratio
 const traveling = [{ ...items[0], status: "traveling" as const, current_holder: "fo-ravi", last_event_id: "E4" }, ...items.slice(1)];
-const t = computeDashboard(traveling, events, people, hubs, { hub: "", days: 7, now });
+const t = await computeDashboard(traveling, events, people, hubs, { hub: "", days: 7, now });
 assert.equal(t.waiting, 2); // traveling cards count as waiting too
 assert.equal(t.utilization, 100); // 4 of 4 usable are out
 // A fleet where everything is lost has no usable cards, so no utilization figure.
 const allLost = items.map((i) => ({ ...i, status: "lost" as const }));
-assert.equal(computeDashboard(allLost, events, people, hubs, { hub: "", days: 7, now }).utilization, null);
+assert.equal((await computeDashboard(allLost, events, people, hubs, { hub: "", days: 7, now })).utilization, null);
 
 // "With internal" is a real status: counted in byStatus, in "out with someone", and in utilization, and
 // the holder shows under the typed name directly, since it has no row in People to look up.
 const internalCard = item("Z", { status: "with_internal", current_hub: "kadapa", current_holder: "Suresh Kumar", last_event_id: "E9" });
-const withInternal = computeDashboard([...items, internalCard], [...events, event("E9", "Z", { status_after: "with_internal", occurred_at: "2026-09-25T11:00:00Z" })], people, hubs, { hub: "", days: 7, now });
+const withInternal = await computeDashboard([...items, internalCard], [...events, event("E9", "Z", { status_after: "with_internal", occurred_at: "2026-09-25T11:00:00Z" })], people, hubs, { hub: "", days: 7, now });
 assert.equal(withInternal.byStatus.with_internal, 1);
 assert.equal(withInternal.outCount, 4); // the 3 already out, plus the internal card
 assert.ok(withInternal.holders.some((h) => h.person_id === "Suresh Kumar" && h.name === "Suresh Kumar" && h.role === ""));
@@ -102,7 +109,7 @@ const lateEvents = [
   event("L9", "R1", { occurred_at: hoursAgo(300) }), event("L10", "S1", { occurred_at: hoursAgo(900) }),
 ];
 const latePeople = [...people, person("ifo-amit", "ifo"), person("rig-s", "rig")];
-const lateDash = computeDashboard(lateItems, lateEvents, latePeople, hubs, { hub: "", days: 7, now });
+const lateDash = await computeDashboard(lateItems, lateEvents, latePeople, hubs, { hub: "", days: 7, now });
 const fo = lateDash.late.find((g) => g.kind === "fo")!;
 assert.deepEqual([fo.key, fo.label, fo.count], ["fo-ravi", "fo-ravi", 3]); // F1, F2 and the one 1 minute over. Not F3, not exactly at the limit
 assert.equal(Math.round(fo.oldestHours), 50);
@@ -114,14 +121,14 @@ assert.deepEqual([pend.key, pend.label, pend.count], ["kadapa", "kadapa", 1]); /
 assert.equal(lateDash.late.length, 3); // nothing for the rig team or for stock
 assert.equal(lateDash.lateCards, 5); // Ravi's 3, the IFO's 1, and the 1 sent to Kadapa
 assert.equal(Math.round(lateDash.oldestLateHours!), 50);
-assert.equal(computeDashboard([item("S3")], [], latePeople, hubs, { hub: "", days: 7, now }).lateCards, 0);
-assert.equal(computeDashboard([item("S3")], [], latePeople, hubs, { hub: "", days: 7, now }).oldestLateHours, null);
+assert.equal((await computeDashboard([item("S3")], [], latePeople, hubs, { hub: "", days: 7, now })).lateCards, 0);
+assert.equal((await computeDashboard([item("S3")], [], latePeople, hubs, { hub: "", days: 7, now })).oldestLateHours, null);
 assert.deepEqual(lateDash.late.map((g) => g.kind), ["fo", "ifo", "pending"]); // oldest first
 // A card with no recorded movement time cannot be judged, so it is not flagged.
-const noTime = computeDashboard([item("N1", { status: "with_fo", current_holder: "fo-ravi" })], [], latePeople, hubs, { hub: "", days: 7, now });
+const noTime = await computeDashboard([item("N1", { status: "with_fo", current_holder: "fo-ravi" })], [], latePeople, hubs, { hub: "", days: 7, now });
 assert.deepEqual(noTime.late, []);
 // Nothing out means nothing late.
-assert.deepEqual(computeDashboard([item("S2")], [], latePeople, hubs, { hub: "", days: 7, now }).late, []);
+assert.deepEqual((await computeDashboard([item("S2")], [], latePeople, hubs, { hub: "", days: 7, now })).late, []);
 
 // Holders: Ravi has 2, oldest 10 days. Pending is grouped by destination hub.
 assert.deepEqual(d.holders[0], { person_id: "fo-ravi", name: "fo-ravi", role: "fo", count: 2, oldestDays: 10 });
@@ -152,21 +159,21 @@ assert.deepEqual(d.inconsistencies.map((p) => p.item_id), ["A"]); // A's row doe
 // Days are India days. 20:00 UTC on the 24th is 1:30 am IST on the 25th, so it counts on the 25th,
 // whether it was saved as UTC ("Z") or as IST (+05:30).
 for (const at of ["2026-09-24T20:00:00Z", "2026-09-25T01:30:00+05:30"]) {
-  const ist = computeDashboard(items, [event("E9", "B", { occurred_at: at })], people, hubs, { hub: "", days: 7, now });
+  const ist = await computeDashboard(items, [event("E9", "B", { occurred_at: at })], people, hubs, { hub: "", days: 7, now });
   assert.equal(ist.activity[6].date, "2026-09-25");
   assert.equal(ist.activity[6].sent, 1);
   assert.equal(ist.activity[5].sent, 0);
 }
 
 // A scope of several hubs (a hub and the ones under it) counts them together.
-const both = computeDashboard(items, events, people, hubs, { hub: "", scope: ["bangalore", "kadapa"], days: 7, now });
+const both = await computeDashboard(items, events, people, hubs, { hub: "", scope: ["bangalore", "kadapa"], days: 7, now });
 assert.equal(both.total, 5);
-assert.equal(computeDashboard(items, events, people, hubs, { hub: "", scope: ["kadapa"], days: 7, now }).total, 3);
-assert.equal(computeDashboard(items, events, people, hubs, { hub: "", scope: ["empty"], days: 7, now }).total, 0);
+assert.equal((await computeDashboard(items, events, people, hubs, { hub: "", scope: ["kadapa"], days: 7, now })).total, 3);
+assert.equal((await computeDashboard(items, events, people, hubs, { hub: "", scope: ["empty"], days: 7, now })).total, 0);
 assert.equal(both.activity[6].sent, 1); // the day's send at Kadapa is inside the scope
 
 // Hub filter scopes current-state numbers and events.
-const k = computeDashboard(items, events, people, hubs, { hub: "kadapa", days: 7, now });
+const k = await computeDashboard(items, events, people, hubs, { hub: "kadapa", days: 7, now });
 assert.equal(k.total, 3);
 assert.equal(k.byStatus.in_stock, 0);
 assert.equal(k.activity[6].received, 0);

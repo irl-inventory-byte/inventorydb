@@ -55,7 +55,9 @@ export default async function PeoplePage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireRole("admin", "im");
+  const me = await requireRole("admin", "im", "ic");
+  // IC sees and adds FOs only.
+  const icOnly = me.role === "ic";
 
   const sp = await searchParams;
   const error = one(sp.error);
@@ -63,10 +65,11 @@ export default async function PeoplePage({
 
   const store = getStore();
 
-  const [people, allHubs] = await Promise.all([
+  const [allPeople, allHubs] = await Promise.all([
     store.list("people"),
     store.list("hubs"),
   ]);
+  const people = icOnly ? allPeople.filter((p) => p.role === "fo") : allPeople;
 
   // Active people still missing the (now required) mobile number.
   const missingMobile = people.filter(
@@ -198,7 +201,8 @@ export default async function PeoplePage({
         </p>
       )}
 
-      {/* Existing import feature. Its validation is separate. */}
+      {/* Existing import feature. Its validation is separate. Not for IC (FOs only, one at a time). */}
+      {!icOnly && (
       <details className={styles.details}>
         <summary>Bulk import from a spreadsheet</summary>
 
@@ -210,6 +214,7 @@ export default async function PeoplePage({
 
         <ImportForm />
       </details>
+      )}
 
       {/* ROLE AND CITY FILTERS: directly after Bulk import. */}
       <section
@@ -240,6 +245,7 @@ export default async function PeoplePage({
             gap: 14,
           }}
         >
+          {!icOnly && (
           <label style={filterLabelStyle}>
             <span style={{ fontWeight: 600 }}>Role</span>
 
@@ -258,6 +264,7 @@ export default async function PeoplePage({
               <option value="internal">Internal</option>
             </select>
           </label>
+          )}
 
           <label style={filterLabelStyle}>
             <span style={{ fontWeight: 600 }}>City</span>
@@ -335,11 +342,11 @@ export default async function PeoplePage({
 
         <select
           name="role"
-          defaultValue="im"
+          defaultValue={icOnly ? "fo" : "im"}
           aria-label="New person's role"
           required
         >
-          {Object.entries(ROLE_LABELS).map(([value, label]) => (
+          {Object.entries(ROLE_LABELS).filter(([value]) => !icOnly || value === "fo").map(([value, label]) => (
             <option key={value} value={value}>
               {label}
             </option>
@@ -436,6 +443,7 @@ export default async function PeoplePage({
                 <PersonRow
                   person={person}
                   hubs={editingHubs}
+                  foOnly={icOnly}
                 />
               </div>
             );

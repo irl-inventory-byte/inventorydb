@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { CSSProperties } from "react";
 import { displayName } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
-import { LATE_AFTER_HOURS, computeDashboard } from "@/lib/dashboard";
+import { LATE_AFTER_HOURS, computeDashboard, lastMoveTimes, loadEventFacts } from "@/lib/dashboard";
 import { buildHubTree, type HubNode } from "@/lib/hub-tree";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { STATUSES } from "@/lib/schema";
@@ -27,10 +27,15 @@ import { RIG_STATES, RIG_STATE_LABELS, rigState, type RigState } from "@/lib/rig
 import { NO_ACTIVITY_DAYS, RigMetrics } from "./rig-metrics";
 import { ackAvgResponseMinutes, ackByCity, ackByDay, ackByHour, ackByRole, formatResponseMinutes } from "@/lib/ack-stats";
 import AckChart from "./AckChart";
-import { inactiveRigs } from "@/lib/rig-metrics";
+import { inactiveRigs, loadRigFacts } from "@/lib/rig-metrics";
 import { getStore } from "@/lib/store";
+import { cachedRender } from "@/lib/page-cache";
+import { lastEventsFor } from "@/lib/event-lookup";
+import Pager, { pageOf } from "../Pager";
 import { MonthlyReportCard } from "./monthly-report";
-import { buildMonthlyReport, pickFilter } from "@/lib/monthly-report";
+import { TravelSummaryCard } from "./travel-summary";
+import { canUseTravelDesk, travelSummary } from "@/lib/travel";
+import { buildMonthlyReport, loadMonthlyFacts, pickFilter } from "@/lib/monthly-report";
 import type { Item } from "@/lib/schema";
 import { rigTeamHubs, productivityTeamHubs } from "@/lib/rig-hub";
 
@@ -70,7 +75,8 @@ function cardColorOf(raw: string): string {
 const days = (d: number | null) => (d === null ? "—" : d === 0 ? "today" : `${d}d`);
 
 /** A time as an IST date, e.g. "8 Oct 2026". */
-const istDay = (t: number) => new Date(t).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+const IST_DAY = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+const istDay = (t: number) => IST_DAY.format(new Date(t));
 
 // One row in the "Needs attention" table.
 interface Attention {
@@ -256,9 +262,37 @@ const HOURLY_KEYS = ["htype", "hperson", "hcity", "hrole", "hfrom", "hto"];
 const MOVE_KEYS = ["mtype", "mperson", "mcity", "mrole", "mfrom", "mto"];
 const TYPE_LABELS: Record<string, string> = { sd_card: "SD cards", rig: "Rigs", mobile: "Mobiles", power_bank: "Power Banks" };
 
-export default async function DashboardPage({ searchParams }: { searchParams: Record<string, string | string[] | undefined> | Promise<Record<string, string | string[] | undefined>> }) {
+type DashboardSearchParams = Record<string, string | string[] | undefined>;
+
+// How long a worked-out dashboard is reused (see lib/page-cache.ts). Anything saved in the app clears it at once.
+const DASHBOARD_CACHE_MS = 60_000;
+// Up to this old, a kept dashboard is still shown at once while a fresh one is worked out in the background
+// for the next visit. Older than this, the visitor waits for a fresh one (~0.5 s).
+const DASHBOARD_STALE_MS = 10 * 60_000;
+// Rows per page for the long tables (delay notes log, field usage "All" list).
+const NOTES_PAGE_SIZE = 50;
+const USAGE_PAGE_SIZE = 100;
+
+export default async function DashboardPage({ searchParams }: { searchParams: DashboardSearchParams | Promise<DashboardSearchParams> }) {
   const user = await requireRole();
   const sp = await searchParams;
+  // Everything the page depends on: who is looking (and in which role) and every filter in the URL.
+  const key = JSON.stringify([
+    "dashboard",
+    user.email ?? "",
+    user.name ?? "",
+    user.role,
+    user.primaryRole,
+    user.secondaryRole ?? "",
+    user.personId ?? "",
+    Object.entries(sp).sort(([a], [b]) => a.localeCompare(b)),
+  ]);
+  // Older than DASHBOARD_CACHE_MS: shown at once and worked out again in the background (see page-cache.ts).
+  return cachedRender(key, DASHBOARD_CACHE_MS, () => renderDashboard(user, sp), { staleMs: DASHBOARD_STALE_MS });
+}
+
+// Takes the login instead of reading it: it may run after the response, where cookies can't be read.
+async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp: DashboardSearchParams) {
   // Filter values: a multi-select sends ?x=a&x=b, links carry "a,b"; both are read as a list.
   const many = (k: string) => manyValues(sp[k] as string | string[] | undefined);
   const val = (k: string) => many(k).join(",");
@@ -285,7 +319,6 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   // before either is awaited, so they still run at the same time — this isn't a return to two round trips.
   const mainFetch = Promise.all([
     store.list("items"),
-    store.list("events"),
     store.list("people"),
     store.list("hubs"),
     showQc ? store.list("qc_checks") : Promise.resolve([] as QcCheck[]),
@@ -298,14 +331,28 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   ]);
   const reportFetch = Promise.all([
     reportStore.list("items"),
-    reportStore.list("events"),
     reportStore.list("qc_checks").catch(() => [] as QcCheck[]),
     reportStore.list("hardware_updates").catch(() => [] as HardwareUpdate[]),
   ]);
-  const [items, events, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
+  // Travel Desk summary: only for the travel desk team and admins.
+  const showTravel = canUseTravelDesk(user);
+  const travelFetch = showTravel
+    ? Promise.all([getStore().list("travel_bookings"), getStore().list("travel_expenses"), getStore().list("users")])
+    : null;
+  const [items, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
     await mainFetch;
-  const [allItems, allEvents, allQc, allHw] = await reportFetch;
+  const [allItems, allQc, allHw] = await reportFetch;
   const now = new Date();
+  const reportFilter = pickFilter((k) => one(sp[`r${k}`]) || undefined, now);
+  // What the page needs from the event history, read without loading it: counts and per-item lookups.
+  const [facts, rigFacts, reportFacts, eventByIdForRoutes] = await Promise.all([
+    loadEventFacts(store, now, 14),
+    showQc ? loadRigFacts(store, items.filter((i) => i.item_type === "rig"), people) : undefined,
+    loadMonthlyFacts(reportStore, reportFilter, hubs),
+    // Each item's latest event (item.last_event_id), read by id.
+    lastEventsFor(store, items),
+  ]);
+  const lastMove = lastMoveTimes(facts);
 
   // Admin-set override for the Broken tile's storage breakdown (see dashboard/actions.ts) — used
   // instead of the computed one when set, since broken cards often never had storage recorded.
@@ -335,10 +382,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   // Worked out twice on purpose: the first pass is free and tells us whether any rig is overdue at all, so
   // the reports table is only downloaded when it can change something. The second pass lets an audit report
   // count as activity, which takes a rig that has just been found off the list.
-  const overdue = rigView && showQc ? inactiveRigs(items, events, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS) : [];
+  const overdue = rigView && showQc ? inactiveRigs(items, lastMove, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS) : [];
   const rigReports = overdue.length ? await getStore().list("rig_reports").catch(() => []) : [];
   const unknownRigs = overdue.length
-    ? inactiveRigs(items, events, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS, rigReports)
+    ? inactiveRigs(items, lastMove, qcChecks, hardwareUpdates, now, NO_ACTIVITY_DAYS, rigReports)
     : [];
   const unknownHubCity = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name || h.hub_id).trim()]));
   const unknownItem = new Map(items.map((i) => [i.item_id, i]));
@@ -369,18 +416,37 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   // allItems/allEvents/allQc/allHw were already fetched above, alongside the main dashboard data.
   // Report filters: ?rfrom=2026-10-01&rto=2026-10-24&rperson=…&rcity=…&rtype=… (default: this month so far).
   const monthly = buildMonthlyReport({
-    filter: pickFilter((k) => one(sp[`r${k}`]) || undefined, now),
+    filter: reportFilter,
     items: allItems,
-    events: allEvents,
+    facts: reportFacts,
     hubs,
     people,
     qcChecks: allQc,
     hardwareUpdates: allHw,
   });
+  let travel = null;
+  const travelKeep: Record<string, string> = {};
+  if (travelFetch) {
+    const [tBookings, tExpenses, tUsers] = await travelFetch;
+    const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+    const tfrom = one(sp.tfrom) ?? "";
+    const tto = one(sp.tto) ?? "";
+    const personName = new Map(people.map((p) => [p.person_id, p.name || p.person_id]));
+    const bookerName = (v: string) => {
+      if (!v.includes("@")) return v.trim();
+      const u = tUsers.find((x) => x.email.toLowerCase() === v.toLowerCase());
+      return (u?.person_id && personName.get(u.person_id)) || v.split("@")[0];
+    };
+    travel = travelSummary(tBookings, tExpenses, personName, bookerName, DAY.test(tfrom) ? tfrom : "", DAY.test(tto) ? tto : "");
+    for (const [k, v] of Object.entries(sp)) {
+      const s = one(v as string | string[] | undefined);
+      if (s && k !== "tfrom" && k !== "tto") travelKeep[k] = s;
+    }
+  }
   const reportKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole"]) if (one(sp[k])) reportKeep[k] = one(sp[k]);
 
-  const d = computeDashboard(items, events, people, hubs, { hub: "", days: 14, now });
+  const d = computeDashboard(items, facts, people, hubs, { hub: "", days: 14, now });
   // The hubs table has a stray "Internal team" row from an old import whose hub_id doesn't round-trip
   // through the URL cleanly (clicking it 404s at /dashboard/hub/[id]). Drop that broken row from the
   // tree, and add a clean "Internal" node in its place, built from items by status (with_internal)
@@ -468,7 +534,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   // viewer couldn't picture the move — this pairs origin and destination into one readable row instead.
   // City names are shortened when long so the "City A → City B" row still fits on one line; the full
   // names are kept in the link's title (hover) and in the filtered inventory it opens.
-  const eventByIdForRoutes = new Map(events.map((e) => [e.event_id, e]));
+  // Only each item's latest event is ever looked up here: keeping just those is much cheaper than a map of
+  // the whole history (~350K rows).
   const shortCity = (name: string) => (name.length > 10 ? `${name.slice(0, 8)}…` : name);
   const routesFor = (status: Status | Status[]) => {
     const wanted = new Set<string>(Array.isArray(status) ? status : [status]);
@@ -1110,7 +1177,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   const personHub = new Map(people.map((p) => [p.person_id, p.hub]));
 
   // Who sent the items: the sender on each item's latest handover. Several senders → the most items first.
-  const eventById = new Map(events.map((e) => [e.event_id, e]));
+  const eventById = eventByIdForRoutes; // same lookups: each item's latest event
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
   const senders = (list: typeof items) => {
     const count = new Map<string, number>();
@@ -1126,11 +1193,6 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
     return sorted.length > 3 ? `${shown} +${sorted.length - 3} more` : shown;
   };
   // Hours since each item's last movement (send, receive, correction), as in the LATE_AFTER_HOURS rule.
-  const lastMove = new Map<string, number>();
-  for (const e of events) {
-    const t = Date.parse(e.occurred_at);
-    if (!Number.isNaN(t) && t > (lastMove.get(e.item_id) ?? -Infinity)) lastMove.set(e.item_id, t);
-  }
   const hoursOut = (i: (typeof items)[number]) => {
     const t = lastMove.get(i.item_id) ?? Date.parse(i.updated_at);
     return Number.isNaN(t) ? 0 : Math.max(0, (now.getTime() - t) / 3_600_000);
@@ -1313,18 +1375,17 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   // delayNoteLog is already newest-first, so the first one seen per item wins.
   const latestNoteByItem = new Map<string, (typeof delayNoteLog)[number]>();
   for (const note of delayNoteLog) if (!latestNoteByItem.has(note.item_id)) latestNoteByItem.set(note.item_id, note);
+  // Only one page of the notes log is sent to the browser (it had 1,000+ rows).
+  const notesPage = pageOf(delayNoteLog, sp.dnpage, NOTES_PAGE_SIZE);
   // "Moved per day" and "Moved per hour of day": each has its own Items, Person, City and Role filters, and
   // several values can be ticked in each (?mperson=a&mperson=b, kept in links as "a,b"). Items: empty = all
   // the types this login can see. Default range: the last 14 days.
   const typeOptions = allowedTypes(user.role).map((t) => ({ id: t as string, label: TYPE_LABELS[t] ?? t }));
   const pickTypes = (k: string) => many(k).filter((t) => typeOptions.some((o) => o.id === t));
-  const eventsByTypes = new Map<string, Promise<typeof events>>();
-  const eventsFor = (chosen: string[]) => {
+  // The store limited to the chosen item types (empty = every type this login can see).
+  const storeForChosen = (chosen: string[]) => {
     const list = chosen.length ? chosen : typeOptions.map((t) => t.id);
-    const key = [...list].sort().join(",");
-    if (list.length === 1 && list[0] === type) return Promise.resolve(events);
-    if (!eventsByTypes.has(key)) eventsByTypes.set(key, getStore().forTypes(list).list("events"));
-    return eventsByTypes.get(key)!;
+    return list.length === 1 && list[0] === type ? store : getStore().forTypes(list);
   };
   const typesTitle = (chosen: string[]) =>
     chosen.length === 0 || chosen.length === typeOptions.length
@@ -1343,27 +1404,39 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
   const hourRole = many("hrole");
   const hourRange = pickRange(one(sp.hfrom), one(sp.hto), now, 14);
 
-  // Independent reads, fetched together instead of one after the other.
-  const [moveEvents, hourEvents] = await Promise.all([eventsFor(moveTypes), eventsFor(hourTypes)]);
-
-  const movedDays = dailyMoves(moveEvents, hubs, moveRange, { person: movePerson, city: moveCity, role: moveRole }, people);
-  const moveOptions = moveFilterOptions(moveEvents, hubs, people, moveRange);
-  const moveKeep: Record<string, string> = {};
-  for (const k of ["type", "acity", "arole", "empty", ...EXTRA_KEYS]) if (val(k)) moveKeep[k] = val(k);
-
   // Field usage (most / least / never used on field): ?ufrom=&uto=&ucity=&uperson=&umodel=&uout=1. Default: last 30 days.
   const usageRange = pickRange(one(sp.ufrom), one(sp.uto), now, 30, 366);
   const usageCity = many("ucity");
   const usagePerson = many("uperson");
   const usageModel = many("umodel");
   const usageOut = one(sp.uout) === "1";
-  const usage = fieldUsage(items, events, hubs, people, usageRange, { city: usageCity, person: usagePerson, model: usageModel, includeOut: usageOut }, now);
-  const usageOptions = usageFilterOptions(items, events, hubs, people);
+
+  // Independent reads (all counted in the database), fetched together instead of one after the other.
+  const moveStore = storeForChosen(moveTypes);
+  const hourStore = storeForChosen(hourTypes);
+  const pbSelected = powerBankView ? one(sp.pb) : "";
+  // Both charts offer the same filter choices when they show the same items and days (the default): count once.
+  const moveOptionsRead = moveFilterOptions(moveStore, hubs, people, moveRange);
+  const sameChoices =
+    [...moveTypes].sort().join() === [...hourTypes].sort().join() &&
+    moveRange.from === hourRange.from &&
+    moveRange.to === hourRange.to;
+  const [movedDays, moveOptions, movedHours, hourOptions, usage, usageOptions, pbEvents] = await Promise.all([
+    dailyMoves(moveStore, hubs, moveRange, { person: movePerson, city: moveCity, role: moveRole }, people),
+    moveOptionsRead,
+    hourlyMoves(hourStore, hubs, hourRange, { person: hourPerson, city: hourCity, role: hourRole }, people),
+    sameChoices ? moveOptionsRead : moveFilterOptions(hourStore, hubs, people, hourRange),
+    fieldUsage(store, items, hubs, people, usageRange, { city: usageCity, person: usagePerson, model: usageModel, includeOut: usageOut }, now),
+    usageFilterOptions(store, items, hubs, people),
+    // Power bank view: the chosen power bank's history, oldest first.
+    pbSelected ? store.events({ itemIds: [pbSelected], byTime: true }) : Promise.resolve([]),
+  ]);
+  const moveKeep: Record<string, string> = {};
+  for (const k of ["type", "acity", "arole", "empty", ...EXTRA_KEYS]) if (val(k)) moveKeep[k] = val(k);
+
   const usageKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole", ...MOVE_KEYS, ...HOURLY_KEYS]) if (val(k)) usageKeep[k] = val(k);
 
-  const movedHours = hourlyMoves(hourEvents, hubs, hourRange, { person: hourPerson, city: hourCity, role: hourRole }, people);
-  const hourOptions = moveFilterOptions(hourEvents, hubs, people, hourRange);
   const hourKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole", ...MOVE_KEYS, "ufrom", "uto", "ucity", "uperson", "umodel", "uout"])
     if (val(k)) hourKeep[k] = val(k);
@@ -1481,6 +1554,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
           <Link href="/dashboard/analytics" className={styles.tab}>
             Analytics
           </Link>
+          <Link href="/dashboard/headcount" className={styles.tab}>
+            Headcount
+          </Link>
           <Link href="/dashboard/events" className={styles.tab}>
             Events
           </Link>
@@ -1502,6 +1578,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
               Hubs
             </Link>
           )}
+          <Link href="/dashboard/hub-overview" className={styles.tab}>
+            Hub overview
+          </Link>
           <Link href="/" className={styles.tab}>
             Home
           </Link>
@@ -1893,6 +1972,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
           types={[...allowedTypes(user.role)]}
         />
 
+        {travel && <TravelSummaryCard s={travel} keep={travelKeep} />}
+
         {rigView && showQc && (
           <section className={styles.card} id="unknown" aria-label="Rig audit" style={{ minWidth: 0, scrollMarginTop: 16 }}>
             <div className={styles.sectionHead}>
@@ -1988,7 +2069,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
         {showQc && (
           <RigMetrics
             items={items}
-            events={events}
+            rigFacts={rigFacts!}
             people={people}
             users={users}
             hubs={hubs}
@@ -1999,6 +2080,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
             qcTo={qcTo}
             qcKeep={qcKeep}
             sanKeep={sanKeep}
+            params={sp}
           />
         )}
 
@@ -2072,10 +2154,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
             const selectedId = one(sp.pb);
             const selected = selectedId ? pbItems.find((i) => i.item_id === selectedId) : undefined;
             const pbHistory = selected
-              ? events
-                  .filter((e) => e.item_id === selected.item_id)
-                  .slice()
-                  .sort((a, b) => Date.parse(a.occurred_at || "0") - Date.parse(b.occurred_at || "0"))
+              ? pbEvents
               : [];
             return (
               <section className={styles.card} aria-label="Power bank history" id="pb-history">
@@ -2223,6 +2302,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
           hubNames={new Map(hubs.map((h) => [h.hub_id, h.name]))}
           keep={usageKeep}
           now={now}
+          allPageRaw={sp.fupage}
+          allPageSize={USAGE_PAGE_SIZE}
+          params={sp}
         />
 
         <div style={{ display: "grid", gap: 20 }}>
@@ -2492,8 +2574,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
             {/* DELAY NOTES LOG — every note saved above (against an individual delayed item), in its own
                 table: Date, Item type, Item ID, Person, With whom, Note. Newest first. */}
             {delayNoteLog.length > 0 && (
-              <div style={{ marginTop: 24, paddingTop: 20, borderTop: "1px solid var(--border)" }}>
+              <div id="delay-notes" style={{ marginTop: 24, paddingTop: 20, borderTop: "1px solid var(--border)", scrollMarginTop: 80 }}>
                 <h3 style={{ margin: "0 0 10px" }}>Delay notes ({delayNoteLog.length})</h3>
+                <Pager path="/dashboard" params={sp} param="dnpage" anchor="delay-notes" page={notesPage.page} pages={notesPage.pages} start={notesPage.start} shown={notesPage.rows.length} total={notesPage.total} />
                 <div
                   className={styles.tableScroll}
                   role="region"
@@ -2512,7 +2595,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Re
                       </tr>
                     </thead>
                     <tbody>
-                      {delayNoteLog.map((note) => (
+                      {notesPage.rows.map((note) => (
                         <tr key={note.note_id}>
                           <td>{note.recorded_at ? formatIst(note.recorded_at) : "—"}</td>
                           <td>{note.item_type || "—"}</td>

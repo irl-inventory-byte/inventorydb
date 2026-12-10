@@ -1,3 +1,4 @@
+import { googlePrivateKey } from "./google-key";
 import { google } from "googleapis";
 
 /**
@@ -189,7 +190,7 @@ export async function loadMobileSheet(): Promise<{ records: MobileRecord[]; info
 
   const auth = new google.auth.JWT({
     email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-    key: (process.env.GOOGLE_PRIVATE_KEY ?? "").replace(/\\n/g, "\n"),
+    key: googlePrivateKey(),
     scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
   });
   const api = google.sheets({ version: "v4", auth });

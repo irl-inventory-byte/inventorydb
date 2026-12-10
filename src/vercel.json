@@ -1,8 +1,0 @@
-{
-  "functions": {
-    "src/app/**/*.{ts,tsx}": {
-      "memory": 3009,
-      "maxDuration": 60
-    }
-  }
-}

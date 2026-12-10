@@ -23,7 +23,11 @@ export default async function DeleteItemPage({
   const store = getStore();
   // getItemFresh, not getItem: a stale per-instance cache must never make a just-added item look like
   // it doesn't exist (see lib/store/store.ts and backend.ts for why).
-  const item = await store.getItemFresh(id);
+  let decoded = id;
+  try {
+    decoded = decodeURIComponent(id); // ids with a space ("IC 443") can arrive still encoded
+  } catch {}
+  const item = (await store.getItemFresh(id)) ?? (decoded !== id ? await store.getItemFresh(decoded) : undefined);
 
   if (!item) {
     notFound();

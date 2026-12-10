@@ -1,6 +1,8 @@
 import { findInconsistencies, type Inconsistency } from "./consistency";
-import { istDate } from "./time";
+import { istDate, istTimestamp, eventTime } from "./time";
 import { OUT_STATUSES, STATUSES, type Hub, type Item, type ItemEvent, type Person, type Role, type Status } from "./schema";
+import type { EventCount } from "./store/backend";
+import type { Store } from "./store";
 
 export interface DashboardOptions {
   hub: string; // hub_id to scope current-state numbers to, "" for all hubs
@@ -85,10 +87,48 @@ const DAY = 86_400_000;
 const dateKey = istDate;
 const oldest = (days: (number | null)[]) => days.reduce<number | null>((m, d) => (d === null ? m : m === null || d > m ? d : m), null);
 
-/** All dashboard numbers, computed from the sheet rows. Pure, so it can be tested without a browser. */
+/**
+ * What the dashboards need from the event history, read without loading it (see loadEventFacts):
+ * each item's newest event by time and by insertion order, and handovers counted per IST day, action and hub.
+ */
+export interface EventFacts {
+  lastByTime: ReadonlyMap<string, ItemEvent>;
+  lastBySeq: ReadonlyMap<string, ItemEvent>;
+  /** check_out / receive / correct / reassign_home_hub counts by day, action and hub, since `activitySince` */
+  activity: EventCount[];
+}
+
+export const ACTIVITY_ACTIONS = ["check_out", "receive", "correct", "reassign_home_hub"];
+
+/** The first instant the activity chart can show: a day before its oldest bucket (bucket days are IST). */
+export function activitySince(now: Date, days: number, endOffsetDays = 0): string {
+  return istTimestamp(new Date(now.getTime() - (days + endOffsetDays + 1) * DAY));
+}
+
+/** Reads EventFacts for an activity window of `days` days (ending `endOffsetDays` days ago). */
+export async function loadEventFacts(store: Store, now: Date, days: number, endOffsetDays = 0): Promise<EventFacts> {
+  const [lastByTime, lastBySeq, activity] = await Promise.all([
+    store.latestPerItem({}, { by: "time" }),
+    store.latestPerItem({}, { by: "seq" }),
+    store.countEvents({ since: activitySince(now, days, endOffsetDays), actions: ACTIVITY_ACTIONS }, ["day", "action", "hub"]),
+  ]);
+  return { lastByTime, lastBySeq, activity };
+}
+
+/** Each item's last movement time (ms), from EventFacts.lastByTime. */
+export function lastMoveTimes(facts: Pick<EventFacts, "lastByTime">): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [id, e] of facts.lastByTime) {
+    const t = eventTime(e);
+    if (!Number.isNaN(t)) out.set(id, t);
+  }
+  return out;
+}
+
+/** All dashboard numbers, computed from the rows. Pure, so it can be tested without a browser. */
 export function computeDashboard(
   items: Item[],
-  events: ItemEvent[],
+  facts: EventFacts,
   people: Person[],
   hubs: Hub[],
   opts: DashboardOptions,
@@ -99,11 +139,9 @@ export function computeDashboard(
   const personById = new Map(people.map((p) => [p.person_id, p]));
 
   // Most recent event time per card, used for "how long has it been out".
-  const lastAt = new Map<string, number>();
-  for (const e of events) {
-    const t = Date.parse(e.occurred_at);
-    if (!Number.isNaN(t) && t > (lastAt.get(e.item_id) ?? -Infinity)) lastAt.set(e.item_id, t);
-  }
+  // Also notes which cards have any history at all (withEvents below), in the same pass.
+  const lastAt = lastMoveTimes(facts);
+  const withEvents = facts.lastBySeq;
   const ageDays = (item: Item): number | null => {
     const t = lastAt.get(item.item_id) ?? Date.parse(item.updated_at);
     return Number.isNaN(t) ? null : Math.max(0, Math.floor((opts.now.getTime() - t) / DAY));
@@ -181,14 +219,14 @@ export function computeDashboard(
     activity.push(day);
     index.set(day.date, day);
   }
-  for (const e of events) {
-    if (inScope && !inScope.has(e.hub)) continue;
-    const at = Date.parse(e.occurred_at);
-    const day = Number.isNaN(at) ? undefined : index.get(dateKey(new Date(at)));
+  // facts.activity is counted from a day before the oldest bucket; days outside the window are skipped here.
+  for (const c of facts.activity) {
+    if (inScope && !inScope.has(c.hub)) continue;
+    const day = index.get(c.day);
     if (!day) continue;
-    if (e.action === "check_out") day.sent++;
-    else if (e.action === "receive") day.received++;
-    else if (e.action === "correct" || e.action === "reassign_home_hub") day.corrected++;
+    if (c.action === "check_out") day.sent += c.n;
+    else if (c.action === "receive") day.received += c.n;
+    else if (c.action === "correct" || c.action === "reassign_home_hub") day.corrected += c.n;
   }
 
   // Management numbers. Lost, damaged and retired cards are not part of the usable fleet, so they don't
@@ -213,7 +251,6 @@ export function computeDashboard(
   }
   const late = [...lateMap.values()].sort((a, b) => b.oldestHours - a.oldestHours);
 
-  const withEvents = new Set(events.map((e) => e.item_id));
   return {
     total: scoped.length,
     byStatus,
@@ -231,6 +268,6 @@ export function computeDashboard(
     late,
     activity,
     noHistory: scoped.filter((i) => !withEvents.has(i.item_id)).length,
-    inconsistencies: findInconsistencies(items, events),
+    inconsistencies: findInconsistencies(items, facts.lastBySeq),
   };
 }

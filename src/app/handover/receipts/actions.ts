@@ -58,7 +58,7 @@ export async function updateReceiptNote(formData: FormData) {
   if (!batchId) redirect(backUrl(formData, { error: "Missing receipt." }));
 
   const store = getStore();
-  const events = (await store.list("events")).filter((e) => e.batch_id === batchId);
+  const events = await store.events({ batchIds: [batchId] });
   if (events.length === 0) {
     redirect(backUrl(formData, { error: `Receipt ${batchId} was not found.` }));
   }

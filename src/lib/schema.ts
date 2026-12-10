@@ -197,6 +197,86 @@ export const TABS = {
     "address",
     "recorded_at",
   ],
+  // Travel Desk (src/app/travel): one row per booking made for an IFO's trip or stay, with the kit they
+  // carried. Amounts are rupees; the kit columns are counts ("" = none).
+  travel_bookings: [
+    "booking_id",
+    "booking_date",
+    "booked_by",
+    "from_place",
+    "to_place",
+    "travel_stay",
+    "mode",
+    "amount",
+    "sent_through",
+    "ifo",
+    "baggage_addon",
+    "sd_card",
+    "rigs",
+    "power_bank",
+    "ethernet",
+    "apple_adapter",
+    "android",
+    "note",
+    "recorded_at",
+    "recorded_by",
+    "recorded_by_name",
+  ],
+  // Travel Desk: any other spend (wallet top-ups, extra charges...), by where it was paid from.
+  travel_expenses: [
+    "expense_id",
+    "expense_date",
+    "sent_through",
+    "amount",
+    "ifo",
+    "note",
+    "recorded_at",
+    "recorded_by",
+    "recorded_by_name",
+  ],
+  // Hub Overview photos uploaded by IMs / admins: one row per photo of a room at a city's hub.
+  hub_photos: ["photo_id", "city", "room", "photo", "recorded_at", "recorded_by", "recorded_by_name"],
+  // QC checker tracker: one row per booking of rigs for an FO (Ops books → QC prepares → IM issues).
+  // Every *_at is an IST timestamp and every *_by the name of who did that step ("" = not done yet).
+  qc_tracker: [
+    "booking_id",
+    "hub",
+    "fo_id",
+    "fo_name",
+    "fo_phone",
+    "rigs",
+    "kit",
+    "note",
+    "report_at",
+    "business_at",
+    "late_booking",
+    "created_at",
+    "created_by",
+    "created_by_name",
+    "rig_ids",
+    "prep_at",
+    "prep_by",
+    "ready_at",
+    "ready_by",
+    "reported_at",
+    "reported_by",
+    "hand_at",
+    "hand_by",
+    "issued_at",
+    "issued_by",
+    "issue_batch",
+    "exit_at",
+    "exit_by",
+    "leave_at",
+    "leave_by",
+    "cancel_at",
+    "cancel_by",
+    "cancel_reason",
+    "edit_count",
+    "edit_reason",
+    "edit_at",
+    "updated_at",
+  ],
 } as const;
 
 export type TabName = keyof typeof TABS;
@@ -471,6 +551,93 @@ export interface DelayNote extends Row {
   recorded_by_name: string;
 }
 
+export interface TravelBooking extends Row {
+  booking_id: string;
+  booking_date: string;
+  booked_by: string;
+  from_place: string;
+  to_place: string;
+  travel_stay: string;
+  mode: string;
+  amount: string;
+  sent_through: string;
+  ifo: string;
+  baggage_addon: string;
+  sd_card: string;
+  rigs: string;
+  power_bank: string;
+  ethernet: string;
+  apple_adapter: string;
+  android: string;
+  note: string;
+  recorded_at: string;
+  recorded_by: string;
+  recorded_by_name: string;
+}
+
+export interface HubPhoto extends Row {
+  photo_id: string;
+  city: string; // the hub city as shown on Hub Overview
+  room: string; // e.g. "Kitchen"
+  photo: string; // JPEG as a data: URL (shrunk in the browser)
+  recorded_at: string;
+  recorded_by: string; // login email
+  recorded_by_name: string;
+}
+
+export interface QcBooking extends Row {
+  booking_id: string;
+  hub: string;
+  fo_id: string;
+  fo_name: string;
+  fo_phone: string;
+  rigs: string;
+  /** Kit counts joined by ";" in KIT_PER_RIG order; blank = per-rig default. */
+  kit: string;
+  note: string;
+  report_at: string;
+  business_at: string;
+  late_booking: string;
+  created_at: string;
+  created_by: string;
+  created_by_name: string;
+  rig_ids: string;
+  prep_at: string;
+  prep_by: string;
+  ready_at: string;
+  ready_by: string;
+  reported_at: string;
+  reported_by: string;
+  hand_at: string;
+  hand_by: string;
+  issued_at: string;
+  issued_by: string;
+  issue_batch: string;
+  exit_at: string;
+  exit_by: string;
+  leave_at: string;
+  leave_by: string;
+  cancel_at: string;
+  cancel_by: string;
+  cancel_reason: string;
+  edit_count: string;
+  edit_reason: string;
+  edit_at: string;
+  updated_at: string;
+}
+
+export interface TravelExpense extends Row {
+  expense_id: string;
+  expense_date: string;
+  sent_through: string;
+  amount: string;
+  ifo: string;
+  note: string;
+  recorded_at: string;
+  recorded_by: string;
+  recorded_by_name: string;
+}
+
 export interface LoginLocation extends Row {
   login_location_id: string;
   email: string;
@@ -503,4 +670,8 @@ export interface TabRows {
   attention_notes: AttentionNote;
   delay_notes: DelayNote;
   login_locations: LoginLocation;
+  travel_bookings: TravelBooking;
+  travel_expenses: TravelExpense;
+  hub_photos: HubPhoto;
+  qc_tracker: QcBooking;
 }

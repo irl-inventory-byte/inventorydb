@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
-import type { ItemEvent, Role } from "@/lib/schema";
+import type { Role } from "@/lib/schema";
+import type { ReceiptQuery } from "@/lib/store/backend";
 import { VIEW_ROLES, storeForAll } from "@/lib/access";
-import { formatIst, istDate } from "@/lib/time";
+import { formatIst } from "@/lib/time";
 import styles from "../../admin/admin.module.css";
 import { deleteReceipt, restoreReceipt, updateReceiptNote } from "./actions";
 
@@ -63,8 +64,7 @@ export default async function ReceiptsPage({
   const requestedPage = Number(one(sp.page)) || 1;
 
   const store = storeForAll(user.role); // SD cards, rigs and mobiles together
-  const [events, hubs, people, edits, acknowledgments] = await Promise.all([
-    store.list("events"),
+  const [hubs, people, edits, acknowledgments] = await Promise.all([
     store.list("hubs"),
     store.list("people"),
     // The tab is created on the first edit, so it may not exist yet.
@@ -83,15 +83,6 @@ export default async function ReceiptsPage({
   const hubCity = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name || h.hub_id).trim()]));
   const roleOf = new Map(people.map((p) => [p.person_id, p.role]));
 
-  // One receipt per batch.
-  const byBatch = new Map<string, ItemEvent[]>();
-  for (const e of events) {
-    if (!e.batch_id) continue;
-    const list = byBatch.get(e.batch_id) ?? [];
-    list.push(e);
-    byBatch.set(e.batch_id, list);
-  }
-
   // Edit log per batch, newest first.
   const editsByBatch = new Map<string, typeof edits>();
   for (const ed of [...edits].sort(
@@ -101,14 +92,51 @@ export default async function ReceiptsPage({
     list.push(ed);
     editsByBatch.set(ed.batch_id, list);
   }
+  const lastDeleteOf = (batchId: string) => editsByBatch.get(batchId)?.find((ed) => ed.field === "deleted");
+  const deletedIds = [...editsByBatch.keys()].filter((b) => lastDeleteOf(b)?.new_value.startsWith("yes"));
+  const deletedSet = new Set(deletedIds);
+  // IM / rig team never see deleted receipts. Admins see them on request.
+  const pool = showDeleted ? { batchIds: deletedIds } : { notBatchIds: deletedIds };
 
-  const all = [...byBatch.entries()].map(([batchId, rows]) => {
-    const first = rows[0];
+  // The receipts are worked out in the database (one per batch, from its first event): only the page
+  // shown is read, plus the distinct From / To combinations for the filter lists.
+  let ackIds: string[] | undefined;
+  if (ackF) {
+    ackIds = acknowledgments
+      .filter((a) => (ackF === "yes" ? a.answer === "yes" : a.answer !== "yes"))
+      .map((a) => a.batch_id);
+    if (pool.batchIds) ackIds = ackIds.filter((b) => deletedSet.has(b));
+  }
+  const day = (d: string, next = false) =>
+    `${next ? new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10) : d}T00:00:00+05:30`;
+  const query: ReceiptQuery = {
+    pool,
+    ...(ackIds ? { batchIds: ackIds, notBatchIds: pool.notBatchIds } : pool),
+    ...(type && { actions: [type] }),
+    // A city means the hubs whose city it is (From or To side).
+    ...(cityF && { anyHubs: hubs.filter((h) => hubCity.get(h.hub_id) === cityF).map((h) => h.hub_id) }),
+    ...(roleF && { people: people.filter((p) => p.role === roleF).map((p) => p.person_id) }),
+    ...(personF && { names: [personF] }),
+    ...(fromF && { since: day(fromF) }),
+    ...(toF && { until: day(toF, true) }),
+    ...(q && { text: q }),
+    limit: PAGE_SIZE,
+    offset: 0,
+  };
+  // The page number is only known once the total is: ask for the requested page, and again for the
+  // last page when the request was past the end.
+  let result = await store.receipts({ ...query, offset: (Math.max(1, requestedPage) - 1) * PAGE_SIZE });
+  const pages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+  const page = Math.min(Math.max(1, requestedPage), pages);
+  if (page !== Math.max(1, requestedPage)) result = await store.receipts({ ...query, offset: (page - 1) * PAGE_SIZE });
+  const total = result.total;
+
+  const shown = result.rows.map(({ head: first, items }) => {
+    const batchId = first.batch_id;
     const log = editsByBatch.get(batchId) ?? [];
     const lastDelete = log.find((ed) => ed.field === "deleted");
     const deleted = Boolean(lastDelete && lastDelete.new_value.startsWith("yes"));
     const lastNoteEdit = log.find((ed) => ed.field === "note");
-
     return {
       batchId,
       action: first.action,
@@ -119,15 +147,7 @@ export default async function ReceiptsPage({
       toName: first.to_person,
       toHub: hub(first.hub),
       toRole: roleOf.get(first.to_id) as Role | undefined,
-      // For the filters: both cities, both roles and both names on the receipt, and its IST day.
-      cities: [hubCity.get(first.from_hub), hubCity.get(first.hub)].filter((c): c is string => !!c),
-      roles: [roleOf.get(first.from_id), roleOf.get(first.to_id)].filter((r): r is Role => !!r),
-      names: [first.from_person, first.to_person].map((n) => (n ?? "").trim()).filter(Boolean),
-      day: (() => {
-        const t = Date.parse(first.occurred_at);
-        return Number.isNaN(t) ? "" : istDate(new Date(t));
-      })(),
-      items: rows.map((r) => r.item_id),
+      items,
       recordedBy: first.recorded_by,
       note: first.note,
       ack: ackByBatch.get(batchId),
@@ -137,47 +157,33 @@ export default async function ReceiptsPage({
     };
   });
 
-  const deletedCount = all.filter((r) => r.deleted).length;
+  // Hidden receipts' count, for the admin link.
 
-  const receipts = all
-    // IM / rig team never see deleted receipts. Admins see them on request.
-    .filter((r) => (showDeleted ? r.deleted : !r.deleted))
-    .filter((r) => !type || r.action === type)
-    .filter((r) => !cityF || r.cities.includes(cityF))
-    .filter((r) => !roleF || r.roles.includes(roleF as Role))
-    .filter((r) => !personF || r.names.includes(personF))
-    .filter((r) => !ackF || (ackF === "yes" ? r.ack?.answer === "yes" : Boolean(r.ack) && r.ack?.answer !== "yes"))
-    .filter((r) => (!fromF || (r.day && r.day >= fromF)) && (!toF || (r.day && r.day <= toF)))
-    .filter(
-      (r) =>
-        !q ||
-        r.batchId.toLowerCase().includes(q) ||
-        r.fromName.toLowerCase().includes(q) ||
-        r.toName.toLowerCase().includes(q) ||
-        r.recordedBy.toLowerCase().includes(q) ||
-        r.note.toLowerCase().includes(q) ||
-        r.items.some((id) => id.toLowerCase().includes(q))
-    )
-    .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
-
-  const pages = Math.max(1, Math.ceil(receipts.length / PAGE_SIZE));
-  const page = Math.min(Math.max(1, requestedPage), pages);
-  const shown = receipts.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   // Choices for the filter lists, from the receipts that exist (deleted ones as they are being viewed).
-  const pool = all.filter((r) => (showDeleted ? r.deleted : !r.deleted));
+  const groups = result.groups;
   const sortText = (list: Iterable<string>) => [...new Set(list)].sort((a, b) => a.localeCompare(b));
-  const cityOptions = sortText(pool.flatMap((r) => r.cities));
-  const roleOptions = sortText(pool.flatMap((r) => r.roles));
+  const cityOptions = sortText(
+    groups.flatMap((g) => [hubCity.get(g.from_hub), hubCity.get(g.hub)].filter((c): c is string => !!c)),
+  );
+  const roleOptions = sortText(
+    groups.flatMap((g) => [roleOf.get(g.from_id), roleOf.get(g.to_id)].filter((r): r is Role => !!r)),
+  );
+  const poolNames = new Set(groups.flatMap((g) => [g.from_person, g.to_person].map((n) => (n ?? "").trim()).filter(Boolean)));
   // With a role chosen, the name list shows only people of that role.
   const nameOptions = sortText(
     roleF
-      ? people.filter((p) => p.role === roleF).map((p) => p.name.trim()).filter((n) => pool.some((r) => r.names.includes(n)))
-      : pool.flatMap((r) => r.names),
+      ? people.filter((p) => p.role === roleF).map((p) => p.name.trim()).filter((n) => poolNames.has(n))
+      : poolNames,
   );
-  const typeOptions = sortText(pool.map((r) => r.action));
+  const typeOptions = sortText(groups.map((g) => g.action));
   const filters: Record<string, string> = { q: one(sp.q).trim(), type, city: cityF, role: roleF, person: personF, ack: ackF, from: fromF, to: toF };
   const filtered = FILTER_KEYS.some((k) => filters[k]);
+  const deletedCount = !isAdmin
+    ? 0
+    : showDeleted && !filtered
+      ? total
+      : (await store.receipts({ pool: { batchIds: [] }, batchIds: deletedIds, limit: 0, offset: 0 })).total;
 
   const link = (params: Record<string, string>) =>
     `/handover/receipts?${new URLSearchParams({
@@ -300,7 +306,7 @@ export default async function ReceiptsPage({
 
       <p className={styles.muted}>
         {showDeleted ? "Deleted receipts: " : ""}
-        {receipts.length} receipt{receipts.length === 1 ? "" : "s"}.
+        {total} receipt{total === 1 ? "" : "s"}.
         {pages > 1 && ` Page ${page} of ${pages}.`}
       </p>
 
@@ -350,7 +356,7 @@ export default async function ReceiptsPage({
                       )}
                       {r.toHub && <div className={styles.muted}>{r.toHub}</div>}
                     </td>
-                    <td>{r.items.length}</td>
+                    <td>{r.items}</td>
                     <td style={{ overflowWrap: "anywhere" }}>{r.recordedBy || "—"}</td>
                     <td style={{ minWidth: 180 }}>
                       {r.note || <span className={styles.muted}>—</span>}
@@ -382,7 +388,7 @@ export default async function ReceiptsPage({
                     <td>
                       {/* Everyone: view and download. */}
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                        <Link href={`/handover/receipt/${enc}`} style={actionLink}>
+                        <Link href={`/handover/receipt/${enc}?${new URLSearchParams({ back: here })}`} style={actionLink}>
                           View
                         </Link>
                         <a href={`/api/receipt-pdf/${enc}`} style={actionLink} download>

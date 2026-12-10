@@ -27,7 +27,11 @@ export default async function RetiredItemsPage({
   const retired = Number(one(sp.retired) || "0");
 
   const store = storeForAll(user.role);
-  const [items, events, hubs] = await Promise.all([store.list("items"), store.list("events"), store.list("hubs")]);
+  const items = await store.list("items");
+  const [events, hubs] = await Promise.all([
+    store.events({ itemIds: items.filter((i) => i.status === "retired").map((i) => i.item_id) }),
+    store.list("hubs"),
+  ]);
 
   const all = lostList(items, events, hubs, "retired");
   const byType = Object.entries(TYPE_NAME)

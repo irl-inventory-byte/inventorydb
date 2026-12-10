@@ -2,12 +2,14 @@ import Image from "next/image";
 import Link from "next/link";
 import RoleSwitch from "./RoleSwitch";
 import GeoCapture from "./GeoCapture";
-import { IC_TRANSFER_ROLES, INVENTORY_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
+import { IC_TRANSFER_ROLES, INVENTORY_ROLES, ITEM_STATUS_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
 import { signOut } from "@/auth";
-import { requireRole } from "@/lib/authz";
+import { isDatabaseMoveOwner, requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
 import type { Role } from "@/lib/schema";
-import { istTimestamp } from "@/lib/time";
+import { formatIst, istTimestamp } from "@/lib/time";
+import { TRAVEL_DESK_EMAILS, TRAVEL_ROLES } from "@/lib/travel";
+import { readEmailSettingsProblem, type EmailSettingsProblem } from "@/lib/receipt-email-alert";
 import styles from "./dashboard/dashboard.module.css";
 import { Icon, type IconName } from "./dashboard/icons";
 
@@ -17,6 +19,8 @@ interface Tile {
   desc: string;
   icon: IconName;
   roles: Role[];
+  /** Shown for these logins too, whatever their role. */
+  emails?: string[];
 }
 
 
@@ -44,6 +48,13 @@ const WORK: Tile[] = [
     roles: INVENTORY_ROLES,
   },
   {
+    href: "/item-status",
+    title: "Item status",
+    desc: "Last status of every item, all together and split by type. Download as Excel.",
+    icon: "layers",
+    roles: ITEM_STATUS_ROLES,
+  },
+  {
     href: "/handover/receipts",
     title: "Receipts",
     desc: "View and download every receipt. Admins can edit or delete.",
@@ -65,12 +76,11 @@ const WORK: Tile[] = [
     roles: ["admin", "qc"],
   },
   {
-    href: "https://script.google.com/macros/s/AKfycbwuGFH7H6fEGcL-OPcprtbEqNrwU0hl5zEN0KlOcbkPx6wCBmKRwdBXAa5wP4kTHDUG/exec",
-    title: "QC Checkout Tracker",
-    desc: "Opens the QC checkout tracker in a new tab.",
+    href: "/qc-tracker",
+    title: "QC checker tracker",
+    desc: "Ops books rigs for an FO, QC prepares them, IM hands them over. Live status and Excel download.",
     icon: "check",
-    // Admin, QC and IM — IM also needs visibility into QC checkouts.
-    roles: ["admin", "qc", "im"],
+    roles: ["admin", "ic", "qc", "im"],
   },
   {
     href: "/attention",
@@ -88,13 +98,21 @@ const WORK: Tile[] = [
     roles: ["admin", "im", "hardware","qc"],
   },
   {
+    href: "/dashboard/hub-overview",
+    title: "Hub overview",
+    desc: "Each city's hub: address and map, rent, IM, team, stock, busy hours, facilities and photos.",
+    icon: "pin",
+    // Everyone can view; IMs (own city) and admins can add photos.
+    roles: ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"],
+  },
+  {
     href: "/audit",
     title: "City / Hub Audit",
     desc: "Every SD card, rig and mobile with no activity for 1+ day, by city and hub.",
     icon: "pin",
-    // VIEW_ROLES minus "internal" — Internal doesn't get this tile (per request), but still gets
+    // VIEW_ROLES minus "internal" and "ic" — neither gets this tile (per request), but both still get
     // Dashboard and Receipts, which stay on the full VIEW_ROLES list.
-    roles: VIEW_ROLES.filter((r) => r !== "internal"),
+    roles: VIEW_ROLES.filter((r) => r !== "internal" && r !== "ic"),
   },
   {
     href: "/handover/send",
@@ -105,8 +123,8 @@ const WORK: Tile[] = [
   },
   {
     href: "/ic/transfer",
-    title: "Transfer to FO",
-    desc: "Send items from Bangalore stock to a field officer. Emails the receipt to them automatically.",
+    title: "Transfer FO to FO",
+    desc: "Move items from one field officer straight to another. Emails the receipt to both.",
     icon: "send",
     roles: IC_TRANSFER_ROLES,
   },
@@ -125,11 +143,20 @@ const WORK: Tile[] = [
     roles: ["admin", "im"],
   },
   {
+    href: "/travel",
+    title: "Travel Desk",
+    desc: "Daily IFO travel and stay bookings, kit carried, and spend by where it was paid from.",
+    icon: "truck",
+    roles: TRAVEL_ROLES,
+    emails: TRAVEL_DESK_EMAILS,
+  },
+  {
     href: "/admin/people",
     title: "Manage people",
     desc: "The IMs, IFOs, FOs and rig team.",
     icon: "users",
-    roles: ["admin", "im"],
+    // IC: sees and adds FOs only (see admin/people).
+    roles: ["admin", "im", "ic"],
   },
 ];
 
@@ -160,6 +187,13 @@ const ADMIN: Tile[] = [
     title: "Correction entries",
     desc: "Every item corrected by hand: what changed, when, and who did it.",
     icon: "clock",
+    roles: ["admin"],
+  },
+  {
+    href: "/admin/database-move",
+    title: "Move database",
+    desc: "Copy the data from Supabase to Replit's database, check it, and switch over.",
+    icon: "shield",
     roles: ["admin"],
   },
   {
@@ -245,6 +279,17 @@ export default async function Home({
 
   const workTiles = WORK;
 
+  // Admins see when receipt emails can't go out because of a settings mistake (only in the server log
+  // otherwise, since a handover still saves when its email fails). A read problem just hides the notice.
+  let emailProblem: EmailSettingsProblem | null = null;
+  if (user.role === "admin") {
+    try {
+      emailProblem = await readEmailSettingsProblem();
+    } catch (e) {
+      console.error("[home] Could not read the receipt email notice:", e);
+    }
+  }
+
   return (
     <div className={styles.root}>
       <GeoCapture />
@@ -317,6 +362,18 @@ export default async function Home({
           </p>
         )}
 
+        {emailProblem && (
+          <p className={styles.banner} role="alert" style={{ borderColor: "#dc2626" }}>
+            <strong>Receipt emails are not being sent.</strong> {emailProblem.message}
+            <br />
+            Last failed {formatIst(emailProblem.lastAt)} IST
+            {emailProblem.batchId ? ` (batch ${emailProblem.batchId})` : ""}
+            {emailProblem.since !== emailProblem.lastAt ? `, failing since ${formatIst(emailProblem.since)} IST` : ""}.
+            Handovers still save normally. Fix the setting, then open{" "}
+            <a href="/api/receipt-test">the receipt test</a> to send one; this notice clears once an email goes out.
+          </p>
+        )}
+
         {one(sp.denied) && (
           <p className={styles.banner}>
             Your role can&apos;t open that page.
@@ -325,15 +382,18 @@ export default async function Home({
 
         <Section
           label="Work"
-          tiles={workTiles.filter((t) =>
-            t.roles.includes(user.role)
+          tiles={workTiles.filter(
+            // In the IC role only the IC tiles show, even for logins named in a tile's emails (e.g. Travel Desk).
+            (t) => t.roles.includes(user.role) || (user.role !== "ic" && (t.emails?.includes(email.toLowerCase()) ?? false)),
           )}
         />
 
         <Section
           label="Admin"
-          tiles={ADMIN.filter((t) =>
-            t.roles.includes(user.role)
+          tiles={ADMIN.filter(
+            (t) =>
+              t.roles.includes(user.role) &&
+              (t.href !== "/admin/database-move" || isDatabaseMoveOwner(user.email)),
           )}
         />
       </main>

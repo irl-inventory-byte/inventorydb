@@ -1,7 +1,8 @@
 import Link from "next/link";
-import type { Hub, Item, ItemEvent } from "@/lib/schema";
+import type { Hub, Item } from "@/lib/schema";
+import type { Store } from "@/lib/store";
 import { STATUS_LABELS } from "@/lib/labels";
-import { formatIst } from "@/lib/time";
+import { formatIst, eventTime } from "@/lib/time";
 import { n } from "../charts";
 import styles from "../dashboard.module.css";
 
@@ -16,15 +17,19 @@ const days = (d: number | null) => (d === null ? "—" : d === 0 ? "today" : `${
  * instead, across every hub. Rendered by dashboard/hub/[id]/page.tsx for the special id "internal", which
  * dashboard/page.tsx links to from a synthetic "Internal" box in the Hub hierarchy chart.
  */
-export function InternalView({ items, events, hubs }: { items: Item[]; events: ItemEvent[]; hubs: Hub[] }) {
+export async function InternalView({ items, hubs, store }: { items: Item[]; hubs: Hub[]; store: Store }) {
   const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
   const here = items.filter((i) => i.status === "with_internal").sort((a, b) => a.item_id.localeCompare(b.item_id));
 
   // Most recent event time per card, same approach as lib/dashboard.ts's ageDays.
+  const [latest, moves] = await Promise.all([
+    store.latestPerItem({}, { by: "time", itemIds: here.map((i) => i.item_id) }),
+    store.events({ statuses: ["with_internal"], byTime: true, newestFirst: true, limit: MOVES_SHOWN }),
+  ]);
   const lastAt = new Map<string, number>();
-  for (const e of events) {
-    const t = Date.parse(e.occurred_at);
-    if (!Number.isNaN(t) && t > (lastAt.get(e.item_id) ?? -Infinity)) lastAt.set(e.item_id, t);
+  for (const [id, e] of latest) {
+    const t = eventTime(e);
+    if (!Number.isNaN(t)) lastAt.set(id, t);
   }
   const ageDays = (i: Item): number | null => {
     const t = lastAt.get(i.item_id) ?? Date.parse(i.updated_at);
@@ -45,10 +50,6 @@ export function InternalView({ items, events, hubs }: { items: Item[]; events: I
     }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
-  const moves = events
-    .filter((e) => e.status_after === "with_internal")
-    .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at))
-    .slice(0, MOVES_SHOWN);
 
   return (
     <div className={styles.root}>

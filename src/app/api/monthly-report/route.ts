@@ -1,6 +1,6 @@
 import { VIEW_ROLES, storeForAll } from "@/lib/access";
 import { requireRole } from "@/lib/authz";
-import { buildMonthlyReport, pickFilter } from "@/lib/monthly-report";
+import { buildMonthlyReport, loadMonthlyFacts, pickFilter } from "@/lib/monthly-report";
 import type { HardwareUpdate, QcCheck } from "@/lib/schema";
 import { buildXlsx } from "@/lib/xlsx";
 
@@ -16,15 +16,16 @@ export async function GET(request: Request) {
   // The Dashboard form's names (rfrom, rto, …) win; plain names (from, to, …) also work.
   const filter = pickFilter((k) => q.get(`r${k}`) ?? q.get(k) ?? undefined, new Date());
   const store = storeForAll(me.role);
-  const [items, events, hubs, people, qcChecks, hardwareUpdates] = await Promise.all([
+  const [items, hubs, people, qcChecks, hardwareUpdates] = await Promise.all([
     store.list("items"),
-    store.list("events"),
     store.list("hubs"),
     store.list("people"),
     store.list("qc_checks").catch(() => [] as QcCheck[]),
     store.list("hardware_updates").catch(() => [] as HardwareUpdate[]),
   ]);
-  const report = buildMonthlyReport({ filter, items, events, hubs, people, qcChecks, hardwareUpdates });
+  // Movement rows are capped (MOVEMENTS_SHEET_MAX): a month at 5 lakh events a day can't fit in one file.
+  const facts = await loadMonthlyFacts(store, filter, hubs, true);
+  const report = buildMonthlyReport({ filter, items, facts, hubs, people, qcChecks, hardwareUpdates });
   const file = buildXlsx(report.sheets);
   const name = `Inventory-report-${filter.from}-to-${filter.to}.xlsx`;
   return new Response(new Uint8Array(file), {

@@ -32,9 +32,10 @@ export default async function LostItemsPage({ searchParams }: PageProps<"/lost">
   const reported = Number(one(sp.reported) || "0");
 
   const store = storeForAll(user.role);
-  const [items, events, hubs, notes, people, attachments] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
+  const items = await store.list("items");
+  // Only the history of items currently in this status (lostList reads the event that set it).
+  const [events, hubs, notes, people, attachments] = await Promise.all([
+    store.events({ itemIds: items.filter((i) => i.status === status).map((i) => i.item_id) }),
     store.list("hubs"),
     store.list("lost_notes"),
     store.list("people"),

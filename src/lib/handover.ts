@@ -262,6 +262,27 @@ export function planSend(targets: Item[], input: SendInput, ctx: HandoverContext
   return plan;
 }
 
+/** Who sent an item that is now waiting to be received (from its send event). */
+export interface Sender {
+  id: string;
+  name: string;
+}
+
+/** Statuses where the item's holder is only the person it was sent to, not the one who handed it over. */
+export const AWAITING_RECEIVE: ReadonlySet<string> = new Set(["pending", "pending_qc", "pending_hardware", "traveling"]);
+
+/**
+ * The "From" of a receive: the person who sent the item, so the record reads "Sender → Receiver".
+ * Falls back to the item's holder (e.g. an FO handing a card back, or no send found).
+ */
+function fromOf(item: Item, sentBy: ReadonlyMap<string, Sender> | undefined, ctx: HandoverContext) {
+  const sender = AWAITING_RECEIVE.has(item.status) ? sentBy?.get(item.item_id) : undefined;
+  if (sender && (sender.id || sender.name)) {
+    return { from_id: sender.id, from_person: sender.id ? displayName(ctx.people, sender.id) || sender.name : sender.name };
+  }
+  return { from_id: item.current_holder, from_person: displayName(ctx.people, item.current_holder) };
+}
+
 // QC / hardware team: what they can receive, and what it becomes once received.
 const RECEIVE_HELD: Partial<Record<Role, { from: Status; to: Status }>> = {
   qc: { from: "pending_qc", to: "with_qc" },
@@ -278,7 +299,11 @@ export const receivesHeld = (role: Role | "admin" | undefined) => !!role && role
  *   Hardware team: ANY rig sent to the hardware team, whichever hardware person was chosen on the send
  *                  (e.g. QC sent it to Manju, Sraj can receive it). It is then with whoever received it.
  */
-export function planReceiveHeld(targets: Item[], input: { note: string }, ctx: HandoverContext): HandoverPlan {
+export function planReceiveHeld(
+  targets: Item[],
+  input: { note: string; sentBy?: ReadonlyMap<string, Sender> },
+  ctx: HandoverContext,
+): HandoverPlan {
   const plan: HandoverPlan = { events: [], items: [], errors: [] };
   const rule = ctx.senderRole && ctx.senderRole !== "admin" ? RECEIVE_HELD[ctx.senderRole] : undefined;
   if (!rule) {
@@ -301,9 +326,8 @@ export function planReceiveHeld(targets: Item[], input: { note: string }, ctx: H
       event_id: ctx.newId("e"),
       item_id: item.item_id,
       action: "receive",
-      from_person: displayName(ctx.people, item.current_holder),
+      ...fromOf(item, input.sentBy, ctx),
       to_person: displayName(ctx.people, ctx.actorPersonId),
-      from_id: item.current_holder,
       to_id: ctx.actorPersonId,
       from_hub: item.current_hub,
       hub: item.current_hub,
@@ -319,7 +343,7 @@ export function planReceiveHeld(targets: Item[], input: { note: string }, ctx: H
 /** An IM takes cards back into stock at a hub. `expected` (optional) flags a count mismatch. */
 export function planReceive(
   targets: Item[],
-  input: { hub: string; note: string; expected?: number },
+  input: { hub: string; note: string; expected?: number; sentBy?: ReadonlyMap<string, Sender> },
   ctx: HandoverContext,
 ): HandoverPlan {
   const plan: HandoverPlan = { events: [], items: [], errors: [] };
@@ -352,9 +376,8 @@ export function planReceive(
       event_id: ctx.newId("e"),
       item_id: item.item_id,
       action: "receive",
-      from_person: displayName(ctx.people, item.current_holder),
+      ...fromOf(item, input.sentBy, ctx),
       to_person: displayName(ctx.people, ctx.actorPersonId),
-      from_id: item.current_holder,
       to_id: ctx.actorPersonId,
       from_hub: item.current_hub,
       hub: input.hub,

@@ -6,8 +6,9 @@ import type { DelayNote } from "@/lib/schema";
 import { storeForAll } from "@/lib/access";
 import { getStore } from "@/lib/store";
 import { formatIst } from "@/lib/time";
-import { buildAttentionReport, filterDelayed, filterOptions, howLong, type AttentionFilters } from "@/lib/attention";
+import { loadAttentionFacts, buildAttentionReport, filterDelayed, filterOptions, howLong, type AttentionFilters } from "@/lib/attention";
 import { one } from "@/lib/labels";
+import Pager, { pageOf } from "../Pager";
 import { addDelayNote, deleteDelayNote } from "../dashboard/actions";
 import styles from "../dashboard/dashboard.module.css";
 import { Icon } from "../dashboard/icons";
@@ -27,7 +28,7 @@ export default async function AttentionPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  // Admin, IM and Internal — Internal works like an IM for send/receive, so it gets the same visibility here.
+  // Admin, IM and Internal can open this page (the user asked for Internal access).
   const user = await requireRole("admin", "im", "internal");
 
   const sp = await searchParams;
@@ -42,12 +43,7 @@ export default async function AttentionPage({
   // uses for its Monthly report, so a rig-only login (QC, hardware) still only sees rigs, while an IM
   // or admin sees every type together.
   const store = storeForAll(user.role);
-  const [items, events, people, hubs] = await Promise.all([
-    store.list("items"),
-    store.list("events"),
-    store.list("people"),
-    store.list("hubs"),
-  ]);
+  const [items, people, hubs] = await Promise.all([store.list("items"), store.list("people"), store.list("hubs")]);
   // Notes left against individual delayed cards — same delay_notes table and addDelayNote/
   // deleteDelayNote actions the Dashboard's own "Needs attention" table uses (src/app/dashboard/
   // actions.ts); a note saved here shows up there too, and vice versa, since both just read/write
@@ -55,11 +51,13 @@ export default async function AttentionPage({
   const delayNotes = await getStore().list("delay_notes").catch(() => [] as DelayNote[]);
   const delayNoteLog = delayNotes.slice().sort((a, b) => Date.parse(b.recorded_at || "0") - Date.parse(a.recorded_at || "0"));
   // Latest note per item_id — delayNoteLog is already newest-first, so the first one seen per item wins.
+  // Only one page of the notes log is sent to the browser (it had 1,000+ rows).
+  const notesPage = pageOf(delayNoteLog, sp.dnpage, 50);
   const latestNoteByItem = new Map<string, (typeof delayNoteLog)[number]>();
   for (const note of delayNoteLog) if (!latestNoteByItem.has(note.item_id)) latestNoteByItem.set(note.item_id, note);
 
   const now = new Date();
-  const { shownDelayed: allDelayed, byType: byTypeAll, delayed: allFlat } = buildAttentionReport(items, events, people, hubs, now);
+  const { shownDelayed: allDelayed, byType: byTypeAll, delayed: allFlat } = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
 
   // Each shownDelayed row is several real items grouped together (same type/person/role/city/sentBy/
   // sentOn/issue, collapsed to one row with a Count) — g.key is exactly that grouping key, so this
@@ -337,9 +335,10 @@ export default async function AttentionPage({
         )}
 
         {delayNoteLog.length > 0 && (
-          <section className={styles.card} aria-label="Delay notes log" style={{ minWidth: 0 }}>
+          <section className={styles.card} id="delay-notes" aria-label="Delay notes log" style={{ minWidth: 0, scrollMarginTop: 80 }}>
             <h2>Delay notes ({delayNoteLog.length})</h2>
             <p className={styles.muted}>Every note saved above, against an individual item — newest first.</p>
+            <Pager path="/attention" params={sp} param="dnpage" anchor="delay-notes" page={notesPage.page} pages={notesPage.pages} start={notesPage.start} shown={notesPage.rows.length} total={notesPage.total} />
             <div className={styles.tableScroll} style={{ maxHeight: "360px", maxWidth: "100%", overflowY: "auto", overflowX: "auto" }}>
               <table className={styles.table}>
                 <thead>
@@ -355,7 +354,7 @@ export default async function AttentionPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {delayNoteLog.map((note) => (
+                  {notesPage.rows.map((note) => (
                     <tr key={note.note_id}>
                       <td>{note.recorded_at ? formatIst(note.recorded_at) : "—"}</td>
                       <td>{note.item_type || "—"}</td>

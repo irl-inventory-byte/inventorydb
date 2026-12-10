@@ -310,6 +310,70 @@ export class SupabaseBackend implements TableBackend {
     return wanted.map((id) => found.get(id)).filter((r): r is Row => r !== undefined);
   }
 
+  // ---- used by the move to Replit's database (store/move.ts) -------------------------------------
+
+  /**
+   * Up to `limit` rows added after `afterSeq`, oldest first, each with its `_seq` (as a number), straight
+   * from Supabase (no kept copy). `columns` defaults to every column of the tab.
+   */
+  async exportPage(
+    tab: TabName,
+    afterSeq: number,
+    limit = PAGE,
+    columns: readonly string[] = TABS[tab],
+  ): Promise<{ row: Row; seq: number }[]> {
+    const res = await this.call(
+      "GET",
+      tab,
+      `select=${columns.join(",")},_seq&_seq=gt.${afterSeq}&order=_seq.asc&limit=${Math.min(limit, PAGE)}`,
+    );
+    const page = (await res.json()) as Record<string, unknown>[];
+    return page.map((r) => {
+      const row: Row = {};
+      for (const c of columns) row[c] = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+      return { row, seq: Number(r._seq) };
+    });
+  }
+
+  /** Every row whose `column` is one of `values`, with its `_seq`, straight from Supabase. */
+  async exportWhere(tab: TabName, column: string, values: string[]): Promise<{ row: Row; seq: number }[]> {
+    const columns = TABS[tab];
+    const out: { row: Row; seq: number }[] = [];
+    // PostgREST in.() list: each value double-quoted (quotes and backslashes escaped), chunked to keep URLs short.
+    const quote = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    for (let i = 0; i < values.length; i += EVENT_ID_CHUNK) {
+      const list = encodeURIComponent(`(${values.slice(i, i + EVENT_ID_CHUNK).map(quote).join(",")})`);
+      for (let after = 0; ; ) {
+        const res = await this.call(
+          "GET",
+          tab,
+          `select=${columns.join(",")},_seq&${column}=in.${list}&_seq=gt.${after}&order=_seq.asc&limit=${PAGE}`,
+        );
+        const page = (await res.json()) as Record<string, unknown>[];
+        for (const r of page) {
+          const row: Row = {};
+          for (const c of columns) row[c] = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+          out.push({ row, seq: Number(r._seq) });
+          after = Number(r._seq);
+        }
+        if (page.length < PAGE) break;
+      }
+    }
+    return out;
+  }
+
+  /** Free the kept copies (after the app switched to Replit's database, they are no longer read). */
+  dropKept() {
+    this.events = null;
+    this.kept.clear();
+    this.versions = null;
+  }
+
+  /** Total rows in a table, straight from Supabase. Throws if the table does not exist. */
+  async exportCount(tab: TabName): Promise<number> {
+    return this.count(tab);
+  }
+
   /** Total rows in a table (one small request). */
   private async count(tab: TabName): Promise<number> {
     const res = await this.call("GET", tab, "select=_seq&limit=1", undefined, { Prefer: "count=exact" });
@@ -320,7 +384,10 @@ export class SupabaseBackend implements TableBackend {
 
   /** All rows, oldest first; reuses the kept copy when the table has not changed since. */
   async readAll(tab: TabName): Promise<Row[]> {
-    if (tab === "events") return (await this.readEvents()).map((r) => ({ ...r }));
+    // Events (~350K rows): a new array but the SAME row objects, not a copy of every row. Copying every
+    // event on every read cost a lot of CPU and memory per page. Nothing in the app edits event rows it read
+    // (new events are always new objects), so sharing them is safe; the array itself is still a fresh copy.
+    if (tab === "events") return (await this.readEvents()).slice();
 
     // Counter BEFORE rows: a write that lands in between makes the next read fetch again.
     const map = await this.readVersions();

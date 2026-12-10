@@ -5,6 +5,7 @@ import { Analytics } from "@vercel/analytics/next";
 import NavProgress from "./NavProgress";
 import ThemeToggle from "./ThemeToggle";
 import SoundToggle from "./SoundToggle";
+import HomeButton from "./HomeButton";
 import "./globals.css";
 
 // Runs synchronously before <body> paints anything, so the page never flashes the wrong theme then
@@ -42,15 +43,17 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`}>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: NO_FLASH_THEME_SCRIPT }} />
-      </head>
+    // suppressHydrationWarning: the theme script sets data-theme on <html> before React loads, on purpose.
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`} suppressHydrationWarning>
       <body>
+        {/* First thing in <body>, not <head>: the Replit preview injects its own script into <head>, which
+            made React think this one had changed. Still runs before anything in the page paints. */}
+        <script suppressHydrationWarning dangerouslySetInnerHTML={{ __html: NO_FLASH_THEME_SCRIPT }} />
         <Suspense fallback={null}>
           <NavProgress />
         </Suspense>
         {children}
+        <HomeButton />
         <ThemeToggle />
         <SoundToggle />
         <Analytics />

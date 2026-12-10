@@ -21,7 +21,7 @@ export async function GET(
 
   const store = storeForAll(me.role);
   const [events, items, hubs] = await Promise.all([
-    store.list("events"),
+    store.events({ batchIds: [batchId] }),
     store.list("items"),
     store.list("hubs"),
   ]);

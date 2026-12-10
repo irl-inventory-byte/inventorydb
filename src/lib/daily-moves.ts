@@ -1,4 +1,6 @@
 import type { Hub, ItemEvent, Person } from "./schema";
+import type { EventFilter } from "./store/backend";
+import type { Store } from "./store";
 import { istDate } from "./time";
 
 const DAY = 86_400_000;
@@ -85,20 +87,50 @@ export function matchesMove(e: ItemEvent, f: MoveFilter, city: Map<string, strin
   return moveMatcher(f, city, roleOf)(e);
 }
 
+/** The IST-day range as an event time filter: from 00:00 IST on `from` up to (not including) the day after `to`. */
+export function rangeFilter(range: DayRange): Pick<EventFilter, "since" | "until"> {
+  return { since: `${range.from}T00:00:00+05:30`, until: `${addDays(range.to, 1)}T00:00:00+05:30` };
+}
+
+/**
+ * The person / city / role filter as a database event filter. City and role are turned into lists of hub
+ * and person ids here; a city value that is not a known hub's city is also matched as a raw hub value,
+ * the same as moveMatcher.
+ */
+export function moveEventFilter(f: MoveFilter, hubs: Hub[], people: Person[]): EventFilter {
+  const out: EventFilter = {};
+  const persons = manyValues(f.person);
+  const roles = new Set(manyValues(f.role));
+  const cities = new Set(manyValues(f.city));
+  if (persons.length) out.people = persons;
+  if (roles.size) out.alsoPeople = people.filter((p) => roles.has(p.role)).map((p) => p.person_id);
+  if (cities.size) {
+    const city = hubCityMap(hubs);
+    const ids = hubs.filter((h) => cities.has(city.get(h.hub_id)!)).map((h) => h.hub_id);
+    // A raw value only stands for itself when it is not a known hub id (known hubs go by their city).
+    out.anyHubs = [...ids, ...[...cities].filter((c) => !city.has(c))];
+  }
+  return out;
+}
+
+const MOVE_ACTIONS = ["check_out", "receive", "correct", "reassign_home_hub"];
+
 /**
  * Items sent and received per India day from range.from to range.to (oldest first, quiet days as zeros),
- * after the person / city / role filter. `events` should already be the chosen item type (SD cards or rigs).
+ * after the person / city / role filter, counted in the database. `store` should already be limited to
+ * the chosen item types.
  */
-export function dailyMoves(
-  events: ItemEvent[],
+export async function dailyMoves(
+  store: Store,
   hubs: Hub[],
   range: DayRange,
   f: MoveFilter = {},
   people: Person[] = [],
-): MoveDay[] {
-  const city = hubCityMap(hubs);
-  const roleOf = new Map(people.map((p) => [p.person_id, p.role as string]));
-  const match = moveMatcher(f, city, roleOf);
+): Promise<MoveDay[]> {
+  const counts = await store.countEvents(
+    { ...moveEventFilter(f, hubs, people), ...rangeFilter(range), actions: MOVE_ACTIONS },
+    ["day", "action"],
+  );
   const out: MoveDay[] = [];
   const index = new Map<string, MoveDay>();
   for (let d = range.from; d <= range.to; d = addDays(d, 1)) {
@@ -106,13 +138,12 @@ export function dailyMoves(
     out.push(day);
     index.set(day.date, day);
   }
-  for (const e of events) {
-    const at = Date.parse(e.occurred_at);
-    const day = Number.isNaN(at) ? undefined : index.get(istDate(new Date(at)));
-    if (!day || !match(e)) continue;
-    if (e.action === "check_out") day.sent++;
-    else if (e.action === "receive") day.received++;
-    else if (e.action === "correct" || e.action === "reassign_home_hub") day.corrected++;
+  for (const c of counts) {
+    const day = index.get(c.day);
+    if (!day) continue;
+    if (c.action === "check_out") day.sent += c.n;
+    else if (c.action === "receive") day.received += c.n;
+    else day.corrected += c.n;
   }
   return out;
 }
@@ -121,29 +152,31 @@ export function dailyMoves(
  * Choices for the filters: every person, city and role that appears in the handovers of the chosen
  * date range, so the lists only offer choices that can show something. Sorted A–Z.
  */
-export function moveFilterOptions(events: ItemEvent[], hubs: Hub[], people: Person[], range: DayRange) {
+export async function moveFilterOptions(store: Store, hubs: Hub[], people: Person[], range: DayRange) {
+  const base: EventFilter = { ...rangeFilter(range), actions: ["check_out", "receive"] };
+  const [senders, receivers, at, from] = await Promise.all([
+    store.countEvents(base, ["from_id", "from_person"]),
+    store.countEvents(base, ["to_id", "to_person"]),
+    store.countEvents(base, ["hub"]),
+    store.countEvents(base, ["from_hub"]),
+  ]);
   const city = hubCityMap(hubs);
   const name = new Map(people.map((p) => [p.person_id, p.name]));
   const roleOf = new Map(people.map((p) => [p.person_id, p.role as string]));
   const roles = new Set<string>();
   const personIds = new Map<string, string>();
   const cities = new Set<string>();
-  for (const e of events) {
-    const at = Date.parse(e.occurred_at);
-    if (Number.isNaN(at)) continue;
-    const day = istDate(new Date(at));
-    if (day < range.from || day > range.to) continue;
-    if (e.action !== "check_out" && e.action !== "receive") continue;
-    for (const [id, label] of [
-      [e.from_id, e.from_person],
-      [e.to_id, e.to_person],
-    ]) {
-      if (id && !personIds.has(id)) personIds.set(id, name.get(id) || label || id);
-      const role = id ? roleOf.get(id) : undefined;
-      if (role) roles.add(role);
-    }
-    for (const h of [e.hub, e.from_hub]) if (h) cities.add(city.get(h) ?? h);
+  const pairs: [string, string][] = [
+    ...senders.map((c) => [c.from_id, c.from_person] as [string, string]),
+    ...receivers.map((c) => [c.to_id, c.to_person] as [string, string]),
+  ].sort((a, b) => a[1].localeCompare(b[1]));
+  for (const [id, label] of pairs) {
+    if (id && !personIds.has(id)) personIds.set(id, name.get(id) || label || id);
+    const role = id ? roleOf.get(id) : undefined;
+    if (role) roles.add(role);
   }
+  for (const c of at) if (c.hub) cities.add(city.get(c.hub) ?? c.hub);
+  for (const c of from) if (c.from_hub) cities.add(city.get(c.from_hub) ?? c.from_hub);
   return {
     people: [...personIds.entries()]
       .map(([id, label]) => ({ id, label, role: roleOf.get(id) ?? "" }))
@@ -165,27 +198,23 @@ export interface MoveHour {
  * Items sent and received per hour of the day (India time, 00:00–23:59), added up over every day from
  * range.from to range.to, after the same person / city / role filter as the day chart. Shows the busy hours.
  */
-export function hourlyMoves(
-  events: ItemEvent[],
+export async function hourlyMoves(
+  store: Store,
   hubs: Hub[],
   range: DayRange,
   f: MoveFilter = {},
   people: Person[] = [],
-): MoveHour[] {
-  const city = hubCityMap(hubs);
-  const roleOf = new Map(people.map((p) => [p.person_id, p.role as string]));
-  const match = moveMatcher(f, city, roleOf);
+): Promise<MoveHour[]> {
+  const counts = await store.countEvents(
+    { ...moveEventFilter(f, hubs, people), ...rangeFilter(range), actions: ["check_out", "receive"] },
+    ["hour", "action"],
+  );
   const out: MoveHour[] = Array.from({ length: 24 }, (_, hour) => ({ hour, sent: 0, received: 0 }));
-  for (const e of events) {
-    if (e.action !== "check_out" && e.action !== "receive") continue;
-    const at = Date.parse(e.occurred_at);
-    if (Number.isNaN(at)) continue;
-    const ist = new Date(at + 5.5 * 3_600_000);
-    const day = ist.toISOString().slice(0, 10);
-    if (day < range.from || day > range.to || !match(e)) continue;
-    const slot = out[ist.getUTCHours()];
-    if (e.action === "check_out") slot.sent++;
-    else slot.received++;
+  for (const c of counts) {
+    const slot = out[Number(c.hour)];
+    if (!slot || c.hour === "") continue;
+    if (c.action === "check_out") slot.sent += c.n;
+    else slot.received += c.n;
   }
   return out;
 }

@@ -3,6 +3,7 @@ import type { BatchSummary } from "./receipt";
 import { getStore } from "./store";
 import { formatIst } from "./time";
 import { acknowledgmentText } from "./acknowledgment-text";
+import { readEnvNumber } from "./env-number";
 
 /**
  * Emails the receipt PDF to both people on a batch: the person who sent the
@@ -171,14 +172,42 @@ function escapeHtml(value: string) {
     .replace(/"/g, "&quot;");
 }
 
+/**
+ * A mistake in the email settings (missing SMTP_USER / SMTP_PASS, a mistyped SMTP_PORT). Unlike a dropped
+ * connection it will fail the same way every time until someone fixes the setting, so it is not retried
+ * and is shown to admins on the home page (see receipt-email-alert.ts).
+ */
+export class EmailSettingsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EmailSettingsError";
+  }
+}
+
+/**
+ * True for an error caused by the email settings rather than a passing hiccup: our own settings checks,
+ * and the mail server refusing the SMTP_USER / SMTP_PASS sign-in (nodemailer's EAUTH: a wrong or revoked
+ * app password fails identically on every try).
+ */
+export function isEmailSettingsError(error: unknown): boolean {
+  if (error instanceof EmailSettingsError) return true;
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EAUTH";
+}
+
 function transport() {
   const user = process.env.SMTP_USER;
   const pass = (process.env.SMTP_PASS ?? "").replace(/\s+/g, "");
   if (!user || !pass) {
-    throw new Error("Receipt email needs SMTP_USER and SMTP_PASS in Vercel settings.");
+    throw new EmailSettingsError("Receipt email needs SMTP_USER and SMTP_PASS in Vercel settings.");
   }
 
-  const port = Number(process.env.SMTP_PORT || 465);
+  // A typo here would otherwise become NaN and fail later as a confusing connection error.
+  let port: number;
+  try {
+    port = readEnvNumber("SMTP_PORT", process.env.SMTP_PORT, 465, { min: 1, max: 65535, whole: true, what: "email port" });
+  } catch (error) {
+    throw new EmailSettingsError(error instanceof Error ? error.message : String(error));
+  }
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST || "smtp.gmail.com",
     port,
@@ -220,15 +249,16 @@ export async function sendReceiptEmail(options: {
   acknowledgment?: { yesUrl: string };
 }): Promise<ReceiptEmailResult> {
   const { summary, title, pdf, fileName, receiptUrl, totalPenalty, acknowledgment } = options;
-  // Same origin the receipt link itself uses, so these work wherever this is sent from (local dev, a
-  // preview deploy, production) without a separate base-URL setting. The files live in public/docs/,
-  // which src/proxy.ts excludes from the login redirect — so recipients open them with no sign-in,
-  // same as the handover/ack link.
+  // Same origin the receipt link itself uses (this app's own address). Each PDF is served by its own
+  // public route under src/app/api/docs/ (no sign-in needed: FOs/IFOs often have no login). The copies in
+  // public/docs/ are not used here: those addresses went through the login page first.
   const origin = new URL(receiptUrl).origin;
-  const assetHandoverNoticeUrl = `${origin}/docs/Asset-Handover-and-Custody-Notice.pdf`;
-  const fieldOfficerSopUrl = `${origin}/docs/Field-Officer-SOP.pdf`;
-  const foDebuggingSopUrl = `${origin}/docs/FO-Debugging-SOP.pdf`;
-  const powerBankFieldGuideUrl = `${origin}/docs/Power-Bank-Field-Guide.pdf`;
+  const assetHandoverNoticeUrl = `${origin}/api/docs/asset-handover-notice`;
+  const fieldOfficerSopUrl = `${origin}/api/docs/field-officer-sop`;
+  const foDebuggingSopUrl = `${origin}/api/docs/fo-debugging-sop`;
+  const powerBankFieldGuideUrl = `${origin}/api/docs/power-bank-field-guide`;
+  const foEtiquetteGuideUrl = `${origin}/api/docs/fo-etiquette-guide`;
+  const foGrievanceEscalationUrl = `${origin}/api/docs/fo-grievance-escalation`;
 
   const recipients = (options.people ?? [{ id: summary.toId, name: summary.toName }]).filter(
     (r) => r.id || r.name,
@@ -281,6 +311,8 @@ export async function sendReceiptEmail(options: {
     `Power Bank Field Guide: ${powerBankFieldGuideUrl}`,
     `Field Officer SOP: ${fieldOfficerSopUrl}`,
     `FO Debugging SOP: ${foDebuggingSopUrl}`,
+    `FO Etiquette Guide: ${foEtiquetteGuideUrl}`,
+    `FO Grievance & Escalation: ${foGrievanceEscalationUrl}`,
     ...(acknowledgment
       ? [
           "",
@@ -314,6 +346,10 @@ export async function sendReceiptEmail(options: {
     <a href="${escapeHtml(fieldOfficerSopUrl)}">Field Officer SOP</a>
     &middot;
     <a href="${escapeHtml(foDebuggingSopUrl)}">FO Debugging SOP</a>
+    &middot;
+    <a href="${escapeHtml(foEtiquetteGuideUrl)}">FO Etiquette Guide</a>
+    &middot;
+    <a href="${escapeHtml(foGrievanceEscalationUrl)}">FO Grievance &amp; Escalation</a>
   </p>
   ${
     acknowledgment
