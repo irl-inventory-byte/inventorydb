@@ -216,6 +216,10 @@ export default async function AttentionPage({
           )}
         </form>
 
+        {shownDelayed.length === 0 && (typeFilter || roleFilter || cityFilter) && (
+          <p className={styles.muted}>Nothing needs attention for this filter.</p>
+        )}
+
         {shownDelayed.length > 0 && (
           <section className={styles.card} id="attention" aria-label="Needs attention" style={{ minWidth: 0 }}>
             <h2>Needs attention</h2>

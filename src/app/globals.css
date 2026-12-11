@@ -425,3 +425,49 @@ html[data-theme="light"] {
     display: none !important;
   }
 }
+
+/*
+ * INTERACTIVE FEEL (whole app): hover, press and focus feedback. Colours are unchanged.
+ * Low-specificity (:where) so any page's own styles still win.
+ */
+:where(button, [type="submit"], [type="button"], a[role="button"]) {
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, transform 0.08s;
+}
+:where(button:not(:disabled), [type="submit"]:not(:disabled), [type="button"]:not(:disabled)) {
+  cursor: pointer;
+}
+:where(button:not(:disabled):hover, [type="submit"]:not(:disabled):hover, [type="button"]:not(:disabled):hover) {
+  filter: brightness(0.94);
+}
+:root[data-theme="dark"] :where(button:not(:disabled):hover, [type="submit"]:not(:disabled):hover, [type="button"]:not(:disabled):hover) {
+  filter: brightness(1.12);
+}
+:where(button:not(:disabled):active, [type="submit"]:not(:disabled):active, [type="button"]:not(:disabled):active) {
+  transform: scale(0.97);
+}
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea) {
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
+  outline: none;
+  border-color: var(--foreground);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+:where(a, button, summary):focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+:where(tbody tr) {
+  transition: background-color 0.12s;
+}
+:where(tbody tr:hover) {
+  background-color: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+:where(summary) {
+  cursor: pointer;
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(button, [type="submit"], [type="button"], a[role="button"], tbody tr, input, select, textarea) {
+    transition: none;
+  }
+}

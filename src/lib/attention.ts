@@ -89,7 +89,8 @@ export function filterOptions<T extends { type: string; role: string; city: stri
   const uniq = (values: string[]) => [...new Set(values.filter(Boolean))].sort();
   return {
     types: uniq(rows.map((r) => r.type)),
-    roles: uniq(rows.map((r) => r.role)),
+    // Every role is always offered (even with nothing held right now), plus any other label a row uses.
+    roles: uniq([...Object.values(ROLE_LABELS), "Hub", ...rows.map((r) => r.role)]),
     cities: uniq(rows.map((r) => r.city)),
   };
 }

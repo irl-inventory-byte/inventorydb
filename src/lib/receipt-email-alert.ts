@@ -2,6 +2,7 @@ import type { Store } from "./store";
 import { getStore } from "./store";
 import { isEmailSettingsError } from "./receipt-email";
 import { istTimestamp } from "./time";
+import { postInBackground, publishedSlackPoster, type SlackPoster } from "./slack-alert";
 
 /**
  * Keeps admins told when receipt emails can't go out because of a settings mistake.
@@ -36,14 +37,7 @@ const g = globalThis as unknown as {
   __emailAlertPoster?: SlackPoster;
 };
 
-export type SlackPoster = (text: string) => Promise<void>;
-
-/** Published app only (like the Need attention posts), so the dev server never posts to the real channel. */
-const defaultPoster: SlackPoster = async (text) => {
-  if (process.env.NODE_ENV !== "production" || process.env.REPLIT_DEPLOYMENT !== "1") return;
-  const { postSlackText } = await import("./slack-attention");
-  await postSlackText(text);
-};
+export type { SlackPoster };
 
 /** Replaces how Slack alerts are posted (tests); pass undefined to restore the real poster. */
 export function setEmailAlertPoster(poster: SlackPoster | undefined) {
@@ -52,10 +46,7 @@ export function setEmailAlertPoster(poster: SlackPoster | undefined) {
 
 /** Fire and forget: never awaited by a save, never throws. */
 function announce(text: string) {
-  const poster = g.__emailAlertPoster ?? defaultPoster;
-  void Promise.resolve()
-    .then(() => poster(text))
-    .catch((e) => console.error("[receipt-email] Could not post the email alert to Slack:", e));
+  postInBackground(g.__emailAlertPoster ?? publishedSlackPoster, text, "[receipt-email]");
 }
 
 function describe(error: unknown): string {

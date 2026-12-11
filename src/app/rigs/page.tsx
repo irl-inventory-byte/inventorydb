@@ -50,6 +50,9 @@ export default async function RigsPage({
   // not a bug.
   const fromDate = one(sp.from).trim();
   const toDate = one(sp.to).trim();
+  // ?hwfrom=/?hwto=: same, by the date of the rig's latest hardware update.
+  const hwFrom = one(sp.hwfrom).trim();
+  const hwTo = one(sp.hwto).trim();
 
   const store = storeFor(user.role, "rig");
   const [rigs, hubs, people, qcChecks, hardware] = await Promise.all([
@@ -93,6 +96,13 @@ export default async function RigsPage({
       const day = qcAt.slice(0, 10); // recorded_at is an ISO timestamp; compare by its date part
       return (!fromDate || day >= fromDate) && (!toDate || day <= toDate);
     })
+    .filter((r) => {
+      if (!hwFrom && !hwTo) return true;
+      const hwAt = latestHw.get(r.item_id)?.recorded_at;
+      if (!hwAt) return false;
+      const day = hwAt.slice(0, 10); // IST timestamp; compare by its date part
+      return (!hwFrom || day >= hwFrom) && (!hwTo || day <= hwTo);
+    })
     .sort((a, b) => a.item_id.localeCompare(b.item_id));
 
   const link = (qc: string) => {
@@ -101,12 +111,18 @@ export default async function RigsPage({
       ...(q && { q }),
       ...(fromDate && { from: fromDate }),
       ...(toDate && { to: toDate }),
+      ...(hwFrom && { hwfrom: hwFrom }),
+      ...(hwTo && { hwto: hwTo }),
     });
     const s = params.toString();
     return s ? `/rigs?${s}` : "/rigs";
   };
   const clearDateHref = (() => {
-    const params = new URLSearchParams({ ...(qcFilter && { qc: qcFilter }), ...(q && { q }) });
+    const params = new URLSearchParams({
+      ...(qcFilter && { qc: qcFilter }),
+      ...(stateFilter && { state: stateFilter }),
+      ...(q && { q }),
+    });
     const s = params.toString();
     return s ? `/rigs?${s}` : "/rigs";
   })();
@@ -152,6 +168,20 @@ export default async function RigsPage({
             <Link href={clearDateHref}>Clear date filter</Link>
           </>
         )}
+        {(hwFrom || hwTo) && !(fromDate || toDate) && (
+          <>
+            {" "}
+            <Link href={clearDateHref}>Clear date filter</Link>
+          </>
+        )}
+        {(hwFrom || hwTo) && (
+          <>
+            {" "}
+            <strong>
+              Latest hardware update {hwFrom && hwTo ? `between ${hwFrom} and ${hwTo}` : hwFrom ? `from ${hwFrom}` : `up to ${hwTo}`}.
+            </strong>
+          </>
+        )}
       </p>
 
       <nav aria-label="QC filter" style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "12px 0" }}>
@@ -180,6 +210,7 @@ export default async function RigsPage({
 
       <form className={styles.row} method="get" style={{ flexWrap: "wrap", alignItems: "center", gap: 8 }}>
         {qcFilter && <input type="hidden" name="qc" value={qcFilter} />}
+        {stateFilter && <input type="hidden" name="state" value={stateFilter} />}
         <input name="q" defaultValue={one(sp.q)} placeholder="Search rig ID, prism no., brand or model" aria-label="Search rigs" />
         <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.85rem" }}>
           Last QC from
@@ -188,6 +219,14 @@ export default async function RigsPage({
         <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.85rem" }}>
           to
           <input type="date" name="to" defaultValue={toDate} aria-label="Last QC to date" />
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.85rem" }}>
+          Hardware update from
+          <input type="date" name="hwfrom" defaultValue={hwFrom} aria-label="Latest hardware update from date" />
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.85rem" }}>
+          to
+          <input type="date" name="hwto" defaultValue={hwTo} aria-label="Latest hardware update to date" />
         </label>
         <button type="submit">Search</button>
       </form>

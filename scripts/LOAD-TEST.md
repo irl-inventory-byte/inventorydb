@@ -661,3 +661,58 @@ Proposed fixes (not made here):
 - `refreshFo`: split each OR into index-friendly parts (`occurred_at >= lo` on the item's range, plus the one open
   check-out and the rows with `next_at >= lo` from their own small lookups) so only the rows from the changed time on
   are read.
+
+### Spans upkeep by difference (2026-12-10, follow-up of the run above)
+`refreshSpans` no longer rereads the block's day rows. `refreshFo` passes it the day rows that really changed (the
+recomputed check-outs compared with the ones they replaced), and the spans move by those differences only: sums by
+each changed day's rows minus its level-0 span, `pairs` / `gaps` only for FOs that started or stopped using the item
+on a changed day (looked up on `fo_use_days_pair_idx`, before and after), `prev_d` only for those FOs' rows on the
+changed days and their next use. `load-test-spans.mts` now makes each save add today's rows of two FOs per item (one
+that used it every day of the block, one new) and passes those changes. Measured on a scratch copy of dev (300 items,
+`analyze` after the made-up rows; old code from git in the same database, same runs):
+
+| day rows per item in the block | old spans step | new spans step (1st save / 2nd) | new prevD |
+|---|---|---|---|
+| ~305 (`PAST=5`) | 1.6–2.8 s | 0.42–0.94 s / 0.14–0.19 s | 20–45 ms |
+| ~2,135 (`PAST=35`) | 16.5–17.3 s | 0.64–0.96 s / 0.15–0.47 s | 20–60 ms |
+
+Flat as the history grows; the first save is higher because it inserts the span rows (none yet for "today" in the
+scratch copy) and reads cold pages. Field usage numbers: the DB tests compare prev_d and every span with a full
+rebuild after each save, including a new randomized run over ~1.5 years of days (across 128-day blocks and the
+366-day gap limit). `refreshFo`'s own OR conditions (`foGone` / `foCompute`) are fixed below.
+
+Guarded by `scripts/test-spans-cost.mts` (in `run-db-tests.mts`, ~10 s): 40 items with ~380 vs ~3,800 day rows each in
+a full 128-day block (rolled back), two saves each, counting the pages `refreshSpans` reads
+(`pg_stat_get_xact_blocks_fetched`, so machine load does not matter). It fails when the large history reads more than
+2.5x the pages of the small one. Measured 2026-12-10: the difference-based upkeep reads 1.3–1.4x (~11k → ~15k pages);
+the old reread of the block (code before this change, swapped in temporarily) read 9–60x and failed.
+Back-dated changes are covered too (2026-12-10): after the two saves, an edit of an old handover on a day in the middle
+of the block (two FOs that used each item every day lose that day, a new FO gains it) and a delete (one FO loses
+another mid-block day), which go through the FO-stopped / next-use / "before" picture parts of the upkeep. Measured:
+edit ~18.8k → ~30.1k pages (1.60x), delete ~12.8k → ~20.7k (1.62x); with the old reread swapped in, 8.6x and 8.5x
+(~106k → ~905k and ~83k → ~710k pages), failing. The test also checks the kept rows equal a fresh rebuild afterwards.
+
+## Results (2026-12-10): field usage refresh no longer reads each item's whole check-out history
+The `refreshFo` fix proposed above. The delete of the changed check-outs (`foGone`) now picks its rows in two
+index-friendly parts: the item's check-outs from the changed time `lo` on (a range of `fo_checkouts_item_time_idx`), and
+the item's last check-out before `lo` (newest-first, limit 1) when its next movement is at or after `lo` or it is still
+open. That one row covers both "next_at >= lo" and "the open one": an earlier check-out's next movement is at the latest
+the later check-out, which is before `lo` and unchanged. The rows are then deleted by event id (primary key). The
+recompute (`foCompute`) reads the item's check-out events from `lo` on (`events_fo_checkout_idx`) and the one row taken
+away from before `lo` by its event id, as two parts of a `union all`, instead of `occurred_at >= lo or event_id = any(…)`.
+
+`scripts/load-test-fo-refresh.mts` (own scratch database; 300 items, one check-out per item 15 min before its newest
+event, so the before-`lo` row is recomputed too). Shared pages read (hit + read) / ms, warm:
+
+| events per item | old foGone | new foGone | old foCompute | new foCompute |
+|---|---|---|---|---|
+| ~200 | 9,109 / 19 | ~12–18k / 16–20 | 58,302 / 53 | ~30k / 34–43 |
+| ~1,200 | 12,479 / 52 | ~18k / 24 | 212,700 / 152 | ~33k / 35 |
+| ~3,000 | 18,545 / 192 | ~13–18k / 22–24 | 486,370 / 343 | ~32–34k / 38–44 |
+
+The new numbers stay the same whatever the history (~20–30 pages per changed row: index descents, the next-movement
+lookup, the day-row upserts); the old ones grew with it. The resulting `fo_checkouts` (event, times, next movement,
+FO) and `fo_use_days` rows were identical between old and new in all five cases tried (save after / before the newest
+event, check-in / check-out, item open / closed). The 2-hour 15M-event run was not repeated for this change; the table
+above measures the same thing (cost per save against history size) directly. Together with the spans upkeep by
+difference (above), neither field usage step of a save grows with the item's history any more.

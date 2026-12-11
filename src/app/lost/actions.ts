@@ -16,6 +16,8 @@ import { istTimestamp } from "@/lib/time";
 // same here even though this is a Postgres text column, so a photo built by the same shrink() helper
 // on the client is always accepted.
 const MAX_ATTACHMENT = 48_000;
+/** Most photos/PDFs one report keeps (matches MAX_FILES in ReportLostScan.tsx). */
+const MAX_FILES = 10;
 
 /** Lost items: Admin and IM can add a free-text investigation note to a lost (or broken) item. */
 export async function addLostNote(formData: FormData) {
@@ -95,10 +97,15 @@ export async function reportLostScan(formData: FormData) {
 
   // Photo/PDF proof (both optional). Each is a data: URL built on the client (see ReportLostScan.tsx);
   // anything too big or not a data: URL is dropped rather than failing the whole report.
-  const photoRaw = String(formData.get("photo") ?? "");
-  const photo = photoRaw.startsWith("data:image/") && photoRaw.length <= MAX_ATTACHMENT ? photoRaw : "";
-  const pdfRaw = String(formData.get("pdf") ?? "");
-  const pdf = pdfRaw.startsWith("data:application/pdf") && pdfRaw.length <= MAX_ATTACHMENT ? pdfRaw : "";
+  // Several files can come in as repeated "file" fields (older form: one "photo" and/or "pdf").
+  const proofs = [...formData.getAll("file"), formData.get("photo"), formData.get("pdf")]
+    .map((v) => String(v ?? ""))
+    .filter((v) => v.length > 0 && v.length <= MAX_ATTACHMENT)
+    .map((v) =>
+      v.startsWith("data:image/") ? { photo: v, pdf: "" } : v.startsWith("data:application/pdf") ? { photo: "", pdf: v } : null,
+    )
+    .filter((v): v is { photo: string; pdf: string } => v !== null)
+    .slice(0, MAX_FILES);
 
   const store = storeForAll(user.role);
   const found = await store.getItemsByIds(ids);
@@ -152,21 +159,24 @@ export async function reportLostScan(formData: FormData) {
   if (plan.items.length) {
     const recordedByName = displayName(people, user.personId ?? "") || user.name || user.email || "";
     await getStore().commitBatch(plan.events, plan.items);
-    if (photo || pdf) {
-      // One attachment row per reported item, so each shows its own photo/PDF on the Lost page even
-      // when several items were reported together in one scan.
+    if (proofs.length) {
+      // One attachment row per reported item per file, so each item shows all its photos/PDFs on the
+      // Lost page even when several items were reported together in one scan.
+      const recordedAt = istTimestamp();
       try {
         await getStore().appendRows(
           "lost_attachments",
-          plan.items.map((item) => ({
-            attachment_id: `la-${randomUUID().slice(0, 8)}`,
-            item_id: item.item_id,
-            recorded_at: istTimestamp(),
-            recorded_by: (user.email ?? "unknown").toLowerCase(),
-            recorded_by_name: recordedByName,
-            photo,
-            pdf,
-          })),
+          plan.items.flatMap((item) =>
+            proofs.map((p) => ({
+              attachment_id: `la-${randomUUID().slice(0, 8)}`,
+              item_id: item.item_id,
+              recorded_at: recordedAt,
+              recorded_by: (user.email ?? "unknown").toLowerCase(),
+              recorded_by_name: recordedByName,
+              photo: p.photo,
+              pdf: p.pdf,
+            })),
+          ),
         );
       } catch {
         // The lost_attachments table may not exist yet (run supabase/create-lost-attachments-table.sql).

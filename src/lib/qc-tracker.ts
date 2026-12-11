@@ -22,7 +22,7 @@ export const QC_TRACKER_IM_ROLES: Role[] = ["admin", "im"];
  * Stored in `qc_tracker.kit` as counts joined by ";" in this order (blank = default). Only append new kinds.
  */
 export const KIT_PER_RIG: { key: string; name: string; perRig: number }[] = [
-  { key: "pb", name: "Power bank", perRig: 1 },
+  { key: "pb", name: "Power bank", perRig: 2 },
   { key: "sd", name: "SD cards", perRig: 1 },
   { key: "phone", name: "Android phone", perRig: 1 },
   { key: "eth", name: "Ethernet cable", perRig: 1 },

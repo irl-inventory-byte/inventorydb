@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { parseSlowMoment, type ParsedSlowMoment } from "./save-waits";
 
-const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-hold-watcher", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save"];
+const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-hold-watcher", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save", "test-spans-cost", "test-fo-refresh-cost"];
 const PREFIX = "inventorydb_test_";
 const STALE_MS = 6 * 3600_000;
 

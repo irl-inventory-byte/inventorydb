@@ -11,6 +11,8 @@ import { reportLostScan } from "./actions";
 // A Google Sheets cell holds at most 50,000 characters; the phone shrinks the photo to fit under this
 // (same limit and approach as the Rig Audit report form — see rigs/unknown/ReportForm.tsx's shrink()).
 const MAX_PHOTO_CHARS = 45_000;
+/** Most photos/PDFs one report can carry (each item reported gets all of them). */
+const MAX_FILES = 10;
 
 /** Shrink a photo on the phone to a small JPEG data: URL that fits in one sheet cell. */
 async function shrinkPhoto(file: File): Promise<string> {
@@ -100,29 +102,37 @@ export default function ReportLostScan({
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const label = status === "damaged" ? "broken" : "lost";
-  const [photo, setPhoto] = useState("");
+  // Every photo/PDF picked so far (each already shrunk to a data: URL). Saved with every reported item.
+  const [files, setFiles] = useState<{ key: string; name: string; data: string }[]>([]);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState("");
 
-  const onPhotoFile = async (file?: File) => {
+  const onPhotoFiles = async (list?: FileList | null) => {
     setPhotoError("");
-    setPhoto("");
-    if (!file) return;
+    const picked = Array.from(list ?? []);
+    if (!picked.length) return;
     setPhotoBusy(true);
-    try {
+    const added: { key: string; name: string; data: string }[] = [];
+    const failed: string[] = [];
+    for (const file of picked) {
       const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-      setPhoto(isPdf ? await readPdfAsDataUrl(file) : await shrinkPhoto(file));
-    } catch {
-      setPhotoError(
-        file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")
-          ? "This PDF is too large to attach — try a smaller file, or attach a photo instead."
-          : "This photo could not be used. Take it again.",
-      );
-    } finally {
-      setPhotoBusy(false);
+      try {
+        added.push({ key: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`, name: file.name, data: isPdf ? await readPdfAsDataUrl(file) : await shrinkPhoto(file) });
+      } catch {
+        failed.push(isPdf ? `${file.name} (PDF too large)` : `${file.name} (could not be used)`);
+      }
     }
+    const room = Math.max(0, MAX_FILES - files.length);
+    const skipped = Math.max(0, added.length - room);
+    setFiles((prev) => [...prev, ...added].slice(0, MAX_FILES));
+    if (failed.length || skipped) {
+      setPhotoError(
+        [failed.length ? `Not added: ${failed.join(", ")}.` : "", skipped ? `Only ${MAX_FILES} files can be attached.` : ""].filter(Boolean).join(" "),
+      );
+    }
+    setPhotoBusy(false);
   };
-  const isPdfPhoto = photo.startsWith("data:application/pdf");
+  const photo = files.length > 0;
 
   const statuses = useMemo(() => new Map(items.map((i) => [i.id, i.status])), [items]);
   const typeOf = useMemo(() => new Map(items.map((i) => [i.id, i.type ?? "sd_card"])), [items]);
@@ -180,7 +190,9 @@ export default function ReportLostScan({
         }}
       >
         <input type="hidden" name="status" value={status} />
-        <input type="hidden" name="photo" value={photo} />
+        {files.map((f) => (
+          <input key={f.key} type="hidden" name="file" value={f.data} />
+        ))}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <span style={{ fontSize: "0.82rem", color: "#64748b" }}>Scan or paste item codes, one per line</span>
           <CameraScanButton onScan={(code) => { setText((t) => appendLine(t, code)); return cameraOutcome(code); }} />
@@ -258,30 +270,49 @@ export default function ReportLostScan({
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <label htmlFor="lost-photo-file" style={{ fontSize: "0.72rem", color: "#64748b" }}>
-            Photo or PDF *
+            Photos or PDFs * ({files.length}/{MAX_FILES})
           </label>
           <input
             id="lost-photo-file"
             type="file"
+            multiple
             accept="image/*,.pdf,application/pdf"
-            required
-            onChange={(e) => onPhotoFile(e.target.files?.[0])}
+            disabled={files.length >= MAX_FILES}
+            onChange={(e) => {
+              void onPhotoFiles(e.target.files);
+              e.target.value = ""; // so the same file, or another batch, can be picked again
+            }}
             style={{ fontSize: "0.85rem" }}
           />
-          {photoBusy && <p style={{ margin: 0, fontSize: "0.8rem", color: "#64748b" }}>Preparing the file…</p>}
+          {photoBusy && <p style={{ margin: 0, fontSize: "0.8rem", color: "#64748b" }}>Preparing the files…</p>}
           {photoError && <p style={{ margin: 0, fontSize: "0.8rem", color: "#b3261e" }}>{photoError}</p>}
-          {photo && isPdfPhoto && (
-            <a href={photo} target="_blank" rel="noopener noreferrer" style={{ fontSize: "0.85rem" }}>
-              📄 View attached PDF
-            </a>
-          )}
-          {photo && !isPdfPhoto && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={photo} alt="Photo to attach" style={{ marginTop: 4, maxWidth: 200, borderRadius: 8, border: "1px solid #cbd5e1" }} />
+          {files.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+              {files.map((f) => (
+                <div key={f.key} style={{ position: "relative" }}>
+                  {f.data.startsWith("data:application/pdf") ? (
+                    <a href={f.data} target="_blank" rel="noopener noreferrer" style={{ display: "flex", width: 80, height: 80, alignItems: "center", justifyContent: "center", textAlign: "center", fontSize: "0.72rem", border: "1px solid #cbd5e1", borderRadius: 8, background: "#fff", padding: 4, overflow: "hidden" }}>
+                      📄 {f.name}
+                    </a>
+                  ) : (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={f.data} alt={f.name} style={{ width: 80, height: 80, objectFit: "cover", borderRadius: 8, border: "1px solid #cbd5e1" }} />
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${f.name}`}
+                    onClick={() => setFiles((prev) => prev.filter((x) => x.key !== f.key))}
+                    style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 999, border: "1px solid #cbd5e1", background: "#fff", cursor: "pointer", fontSize: 12, lineHeight: "18px", padding: 0 }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
           <p style={{ margin: 0, fontSize: "0.72rem", color: "#64748b" }}>
-            Required — a photo or a PDF. If more than one item is scanned above, the same file is attached to
-            each of them.
+            Required — at least one photo or PDF; pick several at once or add more one by one (up to {MAX_FILES}).
+            Every file is attached to every item scanned above.
           </p>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8 }}>
@@ -386,7 +417,7 @@ export default function ReportLostScan({
         >
           Report {ready > 0 ? ready : ""} {label}
         </button>
-        {ready > 0 && !photo && !photoBusy && <span style={{ fontSize: "0.8rem", color: "#64748b" }}>Add a photo to report.</span>}
+        {ready > 0 && !photo && !photoBusy && <span style={{ fontSize: "0.8rem", color: "#64748b" }}>Add at least one photo or PDF to report.</span>}
       </form>
     </details>
   );

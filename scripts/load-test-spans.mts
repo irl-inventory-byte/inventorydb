@@ -2,8 +2,10 @@
 // the spans of each item) that a save of N (default 300) random items runs for today, against DATABASE_URL (a scratch
 // database, never the real one), inside a transaction that is rolled back. PAST=k first adds k made-up day rows per
 // item for every day from the start of the current 128-day span block to yesterday (rolled back too), to see what the
-// same save costs once an item's block holds a real 5 lakh/day history. Prints one JSON line with the day rows per
-// item in the block and each statement's ms (two refreshes, the second warm).
+// same save costs once an item's block holds a real 5 lakh/day history. Each save adds today's day rows of two FOs
+// per item (one that used it every day before, one new), as a check-out would, and passes refreshSpans those day
+// row changes. Prints one JSON line with the day rows per item in the block and each statement's ms (two saves, the
+// second warm).
 import { createPool } from "../src/lib/store/postgres";
 import { dayNum, dayText, refreshSpans, MAX_LVL } from "../src/lib/store/fo-spans";
 import { lockItems } from "../src/lib/store/fo-checkouts";
@@ -40,15 +42,40 @@ try {
        from unnest($1::text[]) i, generate_series($2::date, $3::date - 1, interval '1 day') d, generate_series(1, $4::int) k`,
       [ids, blockStart, today, past],
     );
+  // Statistics that include the made-up rows (rolled back with them), as a database holding them would have.
+  await c.query("analyze fo_use_days, fo_use_spans");
   const inBlock = (await c.query("select count(*)::int as n from fo_use_days where item_id = any($1) and day >= $2", [ids, blockStart])).rows[0].n;
   c.query = (async (...a: unknown[]) => {
     const at = performance.now();
     const out = await query(...a);
     const sql = String(a[0]);
-    times.push([sql.includes("prev_d = w.pv") ? "prevD" : sql.includes("fo_use_spans") ? "spans" : sql.slice(0, 30), Math.round(performance.now() - at)]);
+    const name = sql.includes("prev_d = w.pv")
+      ? "prevD"
+      : sql.includes("insert into fo_use_spans")
+        ? "spans"
+        : sql.includes("with ordinality")
+          ? "nextUse"
+          : sql.includes("join fo_use_days f on f.day = ch.day")
+            ? "dayRows"
+            : sql.slice(0, 30);
+    times.push([name, Math.round(performance.now() - at)]);
     return out;
   }) as typeof c.query;
-  for (let i = 0; i < 2; i++) await refreshSpans(c, ids.map((item_id) => ({ item_id, day: today })));
+  for (let i = 1; i <= 2; i++) {
+    // Today's day rows of this save: an FO that used each item every day of the block so far, and a new one.
+    const fos = [`LTP-${i}`, `LTN-${i}`];
+    await query(
+      `insert into fo_use_days (day, item_id, to_id, to_person, hub, from_hub, uses, secs, item_type)
+       select $2, i, f, f, 'h', 'h', 1, 0, 'sd_card' from unnest($1::text[]) i, unnest($3::text[]) f
+       on conflict (day, item_id, to_id, to_person, hub, from_hub) do update set uses = fo_use_days.uses + 1`,
+      [ids, today, fos],
+    );
+    times.push([`save ${i}`, 0]);
+    await refreshSpans(
+      c,
+      ids.flatMap((item_id) => fos.map((f) => ({ item_id, day: today, row: { to_id: f, to_person: f, hub: "h", from_hub: "h", uses: 1 } }))),
+    );
+  }
   console.log(JSON.stringify({ items: n, past, blockStart, dayRowsPerItem: +(inBlock / n).toFixed(1), times }));
 } finally {
   await query("rollback");

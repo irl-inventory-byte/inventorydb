@@ -1,3 +1,4 @@
+import DropdownCloser from "./DropdownCloser";
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
@@ -52,6 +53,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <Suspense fallback={null}>
           <NavProgress />
         </Suspense>
+        <DropdownCloser />
         {children}
         <HomeButton />
         <ThemeToggle />

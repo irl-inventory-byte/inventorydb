@@ -57,3 +57,28 @@ export async function rebuildSummaries() {
   void sw.postgres.summaries.rebuild({ force: true }).catch(() => undefined);
   redirect("/admin/database-move");
 }
+
+/** Post the owed spans check Slack alert now (FoCheckouts.deliverSpansCheckAlert), e.g. after Slack was reconnected. */
+export async function sendSpansAlertNow() {
+  await requireDatabaseMoveOwner();
+  const sw = getSwitching();
+  if (!sw) redirect("/admin/database-move?error=nodb");
+  const sent = await sw.postgres.fo.deliverSpansCheckAlert();
+  redirect(`/admin/database-move?${sent ? "notice=alertSent" : "error=alertNotSent"}`);
+}
+
+/** Drop the owed spans check Slack alert made due at the given check (alert_at) unsent; a newer one stays owed. */
+export async function dismissSpansAlert(formData: FormData) {
+  await requireDatabaseMoveOwner();
+  const sw = getSwitching();
+  if (!sw) redirect("/admin/database-move?error=nodb");
+  const alertAt = String(formData.get("alertAt") ?? "");
+  let dismissed = false;
+  try {
+    dismissed = await sw.postgres.fo.dismissSpansCheckAlert(alertAt);
+  } catch (err) {
+    console.error("[database move] could not dismiss the spans check alert:", err);
+    redirect("/admin/database-move?error=alertDismissFailed");
+  }
+  redirect(`/admin/database-move?${dismissed ? "notice=alertDismissed" : "error=alertGone"}`);
+}

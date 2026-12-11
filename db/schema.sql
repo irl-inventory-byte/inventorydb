@@ -272,6 +272,34 @@ alter table "fo_checkouts_state" add column if not exists "spans_gen" integer no
 -- check-out days built so far (>= next_from; '' = all, null = none yet).
 alter table "fo_checkouts_state" add column if not exists "next_gen" integer not null default 0;
 alter table "fo_checkouts_state" add column if not exists "next_from" text;
+-- The last daily check of the field usage spans (FoCheckouts.checkSpans), shown on the admin Move database page.
+-- Kept in the database so it survives restarts and is shared by every server process; a table of its own (one
+-- row, id = 1) so writing it never touches a row that saves or rebuilds lock. fixing_runs / failed_runs = checks
+-- in a row (up to and including this one) that fixed at least one item / failed.
+create table if not exists "fo_spans_check" (
+  "id" integer primary key,
+  "at" text not null default '',
+  "checked" integer not null default 0,
+  "fixed" integer not null default 0,
+  "fixed_items" text[] not null default '{}',
+  "error" text not null default '',
+  "fixing_runs" integer not null default 0,
+  "failed_runs" integer not null default 0
+);
+-- The Slack alert owed for a streak (spans-check-alert.ts): alert_text = the message not yet delivered ('' = none
+-- owed), alert_at = the check (its "at") that made it due, alert_claimed_at = when a server process began posting
+-- it (another process waits until that is a few minutes old before trying again). Cleared once delivered, so a
+-- Slack outage or a restart right after the check only delays the alert, and each streak still posts once.
+alter table "fo_spans_check" add column if not exists "alert_text" text not null default '';
+alter table "fo_spans_check" add column if not exists "alert_at" text not null default '';
+alter table "fo_spans_check" add column if not exists "alert_claimed_at" timestamptz;
+-- announced = a streak alert was made due and no clean check has come since (the next clean one owes "back to normal").
+alter table "fo_spans_check" add column if not exists "announced" boolean not null default false;
+-- Why the owed alert last failed to reach Slack (alert_error, '' = not tried yet) and when (alert_tried_at, ISO),
+-- shown on the admin page so the cause (Slack disconnected, channel missing, timeout) is seen without the server
+-- logs. Cleared when the alert is delivered or dismissed, or a new streak's alert replaces it.
+alter table "fo_spans_check" add column if not exists "alert_error" text not null default '';
+alter table "fo_spans_check" add column if not exists "alert_tried_at" text not null default '';
 
 -- Per-item summaries of the events, kept by the app in the same transaction as every write to events, items or
 -- qc_checks (src/lib/store/item-summaries.ts, rig-board.ts), so pages need not look through each item's history:

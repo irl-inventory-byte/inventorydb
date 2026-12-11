@@ -42,12 +42,15 @@ export default async function LostItemsPage({ searchParams }: PageProps<"/lost">
     store.list("lost_attachments"),
   ]);
 
-  // Latest attachment per item (an item could in principle be reported more than once over time).
-  const attachmentFor = new Map<string, (typeof attachments)[number]>();
+  // Every photo/PDF per item, newest first (one report can attach several; an item can be reported again).
+  const attachmentsFor = new Map<string, (typeof attachments)[number][]>();
   for (const a of attachments) {
-    const prev = attachmentFor.get(a.item_id);
-    if (!prev || Date.parse(a.recorded_at || "0") >= Date.parse(prev.recorded_at || "0")) attachmentFor.set(a.item_id, a);
+    if (!a.photo && !a.pdf) continue;
+    const list = attachmentsFor.get(a.item_id) ?? [];
+    list.push(a);
+    attachmentsFor.set(a.item_id, list);
   }
+  for (const list of attachmentsFor.values()) list.sort((a, b) => Date.parse(b.recorded_at || "0") - Date.parse(a.recorded_at || "0"));
 
   const all = lostList(items, events, hubs, status);
   const byType = Object.entries(TYPE_NAME)
@@ -149,7 +152,7 @@ export default async function LostItemsPage({ searchParams }: PageProps<"/lost">
             <tbody>
               {rows.map((r) => {
                 const history = notesFor(notes, r.item_id);
-                const attachment = attachmentFor.get(r.item_id);
+                const files = attachmentsFor.get(r.item_id) ?? [];
                 const people = [r.lastHeldBy && `Last held by ${r.lastHeldBy}`, r.recordedBy && `Recorded by ${r.recordedBy}`]
                   .filter(Boolean)
                   .join(" · ");
@@ -167,22 +170,27 @@ export default async function LostItemsPage({ searchParams }: PageProps<"/lost">
                     <td>{people || "—"}</td>
                     <td>{money(r.amount)}</td>
                     <td>
-                      {attachment?.photo && (
-                        <a href={attachment.photo} target="_blank" rel="noreferrer" style={{ display: "inline-block" }}>
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={attachment.photo}
-                            alt={`Photo for ${r.item_id}`}
-                            style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid #e5e7eb" }}
-                          />
-                        </a>
+                      {files.length === 0 && <span style={{ color: "#94a3b8" }}>—</span>}
+                      {files.length > 0 && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4, maxWidth: 190 }}>
+                          {files.map((f, i) =>
+                            f.photo ? (
+                              <a key={f.attachment_id || i} href={f.photo} target="_blank" rel="noreferrer" style={{ display: "inline-block" }}>
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={f.photo}
+                                  alt={`Photo ${i + 1} for ${r.item_id}`}
+                                  style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid #e5e7eb" }}
+                                />
+                              </a>
+                            ) : (
+                              <a key={f.attachment_id || i} href={f.pdf} target="_blank" rel="noreferrer" download={`${r.item_id}-${i + 1}.pdf`} style={{ display: "block", fontSize: "0.8rem" }}>
+                                📄 PDF {i + 1}
+                              </a>
+                            ),
+                          )}
+                        </div>
                       )}
-                      {attachment?.pdf && (
-                        <a href={attachment.pdf} target="_blank" rel="noreferrer" download={`${r.item_id}.pdf`} style={{ display: "block", fontSize: "0.8rem" }}>
-                          📄 View PDF
-                        </a>
-                      )}
-                      {!attachment?.photo && !attachment?.pdf && <span style={{ color: "#94a3b8" }}>—</span>}
                     </td>
                     <td style={{ minWidth: 260 }}>
                       <details open={openItem === r.item_id}>

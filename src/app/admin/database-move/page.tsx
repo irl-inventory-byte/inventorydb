@@ -4,7 +4,7 @@ import { currentJob } from "@/lib/store/move";
 import { formatIst } from "@/lib/time";
 import styles from "../admin.module.css";
 import BackLink from "../../BackLink";
-import { checkNow, copyNow, rebuildReceipts, rebuildSummaries, rebuildTotals, switchNow } from "./actions";
+import { checkNow, copyNow, dismissSpansAlert, rebuildReceipts, rebuildSummaries, rebuildTotals, sendSpansAlertNow, switchNow } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -13,14 +13,23 @@ const ERRORS: Record<string, string> = {
   busy: "A copy or check is already running. Wait for it to finish.",
   done: "The app already uses Replit's database.",
   confirm: 'Type SWITCH in the box to confirm.',
+  alertNotSent:
+    "The spans check alert was not sent: Slack refused it (check that Slack is connected), or another server is sending it right now. It is still retried automatically.",
+  alertGone: "That spans check alert was no longer waiting (already sent, dismissed, or replaced by a newer one).",
+  alertDismissFailed: "Could not dismiss the spans check alert (the database was busy). Try again.",
+};
+
+const NOTICES: Record<string, string> = {
+  alertSent: "The spans check alert was sent to Slack.",
+  alertDismissed: "The spans check alert was dismissed and will not be sent.",
 };
 
 /**
  * Admin-only: move the data from Supabase to Replit's database (see lib/store/move.ts for how nothing is lost).
  */
-export default async function DatabaseMovePage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+export default async function DatabaseMovePage({ searchParams }: { searchParams: Promise<{ error?: string; notice?: string }> }) {
   await requireDatabaseMoveOwner();
-  const { error } = await searchParams;
+  const { error, notice } = await searchParams;
   const sw = getSwitching();
   if (sw) await sw.whenReady().catch(() => undefined);
   const job = currentJob();
@@ -41,6 +50,7 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
       <h1>Move database</h1>
 
       {error && ERRORS[error] && <p className={styles.error}>{ERRORS[error]}</p>}
+      {notice && NOTICES[notice] && <p className={styles.ok}>{NOTICES[notice]}</p>}
 
       <p>
         <strong>Now using:</strong> {!sw ? "Supabase (Replit's database not connected)" : onReplit ? "Replit's database" : "Supabase"}
@@ -120,6 +130,52 @@ export default async function DatabaseMovePage({ searchParams }: { searchParams:
             </p>
           )}
           {fo?.lastError && <p className={styles.error}>{fo.lastError}</p>}
+          {fo && (
+            <p className={styles.muted}>
+              <strong>Daily check of field usage spans:</strong>{" "}
+              {!fo.spansCheck
+                ? "not run yet (first run about 45 minutes after the server starts, then once a day)"
+                : fo.spansCheck.error
+                  ? `failed ${formatIst(fo.spansCheck.at)} IST`
+                  : `last run ${formatIst(fo.spansCheck.at)} IST: checked ${fo.spansCheck.checked.toLocaleString("en-IN")} items, ${
+                      fo.spansCheck.fixed
+                        ? `fixed ${fo.spansCheck.fixed.toLocaleString("en-IN")} (${fo.spansCheck.fixedItems.join(", ")}${fo.spansCheck.fixed > fo.spansCheck.fixedItems.length ? ", ..." : ""})`
+                        : "all matched"
+                    }`}
+            </p>
+          )}
+          {fo?.spansCheck?.error && (
+            <p className={styles.error}>
+              Check of the spans failed{fo.spansCheck.failedRuns > 1 ? ` ${fo.spansCheck.failedRuns} times in a row` : ""}: {fo.spansCheck.error}
+            </p>
+          )}
+          {fo?.spansCheck && fo.spansCheck.fixingRuns > 1 && (
+            <p className={styles.error}>
+              Warning: the last {fo.spansCheck.fixingRuns} checks in a row each had to fix items. Saves are probably
+              keeping the spans wrong; report this so it can be looked into.
+            </p>
+          )}
+          {fo?.spansCheck?.alertOwedSince && (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <p className={styles.error} style={{ flex: "1 1 320px" }}>
+                A Slack alert about the spans check is still waiting to be sent, since the check of{" "}
+                {formatIst(fo.spansCheck.alertOwedSince)} IST. It is retried after each check and every few minutes; if this
+                stays, check that Slack is connected.
+              </p>
+              <form action={sendSpansAlertNow}>
+                <button type="submit">Try sending now</button>
+              </form>
+              <form action={dismissSpansAlert}>
+                <input type="hidden" name="alertAt" value={fo.spansCheck.alertOwedSince} />
+                <button type="submit">Dismiss</button>
+              </form>
+            </div>
+          )}
+          {fo?.spansCheck?.alertOwedSince && fo.spansCheck.alertLastError && (
+            <p className={styles.error}>
+              Last try to send it, {formatIst(fo.spansCheck.alertLastTriedAt)} IST, failed: {fo.spansCheck.alertLastError}
+            </p>
+          )}
           <p className={styles.muted}>
             <strong>Rebuild</strong>: recounts the totals and the FO check-outs from every movement, one day at a time. Each day holds new
             saves for a few seconds (they wait, nothing is refused). Pages keep working meanwhile.

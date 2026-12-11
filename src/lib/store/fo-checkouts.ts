@@ -1,8 +1,9 @@
 import type { Pool, PoolClient } from "pg";
 import { typeSql } from "./event-totals";
-import { refreshSpans } from "./fo-spans";
+import { refreshSpans, spansDiffer, type SpanChange } from "./fo-spans";
 import { HoldStats, holdingSaves, logHolds, withHoldStats } from "./hold-saves";
 import { REBUILD_LOCKS, nextPieceSize } from "./rebuild-locks";
+import { alertSpansCheck, postSpansCheckAlert, spansCheckAlertDue, spansStreakAnnounced } from "../spans-check-alert";
 
 /**
  * Every FO check-out (an event with action check_out and status_after with_fo), with the time the item next
@@ -53,6 +54,48 @@ export const READ_LOCK = 815_204_773;
 /** Rebuild pieces: events in the first one, and the time each should hold saves for (ms). */
 const PIECE_START = 2000;
 const PIECE_MS = 200;
+
+/**
+ * The check of every item's spans (FoCheckouts.checkSpans): once a day, the first time 45 minutes after the server
+ * starts (after the first page loads, and apart from the event totals' daily check at 30 minutes).
+ */
+const SPANS_CHECK_EVERY_MS = 24 * 3600_000;
+const FIRST_SPANS_CHECK_AFTER_MS = 45 * 60_000;
+/** Items fixed per transaction (each one's spans rewritten under its item lock). */
+const SPANS_FIX_CHUNK = 20;
+/** How often a process (from its first page read, i.e. soon after a start) retries a spans check alert still owed. */
+const SPANS_ALERT_RETRY_MS = 10 * 60_000;
+/** A process posting an owed alert holds it this long; after that (e.g. it was restarted mid-post) another may. */
+const SPANS_ALERT_CLAIM = "5 minutes";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The first `n` item ids after `after` that have day rows or spans, in order: skip scans of both tables' item_id
+ * indexes (one index step per item), never a read of all their rows.
+ */
+async function nextItemIds(db: Db, after: string, n: number): Promise<string[]> {
+  const skip = (name: string, table: string) => `
+    ${name}(id, k) as (
+      (select item_id, 1 from ${table} where item_id > $1 order by item_id limit 1)
+      union all
+      select (select item_id from ${table} where item_id > t.id order by item_id limit 1), t.k + 1
+      from ${name} t where t.id is not null and t.k < $2)`;
+  const res = await db.query<{ id: string }>(
+    `with recursive ${skip("d", "fo_use_days")}, ${skip("s", "fo_use_spans")}
+     select id from (select id from d union select id from s) x where id is not null order by id limit $2`,
+    [after, n],
+  );
+  return res.rows.map((r) => r.id);
+}
+
+/** What the last check of the spans found (FoCheckouts.checkSpans). */
+export interface SpansCheck {
+  checked: number;
+  /** Items whose prev_d / spans differed from their day rows and were rewritten. */
+  fixed: string[];
+  ms: number;
+}
 
 /** The occurred_at `size` events before `to` (null = from the newest), or null when fewer are left. */
 async function nextTimeBound(db: Db, to: string | null, size: number): Promise<string | null> {
@@ -169,7 +212,7 @@ export const FO_COLS = ["event_id", "item_id", "occurred_at", "seq", "to_id", "t
  * Rows for the FO check-outs among events `c` matching `cond`: each with its next movement (the same lookup
  * PostgresBackend.foUse made before this table existed), written to tables `t`.
  */
-const COMPUTE_SQL = (from: string, cond: string, t: FoTables) => `
+const COMPUTE_SQL = (from: string, cond: string, t: FoTables, rows = false) => `
   with ins as (
   insert into ${t.checkouts} (${FO_COLS.join(", ")})
   select c.event_id, c.item_id, c.occurred_at, c._seq, c.to_id, c.to_person, c.hub, c.from_hub, nx.occurred_at, nx._seq
@@ -184,7 +227,33 @@ const COMPUTE_SQL = (from: string, cond: string, t: FoTables) => `
     ${FO_COLS.slice(1).map((c) => `${c} = excluded.${c}`).join(", ")}
   returning *),
   ${DAYS_CTE("days", "ins", 1, t.days)}
-  select count(*) from days`;
+  ${rows ? `select ${FO_ROW_COLS} from ins where (select count(*) from days) >= 0` : "select count(*) from days"}`;
+
+/** What a check-out adds to its day row (with event_id): what refreshFo compares before / after. */
+const FO_ROW_COLS = "event_id, item_id, occurred_at, next_at, to_id, to_person, hub, from_hub";
+type FoRow = Record<"event_id" | "item_id" | "occurred_at" | "to_id" | "to_person" | "hub" | "from_hub", string> & { next_at: string | null };
+
+/**
+ * The day row changes of replacing check-outs `was` by `now` (the same check-outs recomputed, mostly equal):
+ * -1 for the day row of each one gone or changed, +1 for each new or changed one.
+ */
+function dayRowChanges(was: FoRow[], now: FoRow[]): SpanChange[] {
+  const out: SpanChange[] = [];
+  const add = (r: FoRow, uses: number) =>
+    out.push({ item_id: r.item_id, day: r.occurred_at.slice(0, 10), row: { to_id: r.to_id, to_person: r.to_person, hub: r.hub, from_hub: r.from_hub, uses } });
+  const old = new Map(was.map((r) => [r.event_id, r]));
+  for (const r of now) {
+    const o = old.get(r.event_id);
+    if (o) {
+      old.delete(r.event_id);
+      if ((["item_id", "occurred_at", "next_at", "to_id", "to_person", "hub", "from_hub"] as const).every((c) => o[c] === r[c])) continue;
+      add(o, -1);
+    }
+    add(r, 1);
+  }
+  for (const o of old.values()) add(o, -1);
+  return out;
+}
 
 /** An event a save touched (before or after the change): its item and time. */
 export interface FoChange {
@@ -239,35 +308,55 @@ export async function refreshFo(db: PoolClient, changes: FoChange[]): Promise<vo
   const los = res.rows.map((r) => r.lo);
   await lockItems(db, items);
   // The side copies (while a rebuild fills them) the same way: a piece built later recomputes its range anyway.
-  const spanDays: { item_id: string; day: string }[] = [];
+  let spanChanges: SpanChange[] = [];
   for (const t of await writeTargets(db)) {
-    const gone = await db.query<{ event_id: string; item_id: string; occurred_at: string; before: boolean }>(
+    // The rows to recompute: the item's check-outs from lo on (a range of fo_checkouts_item_time_idx), and
+    // the one before lo whose next movement is at or after lo, or that is still open. Only the item's last
+    // check-out before lo can be that one: an earlier one's next movement is at the latest that later
+    // check-out, which is before lo (events before lo are unchanged). So it is found newest-first, limit 1,
+    // instead of reading every row of the item (an OR over these conditions read the item's whole history
+    // on every save, growing all day).
+    const gone = await db.query<FoRow & { before: boolean }>(
       `with gone as (
-         delete from ${t.checkouts} f using unnest($1::text[], $2::text[]) as ch(item_id, lo)
-         where f.item_id = ch.item_id and (f.occurred_at >= ch.lo or f.next_at is null or f.next_at >= ch.lo)
-         returning f.*, f.occurred_at < ch.lo as before),
+         delete from ${t.checkouts} f where f.event_id = any(array(
+           select f.event_id from unnest($1::text[], $2::text[]) as ch(item_id, lo)
+           cross join lateral (select f.event_id from ${t.checkouts} f where f.item_id = ch.item_id and f.occurred_at >= ch.lo) f
+           union all
+           select p.event_id from unnest($1::text[], $2::text[]) as ch(item_id, lo)
+           cross join lateral (
+             select f.event_id, f.next_at from ${t.checkouts} f where f.item_id = ch.item_id and f.occurred_at < ch.lo
+             order by f.occurred_at desc, f.seq desc limit 1) p
+           where p.next_at is null or p.next_at >= ch.lo))
+         returning f.*),
        ${DAYS_CTE("days", "gone", -1, t.days)}
-       select event_id, item_id, occurred_at, before from gone where (select count(*) from days) >= 0`,
+       select ${FO_ROW_COLS.split(", ").map((c) => `g.${c}`).join(", ")}, g.occurred_at < ch.lo as before
+       from gone g join unnest($1::text[], $2::text[]) as ch(item_id, lo) on ch.item_id = g.item_id
+       where (select count(*) from days) >= 0`,
       [items, los],
     );
-    await db.query(
+    // Recomputed: the item's check-out events from lo on (a range of events_fo_checkout_idx), and the row
+    // taken away from before lo, looked up by its event id (each in its own part, so neither reads history).
+    const made = await db.query<FoRow>(
       COMPUTE_SQL(
-        "events c join unnest($1::text[], $2::text[]) as ch(item_id, lo) on c.item_id = ch.item_id",
-        "c.occurred_at >= ch.lo or c.event_id = any($3)",
+        `(select c.* from unnest($1::text[], $2::text[]) as ch(item_id, lo)
+          cross join lateral (
+            select c.* from events c
+            where c.item_id = ch.item_id and c.occurred_at >= ch.lo and c.action = 'check_out' and c.status_after = 'with_fo') c
+          union all
+          select c.* from events c join unnest($1::text[], $2::text[]) as ch(item_id, lo) on c.item_id = ch.item_id
+          where c.event_id = any($3) and c.occurred_at < ch.lo) c`,
+        "true",
         t,
+        t === LIVE,
       ),
-      [items, los, gone.rows.map((r) => r.event_id)],
+      [items, los, gone.rows.filter((r) => r.before).map((r) => r.event_id)],
     );
     await db.query(`delete from ${t.days} where item_id = any($1) and uses = 0`, [items]);
-    if (t === LIVE) for (const r of gone.rows) if (r.before) spanDays.push({ item_id: r.item_id, day: r.occurred_at });
+    // Most recomputed check-outs come out the same: only the day rows of those that did not changed.
+    if (t === LIVE) spanChanges = dayRowChanges(gone.rows, made.rows);
   }
-  // Day rows changed only at the changed times and at check-outs whose next movement changed: the item's
-  // last one before a changed time, which is either between the changed times or before the first one (then
-  // among the rows taken away from before it). The spans (of the live day rows) follow over those days.
-  await refreshSpans(db, [
-    ...changes.map((c) => ({ item_id: String(c.item_id ?? ""), day: String(c.occurred_at ?? "") })),
-    ...spanDays,
-  ]);
+  // The spans (of the live day rows) follow those day rows.
+  await refreshSpans(db, spanChanges);
 }
 
 /**
@@ -296,6 +385,35 @@ export interface FoStatus {
   builtAt: string;
   rebuilding: { startedAt: string; done: number; total: number } | null;
   lastError: string;
+  /** The last daily check of the spans by any server process (null = none finished or failed yet). */
+  spansCheck: SpansCheckStatus | null;
+}
+
+/** The last check of the spans (FoCheckouts.checkSpans), as the admin page shows it. */
+export interface SpansCheckStatus {
+  /** When it finished (ISO). */
+  at: string;
+  checked: number;
+  fixed: number;
+  /** The first few items fixed. */
+  fixedItems: string[];
+  /** Why it failed ('' = it finished). */
+  error: string;
+  /** Checks in a row (up to and including this one) that fixed at least one item: more than 1 points at a bug in saves. */
+  fixingRuns: number;
+  /** Checks in a row (up to and including this one) that failed. */
+  failedRuns: number;
+  /**
+   * When the check that made a Slack alert due ran (its "at", ISO), while that alert still waits for Slack to take
+   * it (fo_spans_check.alert_text, retried until then); '' = no alert owed.
+   */
+  alertOwedSince: string;
+  /** While an alert is owed: why the last try to post it to Slack failed ('' = not tried yet / none owed). */
+  alertLastError: string;
+  /** While an alert is owed: when that failed try was (ISO; '' = none). */
+  alertLastTriedAt: string;
+  /** A streak alert was due and no clean check has come since (the next clean one says "back to normal"). */
+  announced: boolean;
 }
 
 /** What field usage can read right now (see FoCheckouts.use). */
@@ -317,6 +435,39 @@ export interface FoReadable {
 export function nextCovers(r: FoReadable, from: string | undefined): boolean {
   if (r.nextFrom === null) return false;
   return r.nextFrom === "" || (from !== undefined && from >= r.nextFrom);
+}
+
+const SPANS_CHECK_COLS =
+  "at, checked, fixed, fixed_items, error, fixing_runs, failed_runs, case when alert_text <> '' then alert_at else '' end as alert_owed_since, " +
+  "case when alert_text <> '' then alert_error else '' end as alert_last_error, " +
+  "case when alert_text <> '' then alert_tried_at else '' end as alert_last_tried_at, announced";
+type SpansCheckRow = {
+  at: string;
+  checked: number;
+  fixed: number;
+  fixed_items: string[];
+  error: string;
+  fixing_runs: number;
+  failed_runs: number;
+  alert_owed_since: string | null;
+  alert_last_error: string | null;
+  alert_last_tried_at: string | null;
+  announced: boolean;
+};
+function spansCheckFromRow(r: SpansCheckRow): SpansCheckStatus {
+  return {
+    at: r.at,
+    checked: Number(r.checked),
+    fixed: Number(r.fixed),
+    fixedItems: r.fixed_items ?? [],
+    error: r.error,
+    fixingRuns: Number(r.fixing_runs),
+    failedRuns: Number(r.failed_runs),
+    alertOwedSince: r.alert_owed_since ?? "",
+    alertLastError: r.alert_last_error ?? "",
+    alertLastTriedAt: r.alert_last_tried_at ?? "",
+    announced: Boolean(r.announced),
+  };
 }
 
 const STATE_SQL = `select gen = built_gen as checkouts, gen = built_gen and days_v2 as days,
@@ -347,6 +498,22 @@ export class FoCheckouts {
   atStep: ((step: string) => Promise<void>) | null = null;
   /** Tests only: every rebuild piece this many events (instead of sized by time), so a few rows make many pieces. */
   pieceSize: number | null = null;
+  /** Tests only: items per piece of the spans check (instead of sized by time). */
+  spansCheckSize: number | null = null;
+  private spansCheckRun: Promise<SpansCheck | null> | null = null;
+  private lastSpansCheck = Date.now() - SPANS_CHECK_EVERY_MS + FIRST_SPANS_CHECK_AFTER_MS;
+  private spansCheckStatus: SpansCheckStatus | null = null;
+  /** The running delivery of an owed spans check alert in this process (deliverSpansCheckAlert); tests await it. */
+  spansAlertRun: Promise<boolean> | null = null;
+  private lastSpansAlertTry = -Infinity;
+  /** The alert (its alert_at) this process posted but could not yet mark delivered: cleared, never posted again. */
+  private postedSpansAlertAt = "";
+  /**
+   * Waits before each further try to mark a posted alert delivered when the first try failed (e.g. a dropped
+   * connection). All of them (plus each try's 2s lock_timeout) end well inside SPANS_ALERT_CLAIM, so the posting
+   * process clears the alert while its claim still keeps other processes off it. Tests shorten them.
+   */
+  spansAlertClearWaitsMs: number[] = [1_000, 5_000, 15_000, 30_000, 60_000];
 
   constructor(private pool: Pool) {}
 
@@ -394,6 +561,8 @@ export class FoCheckouts {
       }
       // Also when only the spans need filling (e.g. just after the update that added them, or after a swap).
       if (!r.days || !r.spans) void this.rebuild().catch(() => undefined);
+      else this.startDueSpansCheck();
+      this.startSpansAlertRetry();
       if (this.afterChoose) await this.afterChoose();
       const out = await fn(r, client);
       await client.query("commit");
@@ -441,7 +610,7 @@ export class FoCheckouts {
     } catch (err) {
       this.lastError = String(err instanceof Error ? err.message : err);
     }
-    return { ready, builtAt, rebuilding: this.progress, lastError: this.lastError };
+    return { ready, builtAt, rebuilding: this.progress, lastError: this.lastError, spansCheck: await this.lastSpansCheckStatus() };
   }
 
   /** The table no longer matches the events (they were written without updating it): reads stop using it. */
@@ -450,6 +619,339 @@ export class FoCheckouts {
       `insert into fo_checkouts_state (id, gen, built_gen) values (1, 2, 0)
        on conflict (id) do update set gen = fo_checkouts_state.gen + 1`,
     );
+  }
+
+  /** Start the daily check of the spans (checkSpans) when it is due and none runs in this process. */
+  startDueSpansCheck(now = Date.now()): Promise<SpansCheck | null> | null {
+    if (this.spansCheckRun || now - this.lastSpansCheck <= SPANS_CHECK_EVERY_MS) return null;
+    this.lastSpansCheck = now;
+    const run = this.checkSpans();
+    run.catch((err) => console.error("[fo checkouts] check of the spans failed:", err));
+    return run;
+  }
+
+  /**
+   * Compare every item's prev_d and fo_use_spans with the same worked out afresh from its day rows, and rewrite
+   * the items that differ. Saves keep the spans by differences only (fo-spans.ts refreshSpans), so a wrong span
+   * (a bug, a manual edit of the database) would otherwise stay wrong until a full rebuild.
+   *
+   * Never holds saves while comparing: each piece of items is compared read-only in one statement (one snapshot,
+   * so exact without locks). Only the items that differ are then locked (their per-item locks, as saves take
+   * them, a few at a time), compared again and rewritten. Pieces are sized by time (~0.2 s) with an equal pause
+   * after each, on the connection holding the field usage rebuild lock (so one pool connection, and never
+   * alongside a rebuild, which fills the spans afresh anyway: then it returns null). One at a time per process.
+   */
+  checkSpans(): Promise<SpansCheck | null> {
+    this.spansCheckRun ??= this.checkSpansNow()
+      .then(
+        async (out) => {
+          // Skipped (a rebuild holds the lock or is due): nothing was checked, so the last result stands.
+          if (out) await this.noteSpansCheck(out.checked, out.fixed, "");
+          return out;
+        },
+        async (err) => {
+          await this.noteSpansCheck(0, [], String(err instanceof Error ? err.message : err));
+          throw err;
+        },
+      )
+      .finally(() => {
+        this.spansCheckRun = null;
+      });
+    return this.spansCheckRun;
+  }
+
+  private async checkSpansNow(): Promise<SpansCheck | null> {
+    const lock = await this.pool.connect();
+    try {
+      const got = await lock.query<{ ok: boolean }>("select pg_try_advisory_lock($1) as ok", [REBUILD_LOCK]);
+      if (!got.rows[0].ok) return null;
+      try {
+        if (!(await this.state(lock)).spans) return null;
+        const started = Date.now();
+        const fixed: string[] = [];
+        let checked = 0;
+        let size = this.spansCheckSize ?? 50;
+        for (let after = ""; ; ) {
+          const t0 = performance.now();
+          const ids = await nextItemIds(lock, after, size);
+          if (!ids.length) break;
+          after = ids[ids.length - 1];
+          // A rebuild asked for in this process goes first (it fills the spans afresh); so does one after events
+          // were changed outside the app (the spans are off until then).
+          if (this.rebuildRun || !(await this.state(lock)).spans) {
+            console.log("[fo checkouts] check of the spans stopped: a rebuild is due");
+            return null;
+          }
+          checked += ids.length;
+          const bad = await spansDiffer(lock, ids);
+          const ms = performance.now() - t0;
+          for (let i = 0; i < bad.length; i += SPANS_FIX_CHUNK) fixed.push(...(await this.fixSpans(lock, bad.slice(i, i + SPANS_FIX_CHUNK))));
+          if (this.atStep) await this.atStep("spans check piece");
+          if (this.spansCheckSize === null) {
+            size = nextPieceSize(size, ms, PIECE_MS, 5, 2000);
+            // Give way to page loads and saves between pieces.
+            await sleep(Math.min(1000, Math.max(20, ms)));
+          }
+        }
+        const out = { checked, fixed, ms: Date.now() - started };
+        console.log(
+          `[fo checkouts] checked the spans of ${checked} items in ${Math.round(out.ms / 1000)} s: ${
+            fixed.length ? `fixed ${fixed.length} (${fixed.slice(0, 10).join(", ")}${fixed.length > 10 ? ", ..." : ""})` : "all matched"
+          }`,
+        );
+        return out;
+      } finally {
+        await lock.query("select pg_advisory_unlock($1)", [REBUILD_LOCK]).catch(() => undefined);
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  /**
+   * Record a finished or failed check in fo_spans_check (so the admin page shows it after a restart, from any
+   * process), counting the runs in a row from the stored ones in the same statement. The row is touched by
+   * nothing else (no save, no rebuild), so this never holds or waits for saves; lock_timeout still bounds it.
+   * Never throws: if the database write fails, the result is kept in this process only (and logged).
+   */
+  private async noteSpansCheck(checked: number, fixed: string[], error: string): Promise<void> {
+    const at = new Date().toISOString();
+    const fixedItems = fixed.slice(0, 10);
+    try {
+      const client = await this.pool.connect();
+      try {
+        await client.query("begin");
+        await client.query("set local lock_timeout = '2s'");
+        // Whether a streak alert is outstanding, locked so only one process owes "back to normal" for it.
+        const before = await client.query<{ announced: boolean }>("select announced from fo_spans_check where id = 1 for update");
+        const wasAnnounced = Boolean(before.rows[0]?.announced);
+        const res = await client.query<SpansCheckRow>(
+          `insert into fo_spans_check as c (id, at, checked, fixed, fixed_items, error, fixing_runs, failed_runs)
+           values (1, $1, $2, $3, $4, $5, case when $5 = '' and $3 > 0 then 1 else 0 end, case when $5 <> '' then 1 else 0 end)
+           on conflict (id) do update set at = excluded.at, checked = excluded.checked, fixed = excluded.fixed,
+             fixed_items = excluded.fixed_items, error = excluded.error,
+             -- A failed check says nothing about fixes: the run of fixing checks carries on through it.
+             fixing_runs = case when excluded.error <> '' then c.fixing_runs when excluded.fixed > 0 then c.fixing_runs + 1 else 0 end,
+             failed_runs = case when excluded.error <> '' then c.failed_runs + 1 else 0 end
+           returning ${SPANS_CHECK_COLS}`,
+          [at, checked, fixed.length, fixedItems, error],
+        );
+        const st = spansCheckFromRow(res.rows[0]);
+        // Slack, once per streak of two (fixing or failing) checks in a row; the stored counts make a streak
+        // span restarts and processes, and only the one update that reaches 2 owes the alert. It is stored as
+        // owed in the same transaction, then delivered (and retried until Slack takes it) by deliverSpansCheckAlert.
+        // The first clean check after an announced streak owes one "back to normal" message (after the streak's
+        // own alert, should that still be owed).
+        const text = spansCheckAlertDue(st, wasAnnounced);
+        st.announced = spansStreakAnnounced(st, wasAnnounced);
+        if (text) {
+          // A "back to normal" message appended to a still-owed alert keeps that alert's last Slack error; a new
+          // alert starts with none.
+          const appended = !st.error && !st.fixed;
+          const owedRes = await client.query<{ alert_error: string; alert_tried_at: string }>(
+            `update fo_spans_check set alert_text = case when $3 and alert_text <> '' then alert_text || E'\n' || $1 else $1 end,
+               alert_error = case when $3 and alert_text <> '' then alert_error else '' end,
+               alert_tried_at = case when $3 and alert_text <> '' then alert_tried_at else '' end,
+               alert_at = $2, alert_claimed_at = null where id = 1
+             returning alert_error, alert_tried_at`,
+            [text, at, appended],
+          );
+          st.alertOwedSince = at;
+          st.alertLastError = owedRes.rows[0]?.alert_error ?? "";
+          st.alertLastTriedAt = owedRes.rows[0]?.alert_tried_at ?? "";
+        }
+        if (st.announced !== Boolean(res.rows[0].announced)) {
+          await client.query("update fo_spans_check set announced = $1 where id = 1", [st.announced]);
+        }
+        await client.query("commit");
+        this.spansCheckStatus = st;
+        // Every stored check also retries an alert still owed from earlier (e.g. Slack was down then).
+        this.startSpansAlertRetry(Date.now(), true);
+        return;
+      } catch (err) {
+        await client.query("rollback").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      console.error("[fo checkouts] could not store the result of the spans check (kept in this process only):", err);
+    }
+    const prev = this.spansCheckStatus;
+    this.spansCheckStatus = {
+      at,
+      checked,
+      fixed: fixed.length,
+      fixedItems,
+      error,
+      fixingRuns: error ? (prev?.fixingRuns ?? 0) : fixed.length ? (prev?.fixingRuns ?? 0) + 1 : 0,
+      failedRuns: error ? (prev?.failedRuns ?? 0) + 1 : 0,
+      // Not stored: the alert (if due) is posted directly below, so only an older stored one can still be owed.
+      alertOwedSince: prev?.alertOwedSince ?? "",
+      alertLastError: prev?.alertOwedSince ? prev.alertLastError : "",
+      alertLastTriedAt: prev?.alertOwedSince ? prev.alertLastTriedAt : "",
+      announced: false,
+    };
+    // Slack, once per streak of two (fixing or failing) checks in a row, and once when a clean check follows it.
+    const wasAnnounced = prev?.announced ?? false;
+    alertSpansCheck(this.spansCheckStatus, wasAnnounced);
+    this.spansCheckStatus.announced = spansStreakAnnounced(this.spansCheckStatus, wasAnnounced);
+  }
+
+  /**
+   * Retry an owed spans check alert (in the background) when SPANS_ALERT_RETRY_MS has passed since this process
+   * last tried, or now when `force` (after each stored check). Called by every read, so the first page load after
+   * a start tries at once.
+   */
+  startSpansAlertRetry(now = Date.now(), force = false): Promise<boolean> | null {
+    if (this.spansAlertRun || (!force && now - this.lastSpansAlertTry < SPANS_ALERT_RETRY_MS)) return null;
+    this.lastSpansAlertTry = now;
+    return this.deliverSpansCheckAlert();
+  }
+
+  /**
+   * Post the spans check alert owed in fo_spans_check (alert_text), if any, and clear it once Slack took it.
+   * Resolves true when this call delivered one. Never throws. One at a time per process; across processes the
+   * alert is claimed first (alert_claimed_at), so two never post it together, and a claim left by a process that
+   * stopped mid-post runs out after SPANS_ALERT_CLAIM. Only this row is touched (never one saves lock), with a
+   * short lock_timeout, so it never holds or waits for saves.
+   */
+  deliverSpansCheckAlert(): Promise<boolean> {
+    this.spansAlertRun ??= this.deliverSpansCheckAlertNow()
+      .catch((err) => {
+        console.error("[fo checkouts] could not deliver the spans check alert (will retry):", err);
+        return false;
+      })
+      .finally(() => {
+        this.spansAlertRun = null;
+      });
+    return this.spansAlertRun;
+  }
+
+  /**
+   * Admin page "Dismiss": drop the owed spans check alert made due at `alertAt` (its alert_at), unsent. Only that
+   * alert: a newer streak's alert stored meanwhile stays owed. Resolves true when it was still owed and is now
+   * dropped. Touches only this row, with a short lock_timeout, so it never holds or waits for saves. A process
+   * already posting it (claimed) may still deliver that one message.
+   */
+  async dismissSpansCheckAlert(alertAt: string): Promise<boolean> {
+    if (!alertAt) return false;
+    const rows = await this.shortSpansAlertTx(
+      "update fo_spans_check set alert_text = '', alert_claimed_at = null, alert_error = '', alert_tried_at = '' where id = 1 and alert_at = $1 and alert_text <> '' returning id",
+      [alertAt],
+    );
+    return rows.length > 0;
+  }
+
+  /** One statement on fo_spans_check in its own transaction with a 2s lock_timeout. */
+  private async shortSpansAlertTx<R extends Record<string, unknown>>(sql: string, params: unknown[]): Promise<R[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("set local lock_timeout = '2s'");
+      const res = await client.query<R>(sql, params);
+      await client.query("commit");
+      return res.rows;
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async deliverSpansCheckAlertNow(): Promise<boolean> {
+    const short = <R extends Record<string, unknown>>(sql: string, params: unknown[]) => this.shortSpansAlertTx<R>(sql, params);
+    // An alert this process posted but could not mark delivered: clear it first, whatever its claim (the claim
+    // is this process's own until it runs out), so it is gone before another process could take it over.
+    if (this.postedSpansAlertAt) {
+      const posted = this.postedSpansAlertAt;
+      await short(
+        "update fo_spans_check set alert_text = '', alert_claimed_at = null, alert_error = '', alert_tried_at = '' where id = 1 and alert_at = $1 and alert_text <> ''",
+        [posted],
+      );
+      // Cleared, or already gone / replaced by a newer streak's alert (which is a different one, owed as usual).
+      this.postedSpansAlertAt = "";
+    }
+    const claimed = await short<{ alert_text: string; alert_at: string }>(
+      `update fo_spans_check set alert_claimed_at = now()
+       where id = 1 and alert_text <> '' and (alert_claimed_at is null or alert_claimed_at < now() - interval '${SPANS_ALERT_CLAIM}')
+       returning alert_text, alert_at`,
+      [],
+    );
+    if (!claimed.length) return false;
+    const { alert_text: text, alert_at: alertAt } = claimed[0];
+    const clear = () =>
+      short("update fo_spans_check set alert_text = '', alert_claimed_at = null, alert_error = '', alert_tried_at = '' where id = 1 and alert_at = $1", [
+        alertAt,
+      ]);
+    try {
+      await postSpansCheckAlert(text);
+    } catch (err) {
+      console.error("[fo checkouts] Could not post the spans check alert to Slack (kept, will retry):", err);
+      // Let the next try (this process or another) have it without waiting for the claim to run out, and keep
+      // why it failed (and when) for the admin page.
+      const why = String(err instanceof Error ? err.message : err).slice(0, 500) || "unknown error";
+      await short("update fo_spans_check set alert_claimed_at = null, alert_error = $2, alert_tried_at = $3 where id = 1 and alert_at = $1", [
+        alertAt,
+        why,
+        new Date().toISOString(),
+      ]).catch(() => undefined);
+      return false;
+    }
+    // Only this alert: a newer streak's alert stored meanwhile stays owed. Should marking it fail, this process
+    // remembers it was posted and tries again a few times within its claim (so no other process can repost it
+    // meanwhile); if all fail, the next try of this process clears it before claiming anything.
+    // Across processes this is at-least-once, not exactly-once: should the database stay unwritable for the whole
+    // claim (SPANS_ALERT_CLAIM), or this process stop right after posting, another process takes the alert over
+    // once the claim runs out and posts it again. A rare duplicate message is preferred to a lost alert.
+    this.postedSpansAlertAt = alertAt;
+    for (let i = 0; ; i++) {
+      try {
+        await clear();
+        this.postedSpansAlertAt = "";
+        break;
+      } catch (err) {
+        const wait = this.spansAlertClearWaitsMs[i];
+        console.error(
+          `[fo checkouts] posted the spans check alert but could not mark it delivered (${wait === undefined ? "will clear it on the next try" : `retrying in ${wait} ms`}):`,
+          err,
+        );
+        if (wait === undefined) break;
+        await sleep(wait);
+      }
+    }
+    return true;
+  }
+
+  /** The last check of the spans as stored (any process); this process's own result if it can't be read. */
+  private async lastSpansCheckStatus(): Promise<SpansCheckStatus | null> {
+    try {
+      const res = await this.pool.query<SpansCheckRow>(`select ${SPANS_CHECK_COLS} from fo_spans_check where id = 1`);
+      const row = res.rows[0];
+      if (!row) return this.spansCheckStatus;
+      const stored = spansCheckFromRow(row);
+      // A result this process could not store (database write failed) is newer than the stored one.
+      return this.spansCheckStatus && this.spansCheckStatus.at > stored.at ? this.spansCheckStatus : stored;
+    } catch {
+      // e.g. the table is not there yet (schema not applied).
+      return this.spansCheckStatus;
+    }
+  }
+
+  /** Rewrite the spans of those of `ids` that still differ once locked; returns them. */
+  private async fixSpans(client: PoolClient, ids: string[]): Promise<string[]> {
+    try {
+      await client.query("begin");
+      await lockItems(client, ids);
+      const still = await spansDiffer(client, ids);
+      if (still.length) await refreshSpans(client, still.map((item_id) => ({ item_id, day: "" })));
+      await client.query("commit");
+      return still;
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    }
   }
 
   /** Rebuild every row from the events into the side copies, then swap them in. One at a time per process. */

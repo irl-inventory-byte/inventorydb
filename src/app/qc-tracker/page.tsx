@@ -25,6 +25,7 @@ import { getStore } from "@/lib/store";
 import { formatIst, istDay } from "@/lib/time";
 import DownloadExcel from "../item-status/DownloadExcel";
 import { cancelBooking, createBooking, editBooking, imStep, issueAssets, prepareBooking, pullBack } from "./actions";
+import FoPicker from "./FoPicker";
 import KitFields from "./KitFields";
 import s from "./tracker.module.css";
 
@@ -118,10 +119,7 @@ function BookingFields({ hubs, people, b }: { hubs: HubRow[]; people: PersonRow[
   return (
     <div className={s.grid}>
       <label className={s.field}>FO (name as per Aadhaar)
-        <select name="fo" required defaultValue={b?.fo_id ?? ""}>
-          <option value="" disabled>Choose the FO</option>
-          {fos.map((p) => <option key={p.person_id} value={p.person_id}>{p.name}{p.mobile ? ` · ${p.mobile}` : ""}</option>)}
-        </select>
+        <FoPicker fos={fos.map((p) => ({ id: p.person_id, label: `${p.name}${p.mobile ? ` · ${p.mobile}` : ""}` }))} initial={b?.fo_id} />
       </label>
       <label className={s.field}>Location
         <select name="hub" required defaultValue={b?.hub ?? ""}>
@@ -166,7 +164,7 @@ function OpsView({ rows, hubs, people, hubName, now }: { rows: QcBooking[]; hubs
         <p className={`${s.muted} ${s.small}`}>
           Kit counts follow the number of rigs; change any of them if this FO needs a different number. Bookings made after {BOOKING_DEADLINE_HOUR}:00 the day before the FO reports are marked &ldquo;Late booking&rdquo;. FO not on the list? Add them in Manage people.
         </p>
-        <div className={s.row}><button className={s.btn}>Book rigs</button></div>
+        <div className={s.row}><button className={s.btn}>Book items</button></div>
       </form>
 
       <h2>Bookings (open, and the last 7 days)</h2>
@@ -388,7 +386,12 @@ function RecordsView({ rows, hubs, hubName, now, sp, today }: {
           </label>
         </div>
         <div className={s.row}>
-          <input name="q" defaultValue={q} placeholder="Search FO name, phone or rig ID" className={s.input} style={{ flex: "1 1 220px", maxWidth: 320 }} />
+          <input name="q" defaultValue={q} list="qc-fo-names" autoComplete="off" placeholder="Search FO name, phone or rig ID" className={s.input} style={{ flex: "1 1 220px", maxWidth: 320 }} />
+          <datalist id="qc-fo-names">
+            {[...new Set(rows.map((b) => b.fo_name.trim()).filter(Boolean))]
+              .sort((a, c) => a.localeCompare(c))
+              .map((name) => <option key={name} value={name} />)}
+          </datalist>
           <button className={`${s.btn} ${s.ghost}`}>Show</button>
           <DownloadExcel href={`/api/qc-tracker?${qs}`} label="Download in Excel" style={{ padding: "8px 14px", border: "1px dashed currentColor", borderRadius: 8, fontWeight: 600 }} />
         </div>

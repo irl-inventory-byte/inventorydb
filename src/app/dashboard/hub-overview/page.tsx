@@ -95,6 +95,30 @@ function facility(value: string): "yes" | "no" | "unknown" {
   return v ? "yes" : "unknown";
 }
 
+/** The facilities every hub is checked for, each with a small icon. Sheet columns are matched by name. */
+const FACILITY_LIST: { name: string; icon: string; match: RegExp }[] = [
+  { name: "Tea / Juice", icon: "☕", match: /tea|juice|coffee/ },
+  { name: "2 Wheeler", icon: "🛵", match: /wheeler|bike|scooter/ },
+  { name: "Drinking Water", icon: "💧", match: /water/ },
+  { name: "First Aid Kit", icon: "🩹", match: /first aid|medical/ },
+  { name: "Fire Extinguisher", icon: "🧯", match: /fire/ },
+  { name: "Wi-fi", icon: "📶", match: /wi-?fi|internet/ },
+  { name: "CCTV", icon: "📹", match: /cctv|camera/ },
+  { name: "AC", icon: "❄️", match: /\bac\b|air ?con/ },
+  { name: "Power backup", icon: "🔋", match: /power backup|generator|inverter|ups\b/ },
+];
+
+function facilityRows(fields: HubField[]) {
+  const used = new Set<string>();
+  const rows = FACILITY_LIST.map((f) => {
+    const hit = fields.find((x) => !used.has(x.heading) && f.match.test(x.heading.toLowerCase()));
+    if (hit) used.add(hit.heading);
+    return { name: f.name, icon: f.icon, value: hit?.value ?? "", inSheet: !!hit };
+  }).filter((f) => f.inSheet || !["AC", "Power backup"].includes(f.name));
+  for (const x of fields) if (!used.has(x.heading)) rows.push({ name: x.heading, icon: "•", value: x.value, inSheet: true });
+  return rows;
+}
+
 export default async function HubOverviewPage({ searchParams }: PageProps<"/dashboard/hub-overview">) {
   const user = await requireRole();
   const sp = await searchParams;
@@ -267,7 +291,7 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
             {section("owner").length ? <Facts fields={section("owner")} /> : <Missing hint={'"Owner name", "Owner phone"'} />}
           </Card>
 
-          <Card title="IM at this hub">
+          <Card title={`IM at this hub (${ims.length})`}>
             {ims.length ? (
               ims.map((im) => (
                 <div key={im.name + im.email} className={s.person}>
@@ -406,20 +430,20 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
           </Card>
 
           <Card title="Facilities">
-            {facilities.length ? (
-              <div className={s.chips}>
-                {facilities.map((f) => {
-                  const st = facility(f.value);
-                  return (
-                    <span key={f.heading} className={s.chip} title={f.value || "Not filled in"}>
-                      <span className={s[st]}>{st === "yes" ? "✓" : st === "no" ? "✗" : "?"}</span>
-                      {f.heading}
-                    </span>
-                  );
-                })}
-              </div>
-            ) : (
-              <Missing hint={'"Tea/Juice", "2 Wheeler", "Drinking Water", "First Aid Kit", "Fire Extinguisher", "Wi-fi", "CCTV" (Yes / No)'} />
+            <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }}>
+              {facilityRows(facilities).map((f) => {
+                const st = f.inSheet ? facility(f.value) : "unknown";
+                return (
+                  <li key={f.name} style={{ display: "flex", alignItems: "center", gap: 8 }} title={f.value || "Not filled in"}>
+                    <span aria-hidden="true" style={{ width: 22, textAlign: "center" }}>{f.icon}</span>
+                    <span style={{ flex: 1 }}>{f.name}</span>
+                    <span className={s[st]}>{st === "yes" ? "✓ Yes" : st === "no" ? "✗ No" : "Not filled in"}</span>
+                  </li>
+                );
+              })}
+            </ul>
+            {facilities.length === 0 && (
+              <p className={s.empty} style={{ marginTop: 8 }}>Add these as Yes / No columns in the hub sheet to fill them in.</p>
             )}
           </Card>
 
