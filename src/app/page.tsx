@@ -23,6 +23,8 @@ interface Tile {
   emails?: string[];
 }
 
+// One shared Finch Canvas holds the QC Station, Hardware Maintenance and Lifecycle & RCA areas.
+const FINCH_RIG_OPS_CANVAS_URL = "https://finch.instawork.com/canvas/share/YlLZKVeIM4tTIoGBZnM_Hg";
 
 // A tile only shows for the configured roles.
 const WORK: Tile[] = [
@@ -96,6 +98,27 @@ const WORK: Tile[] = [
     desc: "Rigs with no activity for 2+ days: where they are, who has them, why, with a photo.",
     icon: "alert",
     roles: ["admin", "im", "hardware","qc"],
+  },
+  {
+    href: FINCH_RIG_OPS_CANVAS_URL,
+    title: "QC Station",
+    desc: "Access QC station activity, check-ins, check-outs and QC results.",
+    icon: "check",
+    roles: ["admin", "qc", "hardware"],
+  },
+  {
+    href: FINCH_RIG_OPS_CANVAS_URL,
+    title: "Hardware Maintenance",
+    desc: "Access hardware maintenance, repair activity and repair history.",
+    icon: "wrench",
+    roles: ["admin", "hardware", "qc"],
+  },
+  {
+    href: FINCH_RIG_OPS_CANVAS_URL,
+    title: "Shared Lifecycle & RCA",
+    desc: "Access Fleet Overview, Rig Explorer, Lifecycle Analytics and Evidence Centre.",
+    icon: "chart",
+    roles: ["admin", "im", "qc", "hardware"],
   },
   {
     href: "/dashboard/hub-overview",
@@ -228,7 +251,7 @@ function Section({
       <div className={styles.menuGrid}>
         {tiles.map((t) => (
           <Link
-            key={t.href}
+            key={`${t.href}|${t.title}`}
             href={t.href}
             className={styles.menuItem}
             {...(t.href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}
