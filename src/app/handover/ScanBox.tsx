@@ -41,6 +41,7 @@ export default function ScanBox({
   allowed,
   autoFocus = true,
   injected,
+  initialText = "",
 }: {
   id: string;
   items: { id: string; status: Status; hub: string; type?: string; qc?: string; note?: string; aliases?: string[] }[];
@@ -51,8 +52,9 @@ export default function ScanBox({
   hubNames?: Record<string, string>;
   autoFocus?: boolean; // false when something else on the page (e.g. a batch code field) should get focus first
   injected?: { ids: string[]; nonce: number }; // ids to add from elsewhere on the page (e.g. a scanned batch receipt)
+  initialText?: string; // filled in already (e.g. the rigs of a QC checkout booking)
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText);
   const [focused, setFocused] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {

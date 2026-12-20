@@ -1,11 +1,11 @@
 import Link from "next/link";
+import { MAP_PINS } from "@/lib/hub-pins";
 import { requireRole } from "@/lib/authz";
 import { getStore } from "@/lib/store";
-import { ITEM_TYPE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
-import { formatMobile } from "@/lib/mobile";
+import { ITEM_TYPE_LABELS, ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { istTimestamp } from "@/lib/time";
 import { readHubSheet, rowForCity, parseLatLng, type HubField, type HubSection } from "@/lib/hub-sheet";
-import type { Status } from "@/lib/schema";
+import type { Role, Status } from "@/lib/schema";
 import { HUB_ROOMS, canUploadTo, uploadCities } from "@/lib/hub-photos";
 import PhotoUpload from "./PhotoUpload";
 import { deleteHubPhoto } from "./actions";
@@ -14,16 +14,6 @@ import styles from "../dashboard.module.css";
 import s from "./hub-overview.module.css";
 
 
-/** Map pins set here instead of in the hub sheet, by city (lower case). */
-const BANGALORE_PIN = {
-  pos: [12.9278255, 77.632838] as [number, number],
-  query: "Instawork India, Koramangala, Bengaluru",
-  link: "https://www.google.com/maps/place/Instawork+India/data=!4m2!3m1!1s0x0:0x46b2109d381882f4",
-};
-const MAP_PINS: Record<string, { pos: [number, number]; query: string; link: string }> = {
-  bangalore: BANGALORE_PIN,
-  bengaluru: BANGALORE_PIN,
-};
 
 /**
  * Hub Overview: one city's hub at a glance. Every role can view; IMs (own city) and admins can add
@@ -60,12 +50,22 @@ function Value({ value }: { value: string }) {
   );
 }
 
+/** Order of the role groups in the "Active people" list. */
+const PEOPLE_ROLES: Role[] = ["im", "ic", "ifo", "fo", "qc", "rig", "hardware", "internal", "admin"];
+
 function Facts({ fields }: { fields: HubField[] }) {
   return (
     <dl className={s.facts}>
       {fields.map((f) => (
         <div key={f.heading} style={{ display: "contents" }}>
-          <dt>{f.heading}</dt>
+          {/* Two or more spaces (or a line break) in a sheet heading start a new line, e.g. "Airbnb  Exact Location". */}
+          <dt>
+            {f.heading.split(/\s*\n\s*| {2,}/).map((part, i) => (
+              <span key={i} style={{ display: "block" }}>
+                {part}
+              </span>
+            ))}
+          </dt>
           <dd>
             <Value value={f.value} />
           </dd>
@@ -123,10 +123,9 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
   const user = await requireRole();
   const sp = await searchParams;
   const store = getStore();
-  const [hubs, people, users, items, sheet, hubPhotos] = await Promise.all([
+  const [hubs, people, items, sheet, hubPhotos] = await Promise.all([
     store.list("hubs"),
     store.list("people"),
-    store.list("users"),
     store.list("items"),
     readHubSheet(),
     store.list("hub_photos"),
@@ -155,11 +154,13 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
   const cityPeople = people.filter((p) => inCity.has(p.hub) && p.active !== "false");
   const fos = cityPeople.filter((p) => p.role === "fo").length;
   const ifos = cityPeople.filter((p) => p.role === "ifo").length;
-  const emailOf = new Map<string, string>();
-  for (const u of users) if (u.person_id && u.active !== "false") emailOf.set(u.person_id, u.email);
-  const ims = cityPeople
-    .filter((p) => p.role === "im")
-    .map((p) => ({ name: p.name, email: emailOf.get(p.person_id) || (p.linked_user ?? "").trim(), phone: p.mobile ? formatMobile(p.mobile) : "" }));
+  const byName = (a: string, b: string) => a.localeCompare(b);
+  const ims = cityPeople.filter((p) => p.role === "im").map((p) => p.name).sort(byName);
+  // Every active person at this city's hubs, by role (names only).
+  const activeByRole = PEOPLE_ROLES.map((role) => ({
+    role,
+    names: cityPeople.filter((p) => p.role === role).map((p) => p.name).sort(byName),
+  })).filter((g) => g.names.length > 0);
   const ics = cityPeople.filter((p) => p.role === "ic").map((p) => p.name);
 
   const cityItems = items.filter((i) => inCity.has(i.current_hub));
@@ -248,7 +249,13 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
 
         <div className={s.grid}>
           <Card title="Address & location">
-            {address.length ? <Facts fields={address} /> : <Missing hint={'"Address"'} />}
+            {address.length ? (
+              <Facts fields={address} />
+            ) : pinned?.address ? (
+              <Facts fields={[{ heading: "Address", value: pinned.address, section: "address" }]} />
+            ) : (
+              <Missing hint={'"Address"'} />
+            )}
             {mapQuery ? (
               <>
                 <iframe
@@ -293,15 +300,11 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
 
           <Card title={`IM at this hub (${ims.length})`}>
             {ims.length ? (
-              ims.map((im) => (
-                <div key={im.name + im.email} className={s.person}>
-                  <strong>{im.name}</strong>
-                  <div className={styles.muted}>
-                    {im.email ? <a href={`mailto:${im.email}`} className={styles.link}>{im.email}</a> : "No email"} ·{" "}
-                    {im.phone ? <a href={`tel:${im.phone.replace(/\s/g, "")}`} className={styles.link}>{im.phone}</a> : "No phone"}
-                  </div>
-                </div>
-              ))
+              <ul className={s.names}>
+                {ims.map((name, i) => (
+                  <li key={name + i}>{name}</li>
+                ))}
+              </ul>
             ) : (
               <p className={s.empty}>No active IM in the app for {city}.</p>
             )}
@@ -337,6 +340,23 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
               </>
             ) : (
               <Missing hint={'"Data Captain", "Live QA", "Field QA", "IC Name"'} />
+            )}
+            <h3 style={{ margin: "14px 0 6px", fontSize: "0.95rem" }}>Active people ({n(cityPeople.length)})</h3>
+            {activeByRole.length ? (
+              activeByRole.map((g) => (
+                <details key={g.role} className={styles.details} style={{ marginTop: 6 }}>
+                  <summary>
+                    {ROLE_LABELS[g.role]} ({n(g.names.length)})
+                  </summary>
+                  <ul className={s.names}>
+                    {g.names.map((name, i) => (
+                      <li key={name + i}>{name}</li>
+                    ))}
+                  </ul>
+                </details>
+              ))
+            ) : (
+              <p className={s.empty}>No active people in the app for {city}.</p>
             )}
           </Card>
 

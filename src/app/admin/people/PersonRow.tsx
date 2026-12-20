@@ -13,12 +13,15 @@ export default function PersonRow({
   hubs,
   keep = "",
   foOnly = false,
+  canSetDemoManager = false,
 }: {
   person: Person;
   hubs: Hub[];
   keep?: string;
   /** IC view: the role can only be FO. */
   foOnly?: boolean;
+  /** Admin view: shows the "Demo rig manager" tick (lib/rsm.ts). */
+  canSetDemoManager?: boolean;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const submit = () => formRef.current?.requestSubmit();
@@ -66,6 +69,17 @@ export default function PersonRow({
       <label>
         <input type="checkbox" name="active" defaultChecked={person.active !== "false"} onChange={submit} /> Active
       </label>
+      {canSetDemoManager && (
+        <label title="May send demo rigs to RSMs and open the Demo rigs page; RSMs send rigs back to them">
+          <input
+            type="checkbox"
+            name="demo_rig_manager"
+            defaultChecked={person.demo_rig_manager === "true"}
+            onChange={submit}
+          />{" "}
+          Demo rig manager
+        </label>
+      )}
     </form>
   );
 }

@@ -8,7 +8,7 @@ type Fo = { id: string; label: string };
  * FO picker for a booking: type part of a name or phone number to narrow the list, then pick one.
  * The chosen person_id is sent as a hidden "fo" field; the form can't be sent until an FO is picked.
  */
-export default function FoPicker({ fos, initial }: { fos: Fo[]; initial?: string }) {
+export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; initial?: string; name?: string }) {
   const listId = useId();
   const start = fos.find((f) => f.id === initial);
   const [chosen, setChosen] = useState<Fo | undefined>(start);
@@ -32,7 +32,7 @@ export default function FoPicker({ fos, initial }: { fos: Fo[]; initial?: string
 
   return (
     <div style={{ position: "relative" }}>
-      <input type="hidden" name="fo" value={chosen?.id ?? ""} />
+      <input type="hidden" name={name} value={chosen?.id ?? ""} />
       <input
         ref={input}
         type="text"

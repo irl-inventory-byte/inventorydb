@@ -10,6 +10,7 @@ export const PERSON_ROLES = [
   ["qc", "QC team"],
   ["internal", "Internal"],
   ["ic", "IC"],
+  ["rsm", "RSM (demo rigs)"],
 ] as const;
 export type PersonRole = (typeof PERSON_ROLES)[number][0];
 

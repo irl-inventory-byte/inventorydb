@@ -12,10 +12,14 @@ const nextConfig: NextConfig = {
     staleTimes: {
       dynamic: 0,
     },
-    // Travel Desk imports upload the whole Excel workbook (~0.6 MB today); the default limit is 1 MB.
+    // Travel Desk imports upload the whole Excel workbook (~0.6 MB today); Lost / Retired reports carry
+    // up to 20 MB of photos and PDFs (src/lib/report-files.ts). The default limit is 1 MB.
     serverActions: {
-      bodySizeLimit: "10mb",
+      bodySizeLimit: "25mb",
     },
+    // The proxy (src/proxy.ts) buffers request bodies up to this size (10 MB by default), so a report
+    // with large files must fit here too.
+    proxyClientMaxBodySize: "25mb",
   },
 };
 

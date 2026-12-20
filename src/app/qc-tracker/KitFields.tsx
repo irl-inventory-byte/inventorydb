@@ -9,13 +9,15 @@ type Kit = { key: string; name: string; perRig: number };
  * Kit counts for a booking. Each count follows "Number of rigs" in the same form
  * until someone types in it; after that it keeps the typed number.
  */
-export default function KitFields({ kit, initial, touched }: { kit: Kit[]; initial: number[]; touched: boolean }) {
+export default function KitFields({ kit, initial, touched, suffix = "", rigsName = "rigs" }: {
+  kit: Kit[]; initial: number[]; touched: boolean; suffix?: string; rigsName?: string;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [values, setValues] = useState(initial.map(String));
   const typed = useRef<boolean[]>(kit.map(() => touched));
 
   useEffect(() => {
-    const rigs = box.current?.closest("form")?.querySelector<HTMLInputElement>('input[name="rigs"]');
+    const rigs = box.current?.closest("form")?.querySelector<HTMLInputElement>(`input[name="${rigsName}"]`);
     if (!rigs) return;
     const follow = () => {
       const n = Number(rigs.value);
@@ -24,7 +26,7 @@ export default function KitFields({ kit, initial, touched }: { kit: Kit[]; initi
     };
     rigs.addEventListener("input", follow);
     return () => rigs.removeEventListener("input", follow);
-  }, [kit]);
+  }, [kit, rigsName]);
 
   return (
     <div ref={box} className={s.kitInputs}>
@@ -32,7 +34,7 @@ export default function KitFields({ kit, initial, touched }: { kit: Kit[]; initi
         <label key={k.key} className={s.field}>
           {k.name}
           <input
-            name={`kit_${k.key}`}
+            name={`kit_${k.key}${suffix}`}
             type="number"
             min={0}
             max={200}

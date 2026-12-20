@@ -9,7 +9,10 @@ import { ROLE_LABELS, one } from "@/lib/labels";
 import type { Role } from "@/lib/schema";
 import { formatIst, istTimestamp } from "@/lib/time";
 import { TRAVEL_DESK_EMAILS, TRAVEL_ROLES } from "@/lib/travel";
+import { canManageDemoRigs } from "@/lib/rsm";
+import { getStore } from "@/lib/store";
 import { readEmailSettingsProblem, type EmailSettingsProblem } from "@/lib/receipt-email-alert";
+import { IFO_DESK_EMAILS } from "@/lib/ifo-trip";
 import styles from "./dashboard/dashboard.module.css";
 import { Icon, type IconName } from "./dashboard/icons";
 
@@ -21,6 +24,8 @@ interface Tile {
   roles: Role[];
   /** Shown for these logins too, whatever their role. */
   emails?: string[];
+  /** Also shown to Varun Kamath (demo rig manager, lib/rsm.ts), whatever his role. */
+  demoRigManager?: boolean;
 }
 
 // One shared Finch Canvas holds the QC Station, Hardware Maintenance and Lifecycle & RCA areas.
@@ -79,10 +84,19 @@ const WORK: Tile[] = [
   },
   {
     href: "/qc-tracker",
-    title: "QC checker tracker",
+    title: "QC checkout tracker",
     desc: "Ops books rigs for an FO, QC prepares them, IM hands them over. Live status and Excel download.",
     icon: "check",
-    roles: ["admin", "ic", "qc", "im"],
+    // Every role (user, 2026-12-16); only the tracker teams can save in it.
+    roles: ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"],
+  },
+  {
+    href: "/demo-rigs",
+    title: "Demo rigs",
+    desc: "Who has which demo rig: rigs with RSMs, on the way, days held. Download as Excel.",
+    icon: "users",
+    roles: ["admin"],
+    demoRigManager: true,
   },
   {
     href: "/attention",
@@ -168,10 +182,33 @@ const WORK: Tile[] = [
   {
     href: "/travel",
     title: "Travel Desk",
-    desc: "Daily IFO travel and stay bookings, kit carried, and spend by where it was paid from.",
+    desc: "Travel expense report from the MMT Bookings sheet: spend by mode, city, day and booking desk.",
     icon: "truck",
     roles: TRAVEL_ROLES,
     emails: TRAVEL_DESK_EMAILS,
+  },
+  {
+    href: "/ifo-trip",
+    title: "My trip",
+    desc: "Items you're carrying, flight receipt, and photo + location check-ins until you reach the hub.",
+    icon: "truck",
+    roles: ["ifo"],
+  },
+  {
+    href: "/ifo-trips",
+    title: "IFO trips",
+    desc: "Create a trip for an IFO with the items they carry, and see where each IFO is now.",
+    icon: "truck",
+    roles: [],
+    // Only the IFO desk logins (user, 2026-12-19), whatever their role; other admins don't see it.
+    emails: IFO_DESK_EMAILS,
+  },
+  {
+    href: "/ifo-trips/arrivals",
+    title: "IFO arrivals",
+    desc: "IFOs coming to your city: where they are, ETA to the hub, and the item count check on arrival.",
+    icon: "inbox",
+    roles: ["admin", "im"],
   },
   {
     href: "/admin/people",
@@ -279,7 +316,7 @@ function Section({
 export default async function Home({
   searchParams,
 }: {
-  searchParams: Promise<{ denied?: string | string[] }>;
+  searchParams: Promise<{ denied?: string | string[]; viewonly?: string | string[] }>;
 }) {
   const user = await requireRole();
   const sp = await searchParams;
@@ -300,7 +337,12 @@ export default async function Home({
         ? "Good afternoon"
         : "Good evening";
 
-  const workTiles = WORK;
+  // A demo rig manager (ticked on the People page) sees the Demo rigs tile whatever their role (only a linked internal login needs the lookup).
+  const demoManager =
+    user.role === "admin" ||
+    (!!user.personId && canManageDemoRigs(user, await getStore().list("people").catch(() => [])));
+  // An IFO sees only their trip tile (user, 2026-12-19).
+  const workTiles = user.role === "ifo" ? WORK.filter((t) => t.href === "/ifo-trip") : WORK;
 
   // Admins see when receipt emails can't go out because of a settings mistake (only in the server log
   // otherwise, since a handover still saves when its email fails). A read problem just hides the notice.
@@ -397,6 +439,12 @@ export default async function Home({
           </p>
         )}
 
+        {one(sp.viewonly) && (
+          <p className={styles.banner}>
+            Your login is view only, so nothing was saved.
+          </p>
+        )}
+
         {one(sp.denied) && (
           <p className={styles.banner}>
             Your role can&apos;t open that page.
@@ -407,7 +455,10 @@ export default async function Home({
           label="Work"
           tiles={workTiles.filter(
             // In the IC role only the IC tiles show, even for logins named in a tile's emails (e.g. Travel Desk).
-            (t) => t.roles.includes(user.role) || (user.role !== "ic" && (t.emails?.includes(email.toLowerCase()) ?? false)),
+            (t) =>
+              t.roles.includes(user.role) ||
+              (user.role !== "ifo" && t.demoRigManager && demoManager) ||
+              (user.role !== "ic" && user.role !== "ifo" && (t.emails?.includes(email.toLowerCase()) ?? false)),
           )}
         />
 

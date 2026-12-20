@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { CSSProperties } from "react";
 import { requireRole } from "@/lib/authz";
 import { one } from "@/lib/labels";
+import { demoRigManagers } from "@/lib/rsm";
 import { getStore } from "@/lib/store";
 import styles from "../admin.module.css";
 import { addPerson } from "./actions";
@@ -18,6 +19,7 @@ const ROLE_LABELS = {
   qc: "QC team",
   internal: "Internal",
   ic: "IC",
+  rsm: "RSM (demo rigs)",
 } as const;
 
 type PersonRole = keyof typeof ROLE_LABELS;
@@ -262,6 +264,7 @@ export default async function PeoplePage({
               <option value="hardware">Hardware team</option>
               <option value="qc">QC team</option>
               <option value="internal">Internal</option>
+              <option value="rsm">RSM (demo rigs)</option>
             </select>
           </label>
           )}
@@ -399,6 +402,17 @@ export default async function PeoplePage({
 
       <h2 style={{ marginTop: 24 }}>People list</h2>
 
+      {/* Demo rig managers: admin only, set with the tick on each row (lib/rsm.ts). */}
+      {me.role === "admin" && (
+        <p className={styles.muted}>
+          Demo rig managers (send demo rigs to RSMs, get them back, see the Demo rigs page):{" "}
+          <strong>
+            {demoRigManagers(allPeople).map((p) => p.name).join(", ") || "none yet, only admins"}
+          </strong>
+          . Use the Demo rig manager tick on a person to change this.
+        </p>
+      )}
+
       {missingMobile > 0 && (
         <p className={styles.error} role="status">
           {missingMobile} {missingMobile === 1 ? "person has" : "people have"} no
@@ -444,6 +458,7 @@ export default async function PeoplePage({
                   person={person}
                   hubs={editingHubs}
                   foOnly={icOnly}
+                  canSetDemoManager={me.role === "admin"}
                 />
               </div>
             );

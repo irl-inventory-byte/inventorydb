@@ -18,6 +18,7 @@ import ReceiveScanArea from "./ReceiveScanArea";
 import ReceivedList from "./ReceivedList";
 import BackLink from "../../BackLink";
 import { lastEventsFor } from "@/lib/event-lookup";
+import { isRsmFaultSend } from "@/lib/rsm";
 
 export default async function ReceivePage({
   searchParams,
@@ -48,18 +49,20 @@ export default async function ReceivePage({
       people,
       users,
       (id) => hubNames.get(id) ?? id,
-      ["im", "rig", "qc", "hardware", "internal"]
+      ["im", "rig", "qc", "hardware", "internal", "rsm"]
     )
   );
 
   // QC team: receive ANY rig sent to the QC team. Hardware team: receive ANY rig sent to the hardware team.
   // No hub to choose.
-  const HELD_FROM: Partial<Record<Role, Status>> = { qc: "pending_qc", hardware: "pending_hardware" };
+  // RSM: only the demo rigs sent to them (lib/rsm.ts).
+  const HELD_FROM: Partial<Record<Role, Status>> = { qc: "pending_qc", hardware: "pending_hardware", rsm: "pending_rsm" };
   const heldFrom = HELD_FROM[user.role as Role];
   if (heldFrom) {
     // QC and hardware: every rig sent to the team, whoever it was sent to. Received under your linked person.
-    const wholeTeam = true;
-    const team = user.role === "qc" ? "QC team" : "hardware team";
+    const isRsm = user.role === "rsm";
+    const wholeTeam = !isRsm;
+    const team = user.role === "qc" ? "QC team" : isRsm ? "you" : "hardware team";
     const notLinked = !user.personId;
     // Exactly why, so the admin knows what to fix (wrong role in People, missing email, inactive, …).
     const whyNotLinked = notLinked
@@ -69,7 +72,9 @@ export default async function ReceivePage({
           people,
         )
       : "";
-    const waiting = items.filter((i) => i.status === heldFrom);
+    const waiting = items.filter(
+      (i) => i.status === heldFrom && (!isRsm || (!!user.personId && i.current_holder === user.personId)),
+    );
     const personNames = new Map(people.map((p) => [p.person_id, p.name]));
     // Who sent each rig, and when: from the rig's latest handover.
     // Only the waiting rigs' latest events (who sent it and when), not the whole history.
@@ -78,6 +83,12 @@ export default async function ReceivePage({
       const e = eventById.get(id);
       return (e?.from_person || personNames.get(e?.from_id ?? "") || e?.from_id || "—").trim() || "—";
     };
+    // A faulty demo rig an RSM sent straight to QC: marked, with the RSM's note on what is wrong.
+    const rsmFault = (id: string) => {
+      const e = eventById.get(id);
+      return isRsmFaultSend(e, people) ? (e?.note ?? "").trim() || "—" : undefined;
+    };
+    const fromRsm = waiting.filter((i) => rsmFault(i.last_event_id) !== undefined).length;
     const sentOn = (id: string) => {
       const e = eventById.get(id);
       return e?.occurred_at ? formatIst(e.occurred_at) : "—";
@@ -87,11 +98,18 @@ export default async function ReceivePage({
         <p className={styles.back}>
           <BackLink />
         </p>
-        <h1>Receive rigs</h1>
-        <p className={styles.muted}>
-          Rigs sent to the {team} show here until someone receives them. Anyone in the {team} can receive them,
-          whoever they were sent to. Scan each rig you have in hand, then press Receive.
-        </p>
+        <h1>{isRsm ? "Receive demo rigs" : "Receive rigs"}</h1>
+        {isRsm ? (
+          <p className={styles.muted}>
+            Demo rigs sent to you show here until you receive them. Only demo rigs sent to you can be received.
+            Scan each rig you have in hand, then press Receive.
+          </p>
+        ) : (
+          <p className={styles.muted}>
+            Rigs sent to the {team} show here until someone receives them. Anyone in the {team} can receive them,
+            whoever they were sent to. Scan each rig you have in hand, then press Receive.
+          </p>
+        )}
 
         {notLinked && (
           <p className={styles.error}>
@@ -100,10 +118,15 @@ export default async function ReceivePage({
           </p>
         )}
         <h2>
-          Waiting for the {team} ({waiting.length})
+          Waiting for {isRsm ? "you" : `the ${team}`} ({waiting.length})
         </h2>
+        {fromRsm > 0 && (
+          <p style={{ color: "#B42318" }}>
+            <strong>{fromRsm}</strong> faulty demo rig{fromRsm === 1 ? "" : "s"} sent by an RSM: see the fault note under Sent by.
+          </p>
+        )}
         {waiting.length === 0 ? (
-          <p className={styles.muted}>No rigs are waiting for the {team}.</p>
+          <p className={styles.muted}>No rigs are waiting for {isRsm ? "you" : `the ${team}`}.</p>
         ) : (
           <table className={styles.table}>
             <thead>
@@ -127,7 +150,22 @@ export default async function ReceivePage({
                       <strong>{personNames.get(i.current_holder) ?? (i.current_holder || "—")}</strong>
                     </td>
                   )}
-                  <td>{sentBy(i.last_event_id)}</td>
+                  <td>
+                    {sentBy(i.last_event_id)}
+                    {rsmFault(i.last_event_id) !== undefined && (
+                      <>
+                        {" "}
+                        <span
+                          style={{ display: "inline-block", padding: "1px 7px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: "#fde7e5", color: "#B42318" }}
+                        >
+                          RSM · faulty demo rig
+                        </span>
+                        <div style={{ whiteSpace: "pre-wrap", marginTop: 4 }}>
+                          <strong>Fault:</strong> {rsmFault(i.last_event_id)}
+                        </div>
+                      </>
+                    )}
+                  </td>
                   <td>{sentOn(i.last_event_id)}</td>
                   <td>{[i.brand, i.model].filter(Boolean).join(" ") || "—"}</td>
                   <td>{hubNames.get(i.current_hub) ?? i.current_hub}</td>
@@ -143,7 +181,7 @@ export default async function ReceivePage({
             hub=""
             hubNames={Object.fromEntries(hubNames)}
             allowed={[heldFrom]}
-            items={items.map((item) => ({
+            items={(isRsm ? items.filter((i) => i.item_type === "rig" && (i.status !== heldFrom || i.current_holder === user.personId)) : items).map((item) => ({
               id: item.item_id,
               status: item.status,
               hub: item.current_hub,

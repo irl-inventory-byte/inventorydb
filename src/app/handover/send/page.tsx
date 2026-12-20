@@ -15,6 +15,9 @@ import SendToFields from "./SendToFields";
 import { personHasRole, secondaryByPerson } from "@/lib/roles";
 import { mobileAliases } from "@/lib/scan";
 import BackLink from "../../BackLink";
+import { rigList } from "@/lib/qc-tracker";
+import { getStore } from "@/lib/store";
+import { canManageDemoRigs, demoRigManagers, isDemoRigManager } from "@/lib/rsm";
 
 // The Send to list, grouped so it is easy to scan. What each group means is in the hint under the field.
 const GROUP_LABELS: Record<string, string> = {
@@ -25,6 +28,7 @@ const GROUP_LABELS: Record<string, string> = {
   qc: "QC team",
   hardware: "Hardware team",
   internal: "Internal",
+  rsm: "RSM (demo rigs)",
 };
 
 // Who each sender can send to. The full rig rules are checked on save (lib/handover.ts).
@@ -35,11 +39,14 @@ const SEND_TO: Record<string, Role[]> = {
   rig: ["im", "ifo", "fo", "rig", "internal"],
   qc: ["im", "qc"], // QC pass → IM, transfer → another QC person. Fail no longer sends anywhere from
   // here — it just flags the rig. Handing a failed rig to hardware is its own step: see /qc/handover.
+  // demo rigs: back to a demo rig manager (whatever their role, listed under "internal" below), to another
+  // RSM, or to QC if faulty (lib/rsm.ts)
+  rsm: ["internal", "rsm", "qc"],
   hardware: ["im", "hardware"], // repaired → IM, or a transfer to another hardware person (R&D and Dead: nobody)
 };
 
 // QC and hardware teams send the rigs they are holding.
-const HELD: Partial<Record<Role, Status>> = { qc: "with_qc", hardware: "with_hardware" };
+const HELD: Partial<Record<Role, Status>> = { qc: "with_qc", hardware: "with_hardware", rsm: "with_rsm" };
 
 export default async function SendPage({
   searchParams,
@@ -72,7 +79,10 @@ export default async function SendPage({
       return undefined;
     }
   };
-  const scanItems = items.map((i) => ({
+  // An RSM sees only the demo rigs with them, not other RSMs' rigs.
+  const isRsm = user.role === "rsm";
+  const sendable = isRsm ? items.filter((i) => i.item_type === "rig" && i.current_holder === user.personId) : items;
+  const scanItems = sendable.map((i) => ({
     id: i.item_id,
     status: i.status,
     hub: i.current_hub,
@@ -90,7 +100,7 @@ export default async function SendPage({
   const recipients = people.filter((p) => p.active !== "false").sort((a, b) => a.name.localeCompare(b.name));
   const byOptions = allowedActors(
     user,
-    actorOptions(people, users, (id) => hubName.get(id) ?? id, ["im", "rig", "qc", "hardware", "internal"]),
+    actorOptions(people, users, (id) => hubName.get(id) ?? id, ["im", "rig", "qc", "hardware", "internal", "rsm"]),
   );
   const activeHubs = hubs.filter((h) => h.active !== "false").sort((a, b) => a.name.localeCompare(b.name));
   // QC and hardware teams always work at Bangalore.
@@ -123,19 +133,34 @@ export default async function SendPage({
   // A person's city: the City of their hub, or the hub's name when City is blank (for the FO city filter).
   const hubCityOf = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name || h.hub_id).trim()]));
   // Categories with the people in each, for the two-step picker. Empty categories are left out.
-  const personGroups = (SEND_TO[user.role] ?? []).map((role) => ({
+  // Sending to an RSM: only Admin and the demo rig managers (lib/rsm.ts).
+  const sendTo = [...(SEND_TO[user.role] ?? []), ...(canManageDemoRigs(user, people) && !isRsm ? (["rsm"] as Role[]) : [])];
+  const personGroups = sendTo.map((role) => ({
     role,
-    label: GROUP_LABELS[role] ?? role,
+    label: isRsm && role === "internal" ? "Demo rig managers" : (GROUP_LABELS[role] ?? role),
     people: recipients
-      .filter((p) => personHasRole(p, role, secondary))
+      // An RSM returns demo rigs to a demo rig manager (ticked on the People page), whatever their role; the
+      // RSM and QC groups are the usual people of that role (never the RSM themselves, below).
+      .filter((p) => (isRsm && role === "internal" ? isDemoRigManager(people, p.person_id) : personHasRole(p, role, secondary)))
       // A QC or hardware person transfers to ANOTHER person of their team, never to themselves.
       .filter((p) => !((user.role === "qc" || user.role === "hardware") && role === user.role && p.person_id === user.personId))
+      .filter((p) => !(isRsm && role === "rsm" && p.person_id === user.personId))
       .map((p) => ({
         id: p.person_id,
         label: `${p.name} (${hubName.get(p.hub) ?? p.hub})${p.linked_user ? ` — ${p.linked_user}` : ""}`,
         city: hubCityOf.get(p.hub) ?? "",
       })),
   })).filter((g) => g.people.length > 0);
+
+  // Opened from the QC checkout tracker ("Assets handover"): the booking's rigs, its FO and the FO's hub are
+  // filled in; the send then marks the booking "Assets issued" (sendCards).
+  const qcBooking = !held && one(sp.qcBooking)
+    ? (await getStore().list("qc_tracker")).find((r) => r.booking_id === one(sp.qcBooking) && !r.cancel_at && !r.issued_at)
+    : undefined;
+  const qcRigs = qcBooking ? rigList(qcBooking) : [];
+  const qcFromHub = items.find((i) => i.item_id === qcRigs[0])?.current_hub;
+  const qcFo = qcBooking ? people.find((p) => p.person_id === qcBooking.fo_id) : undefined;
+  const qcInitial = qcBooking ? { role: "fo", person: qcBooking.fo_id, hub: (isActive(qcFo?.hub) ? qcFo?.hub : qcBooking.hub) ?? "" } : undefined;
 
   const toPerson = people.find((p) => p.person_id === one(sp.person))?.name ?? one(sp.person);
   const toHubName = hubName.get(one(sp.hub)) ?? one(sp.hub);
@@ -148,7 +173,14 @@ export default async function SendPage({
       </p>
       <h1>Send items</h1>
 
+      {qcBooking && (
+        <p className={styles.hint} style={{ fontWeight: 600 }}>
+          QC checkout handover for {qcBooking.fo_name}: the rigs and the FO are filled in. Press Send items to
+          issue them; the booking is then marked &ldquo;Assets issued&rdquo;.
+        </p>
+      )}
       <form action={sendCards} className={styles.form}>
+        {qcBooking && <input type="hidden" name="qcBooking" value={qcBooking.booking_id} />}
         <div className={styles.field}>
           <label className={styles.label} htmlFor="by">
             Sent by
@@ -182,7 +214,8 @@ export default async function SendPage({
 
         <SendScanFields
           hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))}
-          defaultHub={defaultFromHub}
+          defaultHub={isActive(qcFromHub) ? qcFromHub! : defaultFromHub}
+          initialScan={qcRigs.length ? `${qcRigs.join("\n")}\n` : undefined}
           items={scanItems}
           held={held}
         />
@@ -195,19 +228,22 @@ export default async function SendPage({
           <SendToFields
             groups={personGroups}
             hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))}
-            allowInternal={!held}
+            allowInternal={!held && !isRsm}
             bangalore={bangalore}
             rigTeam={rigTeam}
             productivityTeam={productivityTeam}
             alwaysBangalore={false}
+            initial={qcInitial}
           />
         )}
 
         {seesRigs && user.role !== "qc" && (
           <p className={styles.hint}>
-            {user.role === "hardware"
+            {isRsm
+              ? `Demo rigs: only the rigs with you can be sent — back to a demo rig manager (${demoRigManagers(people).map((p) => p.name).join(", ") || "none set yet: ask an admin"}), who receives them into stock; straight to another RSM, who receives them; or to the QC team if a rig is faulty (say what is wrong in Notes).`
+              : user.role === "hardware"
               ? "Rigs: Repaired → an IM (it is then Ready for field). Send to hardware → another hardware person. R&D or Dead → the rig leaves service."
-              : "Rigs: QC passed or repaired → FO or IFO. QC pending or failed → QC team only."}
+              : "Rigs: QC passed or repaired → FO, IFO or RSM (demo rig; Admin and demo rig managers only). QC pending or failed → QC team only."}
           </p>
         )}
 

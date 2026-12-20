@@ -11,13 +11,7 @@ import { planCorrection } from "@/lib/correction";
 import { collectIds } from "@/lib/scan";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
-
-// Matches rig_reports' photo limit (a Google Sheets cell holds at most 50,000 characters) — kept the
-// same here even though this is a Postgres text column, so a photo built by the same shrink() helper
-// on the client is always accepted.
-const MAX_ATTACHMENT = 48_000;
-/** Most photos/PDFs one report keeps (matches MAX_FILES in ReportLostScan.tsx). */
-const MAX_FILES = 10;
+import { linkReportFiles, saveReportFiles } from "@/lib/report-files";
 
 /** Lost items: Admin and IM can add a free-text investigation note to a lost (or broken) item. */
 export async function addLostNote(formData: FormData) {
@@ -58,9 +52,8 @@ export async function addLostNote(formData: FormData) {
  * "correct" event is what lostList() reads as the original report), just scoped to one target
  * status and with no hub/holder fields to fill in.
  *
- * A photo and/or PDF can be attached (see ReportLostScan.tsx) — sent as a "photo" and/or "pdf"
- * data: URL field. One row per reported item is saved to lost_attachments so the Lost items page
- * can show it.
+ * Photos (any format) and PDFs are required (see ProofFiles.tsx): each file is stored once in
+ * report_files (lib/report-files.ts) and one lost_attachments row per item per file links to it.
  */
 export async function reportLostScan(formData: FormData) {
   const user = await requireRole("admin", "im");
@@ -94,18 +87,6 @@ export async function reportLostScan(formData: FormData) {
   // City/hub: where it actually happened, if different from the item's current hub. A hub_id
   // chosen from the dropdown (grouped by city); blank keeps each item's current hub.
   const hub = String(formData.get("hub") ?? "").trim();
-
-  // Photo/PDF proof (both optional). Each is a data: URL built on the client (see ReportLostScan.tsx);
-  // anything too big or not a data: URL is dropped rather than failing the whole report.
-  // Several files can come in as repeated "file" fields (older form: one "photo" and/or "pdf").
-  const proofs = [...formData.getAll("file"), formData.get("photo"), formData.get("pdf")]
-    .map((v) => String(v ?? ""))
-    .filter((v) => v.length > 0 && v.length <= MAX_ATTACHMENT)
-    .map((v) =>
-      v.startsWith("data:image/") ? { photo: v, pdf: "" } : v.startsWith("data:application/pdf") ? { photo: "", pdf: v } : null,
-    )
-    .filter((v): v is { photo: string; pdf: string } => v !== null)
-    .slice(0, MAX_FILES);
 
   const store = storeForAll(user.role);
   const found = await store.getItemsByIds(ids);
@@ -157,32 +138,13 @@ export async function reportLostScan(formData: FormData) {
   }
 
   if (plan.items.length) {
+    // Proof files (any photo format or PDF, kept as uploaded): stored once, linked to each item below.
+    const saved = await saveReportFiles(formData, user.email ?? "unknown");
+    if (saved.error) back({ error: `${saved.error} Nothing was saved.` });
+    if (!saved.files.length) back({ error: "Attach at least one photo or PDF. Nothing was saved." });
     const recordedByName = displayName(people, user.personId ?? "") || user.name || user.email || "";
     await getStore().commitBatch(plan.events, plan.items);
-    if (proofs.length) {
-      // One attachment row per reported item per file, so each item shows all its photos/PDFs on the
-      // Lost page even when several items were reported together in one scan.
-      const recordedAt = istTimestamp();
-      try {
-        await getStore().appendRows(
-          "lost_attachments",
-          plan.items.flatMap((item) =>
-            proofs.map((p) => ({
-              attachment_id: `la-${randomUUID().slice(0, 8)}`,
-              item_id: item.item_id,
-              recorded_at: recordedAt,
-              recorded_by: (user.email ?? "unknown").toLowerCase(),
-              recorded_by_name: recordedByName,
-              photo: p.photo,
-              pdf: p.pdf,
-            })),
-          ),
-        );
-      } catch {
-        // The lost_attachments table may not exist yet (run supabase/create-lost-attachments-table.sql).
-        // Don't fail the whole report over a missing attachment — the item is still correctly marked.
-      }
-    }
+    await linkReportFiles(plan.items.map((i) => i.item_id), saved.files, user.email ?? "unknown", recordedByName);
     revalidatePath("/lost");
     revalidatePath("/dashboard");
     revalidatePath("/inventory");

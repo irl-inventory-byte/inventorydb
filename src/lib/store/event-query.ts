@@ -169,13 +169,18 @@ export function foUseRows(
     let uses = 0;
     let ms = 0;
     const fos = new Set<string>();
-    history.forEach((e, idx) => {
-      if (!test(e)) return;
-      uses++;
-      fos.add(e.to_id || e.to_person);
-      const next = history.slice(idx + 1).find((n) => time(n) >= time(e) && n.action !== "correct");
-      ms += Math.max(0, (next ? time(next) : nowMs) - time(e));
-    });
+    // One backward pass: the time of the next non-correction movement after each position (history is
+    // sorted by time, so every later row is at or after this one). No per-check-out suffix copies.
+    let nextAt = nowMs;
+    for (let idx = history.length - 1; idx >= 0; idx--) {
+      const e = history[idx];
+      if (test(e)) {
+        uses++;
+        fos.add(e.to_id || e.to_person);
+        ms += Math.max(0, nextAt - time(e));
+      }
+      if (e.action !== "correct") nextAt = time(e);
+    }
     out.push({ item_id: itemId, uses, ms, fos: fos.size });
   }
   return out;

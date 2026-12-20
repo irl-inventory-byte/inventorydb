@@ -13,6 +13,7 @@ import type {
   ReceiptQuery,
   TableBackend,
 } from "./backend";
+import { LEGACY_ATTACHMENT_URL } from "./backend";
 import { RECEIPT_GROUP_COLS, isEmptyQuery } from "./event-query";
 import { DAY_TABLES, EventTotals, TOTAL_TABLES, applyTotalsChange, hourStart, itemTypeOf, totalsOf, typeSql, wholeHours, type TotalCol } from "./event-totals";
 import { spanPlan } from "./fo-spans";
@@ -1235,6 +1236,28 @@ export class PostgresBackend implements TableBackend {
       rows: out.rows.map((r) => ({ head: this.toRow("events", r), items: Number(r.items) })),
       groups: out.groups,
     };
+  }
+
+  async lostAttachments(itemIds: string[]): Promise<Row[]> {
+    const wanted = [...new Set(itemIds.filter(Boolean))];
+    if (!wanted.length) return [];
+    // Inline bodies (old rows) are swapped for a link in SQL, so they never leave the database here.
+    const part = (c: "photo" | "pdf") =>
+      `case when ${c} like 'data:%' then $2 || attachment_id || '?part=${c}' else ${c} end as ${c}`;
+    const res = await this.pool.query(
+      `select attachment_id, item_id, recorded_at, recorded_by, recorded_by_name, ${part("photo")}, ${part("pdf")}
+         from lost_attachments where item_id = any($1) order by _seq`,
+      [wanted, LEGACY_ATTACHMENT_URL],
+    );
+    return res.rows.map((r) => this.toRow("lost_attachments", r));
+  }
+
+  async lostAttachmentBody(attachmentId: string, part: "photo" | "pdf") {
+    const res = await this.pool.query<{ item_id: string; body: string }>(
+      `select item_id, ${part === "pdf" ? "pdf" : "photo"} as body from lost_attachments where attachment_id = $1`,
+      [attachmentId],
+    );
+    return res.rows[0];
   }
 
   async getEventsByIds(ids: string[]): Promise<Row[]> {

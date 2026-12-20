@@ -1,5 +1,5 @@
 import { requireRole } from "@/lib/authz";
-import { QC_TRACKER_ROLES, buildTrackerXlsx, filterBookings } from "@/lib/qc-tracker";
+import { QC_TRACKER_ROLES, RECORD_TEXT_FILTERS, buildTrackerXlsx, filterBookings } from "@/lib/qc-tracker";
 import { getStore } from "@/lib/store";
 import { istDate } from "@/lib/time";
 
@@ -12,7 +12,9 @@ export async function GET(request: Request) {
   const to = date(p.get("to"));
   const store = getStore();
   const [rows, hubs] = await Promise.all([store.list("qc_tracker"), store.list("hubs")]);
-  const shown = filterBookings(rows, { from, to, hub: p.get("hub") ?? "", q: (p.get("q") ?? "").slice(0, 100) });
+  const shown = filterBookings(rows, { from, to, hub: p.get("hub") ?? "", q: (p.get("q") ?? "").slice(0, 100),
+    ...Object.fromEntries(RECORD_TEXT_FILTERS.map((k) => [k, (p.get(k) ?? "").slice(0, 100)])),
+  });
   const label = `Reporting ${from || "start"} to ${to || "today"}`;
   const file = buildTrackerXlsx(shown, hubs, label);
   return new Response(new Uint8Array(file), {

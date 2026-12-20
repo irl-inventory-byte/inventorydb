@@ -12,7 +12,10 @@ import { formatIst } from "./time";
  */
 
 /** Who opens the tile, and who does each part. Admin can do everything. */
-export const QC_TRACKER_ROLES: Role[] = ["admin", "ic", "qc", "im"];
+/** Who can open the tracker and its reports (every role, user 2026-12-16). Team tabs and saves stay team-only. */
+export const QC_TRACKER_ROLES: Role[] = ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"];
+/** The tracker's own teams: only they can press steps such as FO clear out. */
+export const QC_TRACKER_TEAM_ROLES: Role[] = ["admin", "ic", "qc", "im"];
 export const QC_TRACKER_BOOK_ROLES: Role[] = ["admin", "ic"];
 export const QC_TRACKER_QC_ROLES: Role[] = ["admin", "qc"];
 export const QC_TRACKER_IM_ROLES: Role[] = ["admin", "im"];
@@ -74,6 +77,35 @@ export function isLateBooking(createdAt: string, reportAt: string): boolean {
   return c > deadline;
 }
 
+/**
+ * Only rigs go to QC. A booking with no rigs (just power banks, SD cards, phones or cables) skips QC and goes
+ * straight to the IM: it is saved already "ready", with this text as who readied it.
+ */
+/**
+ * Who sets the rigs aside and marks them ready (requested 2026-12-16): the QC team for Bangalore bookings,
+ * the IM for every other city (no QC team there). Decided by the booking's location (hub city, else name).
+ */
+const QC_CITY = new Set(["bangalore", "bengaluru", "blr"]);
+type HubPlace = Pick<Hub, "hub_id" | "name"> & { city?: string };
+export function isQcCity(hub: HubPlace | undefined): boolean {
+  if (!hub) return true; // unknown location: keep it with QC, as before
+  const words = [hub.city, hub.name, hub.hub_id].map((v) => (v ?? "").trim().toLowerCase());
+  return words.some((w) => QC_CITY.has(w) || [...QC_CITY].some((c) => w.startsWith(`${c} `) || w.startsWith(`${c}_`) || w.startsWith(`${c}-`)));
+}
+/** A function telling whether a booking's rigs are prepared by the IM (not the QC team). */
+export function imPreparesFor(hubs: HubPlace[]) {
+  const byId = new Map(hubs.map((h) => [h.hub_id, h]));
+  return (b: Pick<QcBooking, "hub">) => !isQcCity(byId.get(b.hub));
+}
+/** The stage name, saying "IM" instead of "QC" for bookings the IM prepares. */
+export function stageLabel(st: Stage, byIm = false): string {
+  if (!byIm) return STAGE_LABEL[st];
+  return ({ booked: "Waiting for IM", preparing: "IM preparing", ready: "Ready with IM" } as Partial<Record<Stage, string>>)[st] ?? STAGE_LABEL[st];
+}
+
+export const needsQc = (b: Pick<QcBooking, "rigs">) => (Number(b.rigs) || 0) > 0;
+export const NO_QC_BY = "Not needed (no rigs)";
+
 export function rigList(b: QcBooking): string[] {
   return b.rig_ids ? b.rig_ids.split(";").filter(Boolean) : [];
 }
@@ -87,6 +119,7 @@ export type Stage =
   | "waiting"
   | "no_show"
   | "ready"
+  | "with_im"
   | "preparing"
   | "booked";
 
@@ -98,7 +131,7 @@ export function stageOf(b: QcBooking, now = Date.now()): Stage {
   if (b.hand_at) return "handover";
   if (b.reported_at) return "waiting";
   if (now - t(b.report_at) > NO_SHOW_AFTER_H * 3_600_000) return "no_show";
-  if (b.ready_at) return "ready";
+  if (b.ready_at) return needsQc(b) ? "ready" : "with_im";
   if (b.rig_ids) return "preparing";
   return "booked";
 }
@@ -117,6 +150,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   waiting: "FO waiting",
   no_show: "Not reported",
   ready: "Ready with QC",
+  with_im: "With IM (no rigs)",
   preparing: "QC preparing",
   booked: "Waiting for QC",
 };
@@ -131,6 +165,7 @@ export const STAGE_TONE: Record<Stage, "grey" | "blue" | "green" | "amber" | "re
   waiting: "amber",
   no_show: "red",
   ready: "green",
+  with_im: "green",
   preparing: "blue",
   booked: "grey",
 };
@@ -143,6 +178,37 @@ export const minutesBetween = (a: string, b: string) => {
 export function isLateFo(b: QcBooking): boolean {
   return !!b.reported_at && minutesBetween(b.report_at, b.reported_at) > LATE_FO_GRACE_MIN;
 }
+
+/** Late reasons from Ops are due by this IST time on the FO's reporting day. */
+export const LATE_COMMENT_DUE = { hour: 14, minute: 0, label: "2:00 pm" };
+
+/** When the late reason for this booking is due: 2:00 pm IST on its reporting day (ms). */
+export function lateCommentDue(b: QcBooking): number {
+  const day = new Date(Date.parse(b.report_at) + 330 * 60_000).toISOString().slice(0, 10);
+  const hh = String(LATE_COMMENT_DUE.hour).padStart(2, "0");
+  const mm = String(LATE_COMMENT_DUE.minute).padStart(2, "0");
+  return Date.parse(`${day}T${hh}:${mm}:00+05:30`);
+}
+
+/** Comment state for a late FO: "missing" (none yet), "ontime" (saved by the due time) or "after" (saved later). */
+export function lateCommentState(b: QcBooking): "missing" | "ontime" | "after" {
+  if (!b.late_comment) return "missing";
+  return Date.parse(b.late_comment_at) <= lateCommentDue(b) ? "ontime" : "after";
+}
+
+/** How many times each FO (by fo_id) reported late, across all bookings. */
+export function lateCounts(rows: QcBooking[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const b of rows) if (!b.cancel_at && isLateFo(b)) m.set(b.fo_id, (m.get(b.fo_id) ?? 0) + 1);
+  return m;
+}
+/** An FO late this many times or more gets a "repeat late" alert. */
+export const REPEAT_LATE_MIN = 2;
+/** settings key: per FO, the late count when an Admin cleared the alert. */
+export const LATE_CLEARED_KEY = "qc_late_cleared";
+
+/** Cancel reasons offered in the dropdown ("Other" needs details). */
+export const CANCEL_REASONS = ["FO did not come", "FO on leave", "Wrong booking", "Plan changed", "Other"];
 
 const avg = (xs: number[]) => {
   const v = xs.filter((x) => Number.isFinite(x) && x >= 0);
@@ -166,15 +232,56 @@ export function trackerStats(rows: QcBooking[], now = Date.now()) {
 }
 
 /** Bookings whose FO reporting time falls on these IST dates (YYYY-MM-DD, inclusive), optionally one hub. */
-export function filterBookings(rows: QcBooking[], f: { from: string; to: string; hub?: string; q?: string }) {
+/** Text filters on Cycle records (and its Excel): each matches part of a name / IC number, any case. */
+/**
+ * The business a booking is for. Bookings made from an uploaded sheet start their note with
+ * "Business: <name>" (no separate column in qc_tracker); hand-made bookings have none ("").
+ */
+const BUSINESS_PREFIX = "Business: ";
+export function businessNote(name: string): string {
+  const n = name.trim().slice(0, 120);
+  return n ? `${BUSINESS_PREFIX}${n}` : "";
+}
+export function businessOf(b: Pick<QcBooking, "note">): string {
+  const note = b.note ?? "";
+  if (note.startsWith(BUSINESS_PREFIX)) {
+    const name = note.slice(BUSINESS_PREFIX.length).split(" · ")[0].trim();
+    return name === "—" ? "" : name;
+  }
+  // Uploaded before the "Business: " prefix: "<name> · road 21 min (16.6 km) + 75 min = …".
+  const old = /^(.+?) · road [0-9]+ min/.exec(note);
+  return old ? old[1].trim() : "";
+}
+
+/** Road time from the hub and total (road + prep and buffer), from an uploaded booking's note: "road 21 min (16.6 km) + 75 min = 1 h 36 min". */
+export function roadOf(b: Pick<QcBooking, "note">): { roadMin: number; km?: number; totalMin: number } | undefined {
+  const m = /road ([0-9]+) min(?: \(([0-9.]+) km\))? \+ ([0-9]+) min/.exec(b.note ?? "");
+  if (!m) return undefined;
+  const roadMin = Number(m[1]);
+  return { roadMin, km: m[2] ? Number(m[2]) : undefined, totalMin: roadMin + Number(m[3]) };
+}
+export function minutesText(min: number): string {
+  const h = Math.floor(min / 60), m = min % 60;
+  return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
+}
+
+export const RECORD_TEXT_FILTERS = ["fo", "ops", "ic", "qc", "im"] as const;
+export type RecordTextFilters = Partial<Record<(typeof RECORD_TEXT_FILTERS)[number], string>>;
+
+export function filterBookings(rows: QcBooking[], f: { from: string; to: string; hub?: string; q?: string } & RecordTextFilters) {
   const lo = f.from ? Date.parse(`${f.from}T00:00:00+05:30`) : -Infinity;
   const hi = f.to ? Date.parse(`${f.to}T23:59:59+05:30`) : Infinity;
   const q = (f.q ?? "").trim().toLowerCase();
+  const low = (v?: string) => (v ?? "").trim().toLowerCase();
+  const [fo, ops, ic, qc, im] = [low(f.fo), low(f.ops), low(f.ic), low(f.qc), low(f.im)];
+  const has = (text: string, part: string) => !part || text.toLowerCase().includes(part);
   return rows.filter((b) => {
     const r = t(b.report_at);
     if (!(r >= lo && r <= hi)) return false;
     if (f.hub && b.hub !== f.hub) return false;
-    if (q && !`${b.fo_name} ${b.fo_phone} ${b.rig_ids}`.toLowerCase().includes(q)) return false;
+    if (q && !`${b.fo_name} ${b.fo_phone} ${b.rig_ids} ${businessOf(b)}`.toLowerCase().includes(q)) return false;
+    if (!has(`${b.fo_name} ${b.fo_phone}`, fo) || !has(b.created_by_name, ops) || !has(b.rig_ids, ic)) return false;
+    if (!has(`${b.prep_by} ${b.ready_by}`, qc) || !has(`${b.reported_by} ${b.hand_by} ${b.issued_by} ${b.exit_by}`, im)) return false;
     return true;
   });
 }
@@ -193,20 +300,22 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
   const now = Date.now();
   const sorted = [...rows].sort((a, b) => t(a.report_at) - t(b.report_at));
   const header = [
-    "Booking", "Status", "FO", "FO phone", "Location", "Rigs", "Rig IDs", "Reporting time", "Business start",
+    "Booking", "Status", "Business", "Road (min)", "Road (km)", "Total time (min)", "FO", "FO phone", "Location", "Rigs", "Rig IDs", "Reporting time", "Business start",
     "Booked at", "Booked by (Ops)", "Late booking", "QC prepared at", "Prepared by", "Ready at", "Ready by",
     "FO reported at", "Reported by", "Late FO", "Handover started", "Handover by", "Issued at", "Issued by",
     "Cleared out at", "Cleared by", "FO on leave", "Cancelled at", "Cancelled by", "Cancel reason",
+    "IC late comment", "Comment by", "Comment at",
     "Edits", "Last edit reason", "Note",
     ...KIT_PER_RIG.map((k) => k.name),
     "Booked → ready (min)", "FO wait: reported → issued (min)", "Handover → issued (min)",
   ];
   const data: Cell[][] = sorted.map((b) => [
-    b.booking_id, STAGE_LABEL[stageOf(b, now)], b.fo_name, b.fo_phone, hubName.get(b.hub) ?? b.hub, Number(b.rigs) || 0,
+    b.booking_id, STAGE_LABEL[stageOf(b, now)], businessOf(b), roadOf(b)?.roadMin ?? "", roadOf(b)?.km ?? "", roadOf(b)?.totalMin ?? "", b.fo_name, b.fo_phone, hubName.get(b.hub) ?? b.hub, Number(b.rigs) || 0,
     rigList(b).join(", "), when(b.report_at), when(b.business_at),
     when(b.created_at), b.created_by_name, b.late_booking === "yes" ? "Yes" : "", when(b.prep_at), b.prep_by, when(b.ready_at), b.ready_by,
     when(b.reported_at), b.reported_by, isLateFo(b) ? "Yes" : "", when(b.hand_at), b.hand_by, when(b.issued_at), b.issued_by,
     when(b.exit_at), b.exit_by, b.leave_at ? formatIst(b.leave_at) : "", when(b.cancel_at), b.cancel_by, b.cancel_reason,
+    b.late_comment, b.late_comment_by, when(b.late_comment_at),
     Number(b.edit_count) || 0, b.edit_reason, b.note,
     ...kitCounts(b),
     mins(b.created_at, b.ready_at), mins(b.reported_at, b.issued_at), mins(b.hand_at, b.issued_at),
@@ -231,8 +340,8 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     { name: "Bookings", header, rows: data },
     {
       name: "Late FOs",
-      header: ["FO", "FO phone", "Location", "Reporting time", "Reported at", "Minutes late", "Booked by (Ops)"],
-      rows: late.map((b) => [b.fo_name, b.fo_phone, hubName.get(b.hub) ?? b.hub, when(b.report_at), when(b.reported_at), mins(b.report_at, b.reported_at), b.created_by_name]),
+      header: ["Business", "FO", "FO phone", "Location", "Reporting time", "Reported at", "Minutes late", "Booked by (Ops)"],
+      rows: late.map((b) => [businessOf(b), b.fo_name, b.fo_phone, hubName.get(b.hub) ?? b.hub, when(b.report_at), when(b.reported_at), mins(b.report_at, b.reported_at), b.created_by_name]),
     },
   ]);
 }

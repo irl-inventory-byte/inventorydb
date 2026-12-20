@@ -86,7 +86,7 @@ export async function addBooking(fd: FormData) {
     recorded_by_name: name,
   } as TravelBooking;
   await store.appendRows("travel_bookings", [row]);
-  redirect("/travel?saved=booking");
+  redirect("/travel/log?saved=booking");
 }
 
 export async function addExpense(fd: FormData) {
@@ -109,7 +109,7 @@ export async function addExpense(fd: FormData) {
       recorded_by_name: name,
     },
   ]);
-  redirect("/travel?saved=expense");
+  redirect("/travel/log?saved=expense");
 }
 
 /** Remove a booking or expense entered by mistake (travel desk team only). */
@@ -117,13 +117,13 @@ export async function deleteTravelRow(fd: FormData) {
   await travelUser();
   const kind = field(fd, "kind") === "expense" ? "travel_expenses" : "travel_bookings";
   const id = field(fd, "id").trim();
-  if (!id) redirect("/travel");
+  if (!id) redirect("/travel/log");
   const store = getStore();
   const rows = (await store.list(kind)) as unknown as { recorded_by: string; booking_id?: string; expense_id?: string }[];
   const row = rows.find((r) => (r.booking_id ?? r.expense_id) === id);
-  if (!row) redirect("/travel");
+  if (!row) redirect("/travel/log");
   await store.deleteRow(kind, id);
-  redirect("/travel?saved=deleted");
+  redirect("/travel/log?saved=deleted");
 }
 
 /**

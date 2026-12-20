@@ -15,6 +15,8 @@ export const STATUS_LABELS: Record<Status, string> = {
   damaged: "Broken",
   retired: "Retired",
   rnd: "R&D",
+  pending_rsm: "Sent to RSM (not received)",
+  with_rsm: "With RSM",
 };
 
 export const ROLE_LABELS: Record<Role, string> = {
@@ -27,6 +29,8 @@ export const ROLE_LABELS: Record<Role, string> = {
   qc: "QC team",
   internal: "Internal",
   ic: "IC",
+  rsm: "RSM (demo rigs)",
+  viewer: "Viewer (view only)",
 };
 
 export const ITEM_TYPE_LABELS: Record<string, string> = {
@@ -42,6 +46,11 @@ export const QC_LABELS: Record<string, string> = {
   fail: "QC failed",
   repaired: "QC passed (repaired)",
 };
+
+/** A demo rig's QC result as the Demo rigs page and its Excel both show it (a repaired rig reads "RTD"). */
+export function demoRigQcLabel(qc: string): string {
+  return qc === "repaired" ? "RTD" : (QC_LABELS[qc] ?? qc);
+}
 
 /** First value of a search param, which Next may give as string, array or undefined. */
 export const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";

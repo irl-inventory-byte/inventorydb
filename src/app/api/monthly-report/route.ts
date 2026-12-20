@@ -2,7 +2,7 @@ import { VIEW_ROLES, storeForAll } from "@/lib/access";
 import { requireRole } from "@/lib/authz";
 import { buildMonthlyReport, loadMonthlyFacts, pickFilter } from "@/lib/monthly-report";
 import type { HardwareUpdate, QcCheck } from "@/lib/schema";
-import { buildXlsx } from "@/lib/xlsx";
+import { buildXlsxAsync } from "@/lib/xlsx";
 
 /**
  * Download the report as an Excel file:
@@ -10,6 +10,15 @@ import { buildXlsx } from "@/lib/xlsx";
  * Person, city and type are optional. Every item type the login can see. Sheets: Summary, Movements,
  * By person, By hub now, All items, and (rigs) QC & hardware.
  */
+// Big report files are built one at a time: each holds its rows, XML and compressed copy in memory, and
+// two at once would also take turns on the same server thread that answers every other page.
+let exportQueue: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const run = exportQueue.then(work, work);
+  exportQueue = run.catch(() => undefined);
+  return run;
+}
+
 export async function GET(request: Request) {
   const me = await requireRole(...VIEW_ROLES);
   const q = new URL(request.url).searchParams;
@@ -23,10 +32,13 @@ export async function GET(request: Request) {
     store.list("qc_checks").catch(() => [] as QcCheck[]),
     store.list("hardware_updates").catch(() => [] as HardwareUpdate[]),
   ]);
-  // Movement rows are capped (MOVEMENTS_SHEET_MAX): a month at 5 lakh events a day can't fit in one file.
-  const facts = await loadMonthlyFacts(store, filter, hubs, true);
-  const report = buildMonthlyReport({ filter, items, facts, hubs, people, qcChecks, hardwareUpdates });
-  const file = buildXlsx(report.sheets);
+  const file = await oneAtATime(async () => {
+    // Movement rows are capped (MOVEMENTS_SHEET_MAX): a month at 5 lakh events a day can't fit in one file.
+    const facts = await loadMonthlyFacts(store, filter, hubs, true);
+    const report = buildMonthlyReport({ filter, items, facts, hubs, people, qcChecks, hardwareUpdates });
+    // Built a slice at a time with compression off the main thread, so other pages keep loading meanwhile.
+    return buildXlsxAsync(report.sheets);
+  });
   const name = `Inventory-report-${filter.from}-to-${filter.to}.xlsx`;
   return new Response(new Uint8Array(file), {
     headers: {

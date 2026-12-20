@@ -7,6 +7,7 @@ import { formatIst } from "@/lib/time";
 import { lastEventsFor } from "@/lib/event-lookup";
 import styles from "../dashboard.module.css";
 import BackLink from "../../BackLink";
+import RsmDashboard from "./RsmDashboard";
 
 // Statuses in which an item is in someone's hands (QC and hardware hold rigs too).
 const HELD_STATUSES: readonly Status[] = [...OUT_STATUSES, "with_qc", "with_hardware"];
@@ -118,6 +119,8 @@ export default async function MyDashboardPage({
 
   const sp = await searchParams;
   const store = storeFor(user.role);
+  // RSM: only their demo rigs (with them, and on the way to them).
+  if (user.role === "rsm") return <RsmDashboard store={store} personId={user.personId ?? ""} />;
 
   const [items, people, hubs, users, qcChecks, hardwareUpdates] = await Promise.all([
     store.list("items"),

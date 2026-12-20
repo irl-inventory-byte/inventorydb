@@ -183,7 +183,6 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
   const { filter, hubs, people, facts } = input;
   const qcChecks = input.qcChecks ?? [];
   const hardwareUpdates = input.hardwareUpdates ?? [];
-  const itemById = new Map(input.items.map((i) => [i.item_id, i]));
   const hubById = new Map(hubs.map((h) => [h.hub_id, h]));
   const hubName = (id: string) => hubById.get(id)?.name ?? id;
   const hubCity = (id: string) => (hubById.get(id)?.city || hubById.get(id)?.name || id || "").trim();
@@ -241,14 +240,23 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     byTypeAction.set(k, (byTypeAction.get(k) ?? 0) + c.n);
   }
   const evOf = (t: string, action: string) => byTypeAction.get(`${t}|${action}`) ?? 0;
-  const statusNow = (t: string, statuses: Status[]) => items.filter((i) => typeOf(i) === t && statuses.includes(i.status as Status)).length;
+  // Items now, per type and status, counted in one pass.
+  const byTypeStatus = new Map<string, number>();
+  const byType = new Map<string, number>();
+  for (const i of items) {
+    const t = typeOf(i);
+    byType.set(t, (byType.get(t) ?? 0) + 1);
+    const k = `${t}|${i.status}`;
+    byTypeStatus.set(k, (byTypeStatus.get(k) ?? 0) + 1);
+  }
+  const statusNow = (t: string, statuses: Status[]) => statuses.reduce((n, s) => n + (byTypeStatus.get(`${t}|${s}`) ?? 0), 0);
   const summary: MonthlySummaryRow[] = [
     { label: "Added in period", values: count((t) => evOf(t, "import")) },
     { label: "Sent in period", values: count((t) => evOf(t, "check_out")) },
     { label: "Received in period", values: count((t) => evOf(t, "receive") + evOf(t, "check_in")) },
     { label: "Corrections in period", values: count((t) => evOf(t, "correct")) },
     { label: "Reported lost / damaged in period", values: count((t) => evOf(t, "report_lost") + evOf(t, "report_damaged")) },
-    { label: "Total items now", values: count((t) => items.filter((i) => typeOf(i) === t).length) },
+    { label: "Total items now", values: count((t) => byType.get(t) ?? 0) },
     { label: "In stock now", values: count((t) => statusNow(t, ["in_stock"])) },
     { label: "With field officers now", values: count((t) => statusNow(t, ["with_fo"])) },
     { label: "In transit now (IFO / sent, not received)", values: count((t) => statusNow(t, ["traveling", "pending"])) },
@@ -258,16 +266,17 @@ export function buildMonthlyReport(input: MonthlyInput): MonthlyReport {
     { label: "Retired / R&D now", values: count((t) => statusNow(t, ["retired", "rnd"])) },
   ];
 
+  // Everything below is only for the Excel file: the Dashboard reads no `detail` and stops here.
+  const detail = facts.detail;
+  if (!detail) return { filter, label: periodLabel(filter), filterText, types, summary, movementCount, sheets: [] };
+
   // ---- Sheets for the Excel file.
+  const itemById = new Map(input.items.map((i) => [i.item_id, i]));
   const summarySheet: SheetData = {
     name: "Summary",
     header: [`Report · ${periodLabel(filter)}${filterText ? ` · ${filterText}` : ""}`, ...types.map((t) => REPORT_TYPE_LABEL[t]), "All items"],
     rows: summary.map((r) => [r.label, ...types.map((t) => r.values[t]), r.values.all] as Cell[]),
   };
-
-  // The rest is only for the Excel file.
-  const detail = facts.detail;
-  if (!detail) return { filter, label: periodLabel(filter), filterText, types, summary, movementCount, sheets: [] };
 
   const movements: SheetData = {
     name: detail.truncated

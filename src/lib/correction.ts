@@ -51,6 +51,8 @@ const HOLDER_ROLE: Partial<Record<Status, Role>> = {
   with_qc: "qc",
   pending_hardware: "hardware",
   with_hardware: "hardware",
+  pending_rsm: "rsm",
+  with_rsm: "rsm",
 };
 // A card that is pending is at the receiving IM's hub. For any other holder it stays where it was unless a hub is chosen.
 const HUB_FROM_HOLDER = new Set<Status>(["pending"]);

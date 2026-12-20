@@ -21,6 +21,8 @@ const ROLE_ALIASES: Record<string, Role> = {
   qc: "qc",
   "qc team": "qc",
   internal: "internal",
+  rsm: "rsm",
+  "regional sales manager": "rsm",
 };
 
 // "Bangalore - IRL" and "Bangalore" both match the hub named "Bangalore".

@@ -41,6 +41,8 @@ export function rigCondition(status: Status | string, qc: string | undefined): R
  *                                   IM, whether or not the IM has received it yet
  *   dead        Dead / Retired      the hardware team declared it dead
  *   rnd         R&D                 the hardware team moved it to R&D (out of service)
+ *   rsm_pending Sent to RSM         a demo rig sent to an RSM, not received yet
+ *   rsm         With RSM            a demo rig an RSM has received
  * Lost or damaged rigs have no tile; Rig checks still shows them as "Lost or damaged".
  */
 export const RIG_STATES = [
@@ -55,6 +57,8 @@ export const RIG_STATES = [
   "rtd",
   "dead",
   "rnd",
+  "rsm_pending",
+  "rsm",
 ] as const;
 export type RigState = (typeof RIG_STATES)[number] | "lost" | "other";
 
@@ -70,6 +74,8 @@ export const RIG_STATE_LABELS: Record<RigState, string> = {
   rtd: "RTD (Ready to deploy)",
   dead: "Dead / Retired",
   rnd: "R&D",
+  rsm_pending: "Sent to RSM",
+  rsm: "With RSM (demo)",
   lost: "Lost or damaged",
   other: "Other",
 };
@@ -95,6 +101,10 @@ export function rigState(status: Status | string, qc: string | undefined): RigSt
       return qc === "fail" ? "qc_fail" : "qc_pending";
     case "with_internal":
       return "internal";
+    case "pending_rsm":
+      return "rsm_pending";
+    case "with_rsm":
+      return "rsm";
     case "with_fo":
       return "fo";
     case "traveling":

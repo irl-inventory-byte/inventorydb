@@ -8,6 +8,7 @@ import { formatIst } from "@/lib/time";
 import styles from "../admin/admin.module.css";
 import { addLostNote } from "./actions";
 import ReportLostScan from "./ReportLostScan";
+import AttachmentCell, { attachmentsByItem } from "./AttachmentCell";
 import BackLink from "../BackLink";
 
 const TYPE_NAME: Record<string, string> = { sd_card: "SD card", rig: "Rig", mobile: "Mobile", power_bank: "Power Bank" };
@@ -34,23 +35,17 @@ export default async function LostItemsPage({ searchParams }: PageProps<"/lost">
   const store = storeForAll(user.role);
   const items = await store.list("items");
   // Only the history of items currently in this status (lostList reads the event that set it).
+  const inStatus = items.filter((i) => i.status === status).map((i) => i.item_id);
+  // Attachments: only the links of the items listed here, never every report's file (see Store.lostAttachments).
   const [events, hubs, notes, people, attachments] = await Promise.all([
-    store.events({ itemIds: items.filter((i) => i.status === status).map((i) => i.item_id) }),
+    store.events({ itemIds: inStatus }),
     store.list("hubs"),
     store.list("lost_notes"),
     store.list("people"),
-    store.list("lost_attachments"),
+    store.lostAttachments(typeFilter ? items.filter((i) => i.status === status && i.item_type === typeFilter).map((i) => i.item_id) : inStatus),
   ]);
 
-  // Every photo/PDF per item, newest first (one report can attach several; an item can be reported again).
-  const attachmentsFor = new Map<string, (typeof attachments)[number][]>();
-  for (const a of attachments) {
-    if (!a.photo && !a.pdf) continue;
-    const list = attachmentsFor.get(a.item_id) ?? [];
-    list.push(a);
-    attachmentsFor.set(a.item_id, list);
-  }
-  for (const list of attachmentsFor.values()) list.sort((a, b) => Date.parse(b.recorded_at || "0") - Date.parse(a.recorded_at || "0"));
+  const attachmentsFor = attachmentsByItem(attachments);
 
   const all = lostList(items, events, hubs, status);
   const byType = Object.entries(TYPE_NAME)
@@ -170,27 +165,7 @@ export default async function LostItemsPage({ searchParams }: PageProps<"/lost">
                     <td>{people || "—"}</td>
                     <td>{money(r.amount)}</td>
                     <td>
-                      {files.length === 0 && <span style={{ color: "#94a3b8" }}>—</span>}
-                      {files.length > 0 && (
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4, maxWidth: 190 }}>
-                          {files.map((f, i) =>
-                            f.photo ? (
-                              <a key={f.attachment_id || i} href={f.photo} target="_blank" rel="noreferrer" style={{ display: "inline-block" }}>
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={f.photo}
-                                  alt={`Photo ${i + 1} for ${r.item_id}`}
-                                  style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid #e5e7eb" }}
-                                />
-                              </a>
-                            ) : (
-                              <a key={f.attachment_id || i} href={f.pdf} target="_blank" rel="noreferrer" download={`${r.item_id}-${i + 1}.pdf`} style={{ display: "block", fontSize: "0.8rem" }}>
-                                📄 PDF {i + 1}
-                              </a>
-                            ),
-                          )}
-                        </div>
-                      )}
+                      <AttachmentCell itemId={r.item_id} files={files} />
                     </td>
                     <td style={{ minWidth: 260 }}>
                       <details open={openItem === r.item_id}>

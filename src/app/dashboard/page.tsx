@@ -33,11 +33,10 @@ import { cachedRender } from "@/lib/page-cache";
 import { lastEventsFor } from "@/lib/event-lookup";
 import Pager, { pageOf } from "../Pager";
 import { MonthlyReportCard } from "./monthly-report";
-import { TravelSummaryCard } from "./travel-summary";
-import { canUseTravelDesk, travelSummary } from "@/lib/travel";
 import { buildMonthlyReport, loadMonthlyFacts, pickFilter } from "@/lib/monthly-report";
 import type { Item } from "@/lib/schema";
 import { rigTeamHubs, productivityTeamHubs } from "@/lib/rig-hub";
+import { LONG_HELD_DAYS } from "@/lib/rsm";
 
 const inventory = (params: Record<string, string>) => `/inventory?${new URLSearchParams(params)}`;
 
@@ -96,7 +95,7 @@ interface Attention {
 const GLYPH = { critical: "✕", warning: "▲", info: "●" } as const;
 const TONE = { critical: styles.iconCritical, warning: styles.iconWarning, info: styles.iconMuted };
 
-const STATUS_ORDER: Status[] = ["in_stock", "with_fo", "traveling", "with_rig", "with_internal", "pending_qc", "with_qc", "pending_hardware", "with_hardware", "pending", "lost", "damaged", "retired", "rnd"];
+const STATUS_ORDER: Status[] = ["in_stock", "with_fo", "traveling", "with_rig", "with_internal", "pending_qc", "with_qc", "pending_hardware", "with_hardware", "pending", "pending_rsm", "with_rsm", "lost", "damaged", "retired", "rnd"];
 const HUB_BARS = 8;
 
 // Shared styles for dark sticky table headers / footers.
@@ -334,11 +333,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     reportStore.list("qc_checks").catch(() => [] as QcCheck[]),
     reportStore.list("hardware_updates").catch(() => [] as HardwareUpdate[]),
   ]);
-  // Travel Desk summary: only for the travel desk team and admins.
-  const showTravel = canUseTravelDesk(user);
-  const travelFetch = showTravel
-    ? Promise.all([getStore().list("travel_bookings"), getStore().list("travel_expenses"), getStore().list("users")])
-    : null;
   const [items, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
     await mainFetch;
   const [allItems, allQc, allHw] = await reportFetch;
@@ -424,25 +418,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     qcChecks: allQc,
     hardwareUpdates: allHw,
   });
-  let travel = null;
-  const travelKeep: Record<string, string> = {};
-  if (travelFetch) {
-    const [tBookings, tExpenses, tUsers] = await travelFetch;
-    const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-    const tfrom = one(sp.tfrom) ?? "";
-    const tto = one(sp.tto) ?? "";
-    const personName = new Map(people.map((p) => [p.person_id, p.name || p.person_id]));
-    const bookerName = (v: string) => {
-      if (!v.includes("@")) return v.trim();
-      const u = tUsers.find((x) => x.email.toLowerCase() === v.toLowerCase());
-      return (u?.person_id && personName.get(u.person_id)) || v.split("@")[0];
-    };
-    travel = travelSummary(tBookings, tExpenses, personName, bookerName, DAY.test(tfrom) ? tfrom : "", DAY.test(tto) ? tto : "");
-    for (const [k, v] of Object.entries(sp)) {
-      const s = one(v as string | string[] | undefined);
-      if (s && k !== "tfrom" && k !== "tto") travelKeep[k] = s;
-    }
-  }
   const reportKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole"]) if (one(sp[k])) reportKeep[k] = one(sp[k]);
 
@@ -729,6 +704,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     rtd: { icon: "send", color: "var(--series-3)", hint: "Repaired by hardware, received by the IM" },
     dead: { icon: "archive", color: "var(--text-muted)", hint: "Declared dead by hardware" },
     rnd: { icon: "wrench", color: "var(--series-7)", hint: "Moved to R&D by hardware" },
+    rsm_pending: { icon: "send", color: "var(--series-4)", hint: "Demo rigs sent to an RSM, not received yet" },
+    rsm: { icon: "user", color: "var(--series-2)", hint: "Demo rigs received by an RSM" },
   };
   const rigKpis: Kpi[] = RIG_STATES.map((k) => ({
     label: RIG_STATE_LABELS[k],
@@ -884,7 +861,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   const teamBreakdown = (
     [
       ["Rig team", rigTeamCount, rigTeamItemsList, [...rigHubIds].join(",")],
-      ["Productivity team", prodTeamCount, prodTeamItemsList, [...prodHubIds].join(",")],
+      // Productivity team row hidden from the dashboard (user's request, 2026-12-12).
     ] as const
   ).map(([label, count, list, hubIdList]) => {
     const cityHref = cityHrefFor(hubIdList);
@@ -939,23 +916,31 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // also include any rig marked damaged. Once a baseline has been set, add it on top of the live count.
   const brokenSdOnly = brokenReal.reduce((t, r) => t + r.count, 0);
   const brokenValue = brokenStorageOverride ? brokenCombinedTotal : brokenSdOnly;
-  // Manually set: 11 unique + 3 duplicate = 14 total retired cards. This now drives the tile's main
-  // number too (not just the dropdown), so the big "14" and the Unique/Duplicate rows always agree.
-  const retiredUniqueCount = 11;
-  const retiredDuplicateCount = 3;
+  // Retired SD cards, live (user, 2026-12-20). Each retired card counts once under "Unique". A split piece
+  // ("<serial>-D<n>", any case) also counts under "Duplicate" when another card of the same family (its main
+  // card or another piece) is retired too — e.g. main card + -D1 + -D2 retired = Unique 3, Duplicate 2.
+  // A card retired twice is no longer counted as a duplicate. The tile shows Unique + Duplicate.
+  const retiredSd = items.filter((i) => (i.item_type || "sd_card") === "sd_card" && i.status === "retired");
+  const retiredBase = (id: string) => id.trim().toUpperCase().replace(/-D[0-9]+$/, "");
+  const retiredFamilySize = new Map<string, number>();
+  for (const i of retiredSd) retiredFamilySize.set(retiredBase(i.item_id), (retiredFamilySize.get(retiredBase(i.item_id)) ?? 0) + 1);
+  const retiredUniqueCount = retiredSd.length;
+  const retiredDuplicateCount = retiredSd.filter(
+    (i) => /-D[0-9]+$/i.test(i.item_id.trim()) && (retiredFamilySize.get(retiredBase(i.item_id)) ?? 0) > 1,
+  ).length;
   const retiredValue = retiredUniqueCount + retiredDuplicateCount;
   const retiredDupesTotal = retiredValue;
   const retiredDupes = [
     {
       label: "Unique",
       count: retiredUniqueCount,
-      pct: Math.round((retiredUniqueCount / retiredDupesTotal) * 100),
+      pct: retiredDupesTotal ? Math.round((retiredUniqueCount / retiredDupesTotal) * 100) : 0,
       href: "/retired",
     },
     {
       label: "Duplicate",
       count: retiredDuplicateCount,
-      pct: Math.round((retiredDuplicateCount / retiredDupesTotal) * 100),
+      pct: retiredDupesTotal ? Math.round((retiredDuplicateCount / retiredDupesTotal) * 100) : 0,
       href: "/retired",
     },
   ];
@@ -1275,6 +1260,38 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
       href: inventory({ holder: personId, status: g.status }),
       tone: "warning",
       late: lateWith(personId, g.status),
+    });
+  }
+
+  // Demo rigs with an RSM (lib/rsm.ts): sent but not received after LATE_AFTER_HOURS, or held over
+  // LONG_HELD_DAYS. Same rows as the /attention page (lib/attention.ts).
+  const rsmGroups = new Map<string, { personId: string; status: Status; list: typeof items; hours: number }>();
+  for (const i of items) {
+    if (i.status !== "pending_rsm" && i.status !== "with_rsm") continue;
+    if (!i.current_holder || seen.has(i.current_holder)) continue;
+    const hours = hoursOut(i);
+    if (hours <= (i.status === "with_rsm" ? LONG_HELD_DAYS * 24 : LATE_AFTER_HOURS)) continue;
+    const key = `${i.status}|${i.current_holder}`;
+    const g = rsmGroups.get(key) ?? { personId: i.current_holder, status: i.status, list: [], hours: 0 };
+    g.list.push(i);
+    g.hours = Math.max(g.hours, hours);
+    rsmGroups.set(key, g);
+  }
+  for (const g of rsmGroups.values()) {
+    const person = people.find((p) => p.person_id === g.personId);
+    attention.push({
+      key: `late-rsm-${g.status}-${g.personId}`,
+      person: person?.name ?? g.personId,
+      role: ROLE_LABELS.rsm,
+      city: cityOfPerson(g.personId, g.status),
+      sentBy: senders(g.list),
+      items: g.list.length,
+      hours: g.hours,
+      outFor: howLong(g.hours),
+      issue: g.status === "pending_rsm" ? "Demo rig sent, not received" : `Demo rig held over ${LONG_HELD_DAYS} days`,
+      href: inventory({ holder: g.personId, status: g.status }),
+      tone: "warning",
+      late: g.list,
     });
   }
 
@@ -1603,7 +1620,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
             baselineTotal={rigView ? undefined : brokenBaselineTotal + (retiredBaseline ?? 0)}
             baselineStorage={rigView ? undefined : brokenStorageOverride}
             brokenCount={rigView ? undefined : brokenValue}
-            retiredCount={rigView ? undefined : retiredValue}
+            retiredCount={rigView ? undefined : retiredUniqueCount}
           />
         )}
 
@@ -1919,7 +1936,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                   )}
                   {k.teams && k.teams.length > 0 && (
                     <details className="kpi-city" name="kpi-dropdown">
-                      <summary>Rig / Productivity ({k.teams.length}) ▾</summary>
+                      <summary>Rig team ▾</summary>
                       <div>
                         {k.teams.map((t) => (
                           <div key={t.label}>
@@ -1971,8 +1988,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
           cities={[...new Set(hubs.map((h) => (h.city || h.name || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))}
           types={[...allowedTypes(user.role)]}
         />
-
-        {travel && <TravelSummaryCard s={travel} keep={travelKeep} />}
 
         {rigView && showQc && (
           <section className={styles.card} id="unknown" aria-label="Rig audit" style={{ minWidth: 0, scrollMarginTop: 16 }}>

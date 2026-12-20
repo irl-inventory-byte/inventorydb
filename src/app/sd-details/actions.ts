@@ -2,9 +2,11 @@
 
 import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { displayName } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
 import { getStore } from "@/lib/store";
+import type { SdCardDuration } from "@/lib/schema";
 import { istTimestamp } from "@/lib/time";
 import { syncProductivitySerialsToRigSheet } from "@/lib/rig-data-sheet";
 
@@ -15,7 +17,8 @@ type Team = "im" | "rig";
 // POSTed here as a best effort — these endpoints are behind the organization's Google sign-in, so
 // this could not be inspected directly; the field names below are a best guess from the form's
 // visible labels. If the copy stops landing in the Google Sheet, the field names are the first thing
-// to check (`forwarded` on the saved row records what happened, "yes" or "no: <reason>").
+// to check (`forwarded` on the saved row records what happened: "pending" until the copy is tried
+// just after the save, then "yes" or "no: <reason>").
 const FORWARD_URL: Record<Team, string> = {
   im: "https://script.google.com/a/macros/ailabs.instawork.com/s/AKfycbxv4qQ0v9OAM-Oo5e-cftWhK1mAKOFXPbaVY9hCQGDHL9JSBT55KKjE5F-Vjp3EGzKxGg/exec",
   rig: "https://script.google.com/a/macros/ailabs.instawork.com/s/AKfycbzHG48Yr4YgQrhnH-EhR0JFpLCw0Rh5bqUgoyG0AdOejbqDC8lOQ-VodXYPIgHzZD8J/exec",
@@ -96,30 +99,43 @@ export async function saveSdDetails(formData: FormData) {
     recorded_by: user.email ?? "unknown",
     recorded_by_name: recordedByName,
     recorded_at: istTimestamp(),
-    forwarded: "",
+    // Until the copy below has been tried; then "yes" or "no: <reason>".
+    forwarded: "pending",
   };
   await getStore().appendRows("sd_card_durations", [rowToSave]);
 
+  // The record is saved; the copy to the old Google form is best effort, so it runs after the page has
+  // redirected and the user never waits for it (up to 6 s when the form is slow or unreachable).
+  after(() => forwardCopy(team, rowToSave));
+
+  back({ saved: "1" });
+}
+
+async function forwardCopy(team: Team, rowToSave: SdCardDuration) {
+  const r = rowToSave;
   const forwarded = await forwardToScript(team, {
-    "SD CARD DATE": cardDate,
-    [team === "im" ? "IM" : "RIG TEAM NAME"]: teamMember,
+    "SD CARD DATE": r.card_date,
+    [team === "im" ? "IM" : "RIG TEAM NAME"]: r.team_member,
     ...(team === "rig" && { TEAM: "Rig team" }),
-    "FO / IFO": foIfo,
-    "IC NAME": icName,
-    CITY: city,
-    "IC-NUMBER": icNumber,
-    "SD CARD SERIAL NUMBER / ASSET TAG": serial,
-    DU_TIME: duration,
-    FAILED_HOURS: failedHours,
-    FAILED_RAW_CLIPS: failedRawClips,
-    "NO. OF RAW CLIPS": rawClips,
+    "FO / IFO": r.fo_ifo,
+    "IC NAME": r.ic_name,
+    CITY: r.city,
+    "IC-NUMBER": r.ic_number,
+    "SD CARD SERIAL NUMBER / ASSET TAG": r.serial,
+    DU_TIME: r.duration,
+    FAILED_HOURS: r.failed_hours,
+    FAILED_RAW_CLIPS: r.failed_raw_clips,
+    "NO. OF RAW CLIPS": r.raw_clips,
   });
+  if (forwarded !== "yes") console.warn(`[sd-details] copy of ${r.record_id} to the ${team} Google form failed: ${forwarded}`);
   // Send the WHOLE row back, not just {record_id, forwarded} — upsert() always writes every column of
   // the table, so a partial object here would blank out every other field on this row (that was the
   // original bug: the row looked right for a moment, then went blank once this ran).
-  await getStore().upsert("sd_card_durations", [{ ...rowToSave, forwarded }]);
-
-  back({ saved: "1" });
+  try {
+    await getStore().upsert("sd_card_durations", [{ ...rowToSave, forwarded }]);
+  } catch (err) {
+    console.error(`[sd-details] could not record the copy status of ${r.record_id}:`, err);
+  }
 }
 
 /**

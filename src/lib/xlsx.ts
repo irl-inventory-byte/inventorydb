@@ -1,4 +1,7 @@
-import { deflateRawSync } from "node:zlib";
+import { promisify } from "node:util";
+import { crc32, deflateRaw, deflateRawSync } from "node:zlib";
+
+const deflateRawAsync = promisify(deflateRaw);
 
 /**
  * A small Excel (.xlsx) writer with no extra packages.
@@ -78,27 +81,25 @@ function cellWidth(cell: Cell): number {
   return Math.max(...String(cell).split("\n").map((line) => line.length));
 }
 
-function sheetXml(sheet: SheetData): string {
-  const cols = sheet.header.length;
-  const widths = sheet.header.map((h, c) =>
+function columnWidths(sheet: SheetData): number[] {
+  return sheet.header.map((h, c) =>
     Math.min(
       60,
       Math.max(8, cellWidth(h) + 2, ...sheet.rows.slice(0, 2000).map((r) => cellWidth(r[c]) + 2))
     )
   );
+}
 
-  const rowsXml = [sheet.header as Cell[], ...sheet.rows]
-    .map((row, r) => {
-      const cells = row
-        .slice(0, cols)
-        .map((cell, c) => cellXml(`${columnLetter(c + 1)}${r + 1}`, cell, r === 0 ? STYLE_HEADER : 0))
-        .join("");
-      return `<row r="${r + 1}">${cells}</row>`;
-    })
-    .join("");
+/** Row `r` (0 = header) as XML. */
+function rowXml(row: Cell[], r: number, cols: number): string {
+  let cells = "";
+  const n = Math.min(cols, row.length);
+  for (let c = 0; c < n; c++) cells += cellXml(`${columnLetter(c + 1)}${r + 1}`, row[c], r === 0 ? STYLE_HEADER : 0);
+  return `<row r="${r + 1}">${cells}</row>`;
+}
 
-  const last = `${columnLetter(Math.max(1, cols))}${sheet.rows.length + 1}`;
-
+function sheetHead(sheet: SheetData): string {
+  const widths = columnWidths(sheet);
   return (
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
@@ -107,10 +108,41 @@ function sheetXml(sheet: SheetData): string {
     `</sheetView></sheetViews>` +
     `<sheetFormatPr defaultRowHeight="15"/>` +
     `<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols>` +
-    `<sheetData>${rowsXml}</sheetData>` +
-    (cols ? `<autoFilter ref="A1:${last}"/>` : "") +
-    `</worksheet>`
+    `<sheetData>`
   );
+}
+
+function sheetTail(sheet: SheetData): string {
+  const cols = sheet.header.length;
+  const last = `${columnLetter(Math.max(1, cols))}${sheet.rows.length + 1}`;
+  return `</sheetData>` + (cols ? `<autoFilter ref="A1:${last}"/>` : "") + `</worksheet>`;
+}
+
+function sheetXml(sheet: SheetData): string {
+  const cols = sheet.header.length;
+  const rowsXml = [sheet.header as Cell[], ...sheet.rows].map((row, r) => rowXml(row, r, cols)).join("");
+  return sheetHead(sheet) + rowsXml + sheetTail(sheet);
+}
+
+/** Rows turned into XML between pauses in buildXlsxAsync. */
+const ROWS_PER_SLICE = 2000;
+
+/** Let other requests run (timers, I/O) before carrying on. */
+const yieldToOthers = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** sheetXml, as UTF-8, built a slice of rows at a time with a pause between slices. */
+async function sheetBufferAsync(sheet: SheetData): Promise<Buffer> {
+  const cols = sheet.header.length;
+  const parts: Buffer[] = [Buffer.from(sheetHead(sheet) + rowXml(sheet.header as Cell[], 0, cols), "utf8")];
+  for (let start = 0; start < sheet.rows.length; start += ROWS_PER_SLICE) {
+    await yieldToOthers();
+    let xml = "";
+    const end = Math.min(sheet.rows.length, start + ROWS_PER_SLICE);
+    for (let i = start; i < end; i++) xml += rowXml(sheet.rows[i], i + 1, cols);
+    parts.push(Buffer.from(xml, "utf8"));
+  }
+  parts.push(Buffer.from(sheetTail(sheet), "utf8"));
+  return Buffer.concat(parts);
 }
 
 const STYLES =
@@ -148,12 +180,33 @@ function sheetNames(names: string[]): string[] {
   });
 }
 
-/** Build an .xlsx file from one or more sheets. */
+/** Build an .xlsx file from one or more sheets. Fine for small files; big ones should use buildXlsxAsync. */
 export function buildXlsx(sheets: SheetData[]): Buffer {
   const list = sheets.length ? sheets : [{ name: "Sheet1", header: [], rows: [] }];
+  const files = workbookFiles(list).map(([name, text]) => [name, Buffer.from(text, "utf8")] as [string, Buffer]);
+  const sheetFiles = list.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, Buffer.from(sheetXml(s), "utf8")] as [string, Buffer]);
+  return zip([...files, ...sheetFiles].map(([name, data]) => [name, data, deflateRawSync(data)]));
+}
+
+/**
+ * The same file as buildXlsx, without holding up the server: worksheet XML is built a slice of rows at a
+ * time with pauses for other requests in between, and compression runs off the main thread.
+ */
+export async function buildXlsxAsync(sheets: SheetData[]): Promise<Buffer> {
+  const list = sheets.length ? sheets : [{ name: "Sheet1", header: [], rows: [] }];
+  const entries: [string, Buffer, Buffer][] = [];
+  const add = async (name: string, data: Buffer) => entries.push([name, data, await deflateRawAsync(data)]);
+  for (const [name, text] of workbookFiles(list)) await add(name, Buffer.from(text, "utf8"));
+  for (let i = 0; i < list.length; i++) await add(`xl/worksheets/sheet${i + 1}.xml`, await sheetBufferAsync(list[i]));
+  await yieldToOthers();
+  return zip(entries);
+}
+
+/** Every file of the workbook except the worksheets themselves (sheet1.xml, …). */
+function workbookFiles(list: SheetData[]): [string, string][] {
   const names = sheetNames(list.map((s) => s.name));
 
-  const files: [string, string][] = [
+  return [
     [
       "[Content_Types].xml",
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
@@ -209,38 +262,19 @@ export function buildXlsx(sheets: SheetData[]): Buffer {
         `</Relationships>`,
     ],
     ["xl/styles.xml", STYLES],
-    ...list.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, sheetXml(s)] as [string, string]),
   ];
-
-  return zip(files.map(([name, text]) => [name, Buffer.from(text, "utf8")]));
 }
 
 // ---- Minimal ZIP writer (deflate) -------------------------------------
 
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(data: Buffer): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function zip(entries: [string, Buffer][]): Buffer {
+/** A ZIP of [name, data, data deflated] entries. The CRC is zlib's native one. */
+function zip(entries: [string, Buffer, Buffer][]): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
 
-  for (const [name, data] of entries) {
+  for (const [name, data, packed] of entries) {
     const nameBuf = Buffer.from(name, "utf8");
-    const packed = deflateRawSync(data);
     const crc = crc32(data);
 
     const local = Buffer.alloc(30);

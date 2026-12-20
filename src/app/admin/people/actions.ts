@@ -12,7 +12,7 @@ import { getStore } from "@/lib/store";
 // Email and mobile number are required for both adding and editing.
 const PersonInput = z.object({
   name: z.string().trim().min(1).max(80),
-  role: z.enum(["im", "ifo", "fo", "rig", "hardware", "qc", "internal"]),
+  role: z.enum(["im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic", "rsm"]),
   hub: z.string().trim().min(1),
   email: z.email("Enter a valid email address"),
   mobile: z.string().regex(/^[6-9][0-9]{9}$/, "Enter a valid 10-digit mobile number"),
@@ -55,6 +55,9 @@ function refreshPeoplePages() {
   revalidatePath("/inventory");
   revalidatePath("/handover/send");
   revalidatePath("/handover/receive");
+  // The "Demo rig manager" tick decides the home tile and the Demo rigs page.
+  revalidatePath("/");
+  revalidatePath("/demo-rigs");
 }
 
 /**
@@ -125,6 +128,7 @@ export async function addPerson(formData: FormData) {
       linked_user: input.email,
       active: "true",
       mobile: input.mobile,
+      demo_rig_manager: "",
     },
   ]);
 
@@ -225,6 +229,13 @@ export async function savePerson(formData: FormData) {
           ? "true"
           : "false",
       mobile: input.mobile,
+      // Only an admin sets the "Demo rig manager" tick (lib/rsm.ts); IM and IC saves keep it as it was.
+      demo_rig_manager:
+        me.role === "admin"
+          ? formData.get("demo_rig_manager") === "on"
+            ? "true"
+            : ""
+          : (existing.demo_rig_manager ?? ""),
     },
   ]);
 

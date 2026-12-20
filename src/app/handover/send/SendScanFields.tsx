@@ -14,10 +14,12 @@ export default function SendScanFields({
   defaultHub,
   items,
   held,
+  initialScan,
 }: {
   hubs: { id: string; name: string }[];
   defaultHub: string;
   items: { id: string; status: Status; hub: string; type?: string; qc?: string; aliases?: string[] }[];
+  initialScan?: string; // items filled in already (QC checkout handover)
   held?: Status; // QC / hardware team: they send the rigs they hold, so there is no "Sending from" hub
 }) {
   const [hub, setHub] = useState(defaultHub);
@@ -61,7 +63,7 @@ export default function SendScanFields({
           Items
         </label>
         <div className={styles.control}>
-          <ScanBox id="scanned" mode="send" hub={hub} hubNames={hubNames} items={items} />
+          <ScanBox id="scanned" mode="send" hub={hub} hubNames={hubNames} items={items} initialText={initialScan} />
         </div>
       </div>
     </>

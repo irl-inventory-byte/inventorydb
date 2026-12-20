@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth, normalizeRole } from "@/auth";
 import { ACTIVE_ROLE_COOKIE, activeRole } from "./roles";
@@ -52,9 +52,31 @@ export async function requireRole(...roles: Role[]) {
   const primaryRole = live.role;
   const secondaryRole = live.secondaryRole;
   const chosen = (await cookies()).get(ACTIVE_ROLE_COOKIE)?.value;
-  const role = activeRole(primaryRole, secondaryRole, chosen);
+  const picked = activeRole(primaryRole, secondaryRole, chosen);
+  // VIEWER (view only): sees every page as an admin would; every save is refused by the store itself
+  // (lib/store/view-only.ts), so lookups that run as server actions still work.
+  const viewOnly = picked === "viewer";
+  const role: Role = viewOnly ? "admin" : picked;
   if (roles.length && !roles.includes(role)) redirect("/?denied=1");
-  return { ...session.user, personId: live.personId ?? session.user.personId, role, primaryRole, secondaryRole };
+  return { ...session.user, personId: viewOnly ? "" : live.personId ?? session.user.personId, role, primaryRole, secondaryRole, viewOnly };
+}
+
+/**
+ * True when the current request comes from a view-only login. False outside a request (background
+ * jobs, startup) and when nobody is signed in, so those writes go through as before.
+ */
+export async function isViewOnlyRequest(): Promise<boolean> {
+  let session;
+  try {
+    await headers(); // throws outside a request
+    session = await auth();
+  } catch {
+    return false;
+  }
+  if (!session?.user) return false;
+  const live = await currentRoles(session.user.email, session.user);
+  const chosen = (await cookies()).get(ACTIVE_ROLE_COOKIE)?.value;
+  return activeRole(live.role, live.secondaryRole, chosen) === "viewer";
 }
 /** The only login allowed to open the Move database page (switching databases is a one-person job). */
 export const DATABASE_MOVE_OWNER = "mjoshi@ailabs.instawork.com";

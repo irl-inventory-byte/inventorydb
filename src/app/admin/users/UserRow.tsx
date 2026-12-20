@@ -52,11 +52,14 @@ export default function UserRow({
         <option value="im">IM</option>
         <option value="rig">Rig</option>
         <option value="fo">FO</option>
+        <option value="ifo">IFO</option>
         <option value="hardware">Hardware team</option>
         <option value="qc">QC team</option>
         <option value="internal">Internal team</option>
         <option value="ic">IC</option>
+        <option value="rsm">RSM (demo rigs)</option>
         <option value="admin">Admin</option>
+        <option value="viewer">Viewer (view only)</option>
       </select>
       <select
         name="secondary"
@@ -69,10 +72,12 @@ export default function UserRow({
         <option value="im">Secondary: IM</option>
         <option value="rig">Secondary: Rig</option>
         <option value="fo">Secondary: FO</option>
+        <option value="ifo">Secondary: IFO</option>
         <option value="hardware">Secondary: Hardware team</option>
         <option value="qc">Secondary: QC team</option>
         <option value="internal">Secondary: Internal team</option>
         <option value="ic">Secondary: IC</option>
+        <option value="rsm">Secondary: RSM</option>
         {!isMe && <option value="admin">Secondary: Admin</option>}
       </select>
       <select

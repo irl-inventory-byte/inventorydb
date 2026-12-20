@@ -1,0 +1,286 @@
+/**
+ * IFO TRIPS (requested 2026-12-19, layout mockups/ifo-trip-preview.html). Pure rules only, so the pages and
+ * scripts/test-ifo-trip.mts agree; the table is read and written in lib/ifo-trip-store.ts.
+ *
+ * Admin creates a trip: IFO, from city, to city, date and how many of each item (the IFO can't change them).
+ * The IFO then does the steps in order: receipt PDF → photo + location leaving the hub (road time to the
+ * airport) → at the airport (rough landing time) → landed (the other city's hub and road time to it) →
+ * reached the hub. The IM of the destination city then counts the items and confirms "all correct" or "short".
+ */
+
+/** The only logins that see the IFO trips tile and create/cancel trips (user, 2026-12-19). Other admins can't. */
+export const IFO_DESK_EMAILS = [
+  "vd@ailabs.instawork.com",
+  "as@ailabs.instawork.com",
+  "ahonnappakudarikotagi@ailabs.instawork.com",
+  "pprajwal@ailabs.instawork.com",
+  "mjoshi@ailabs.instawork.com",
+];
+
+export function canManageIfoTrips(user: { email?: string | null }): boolean {
+  return IFO_DESK_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
+}
+
+/** "07:30" → "7:30 am"; "" stays "". */
+export function timeText(hhmm: string): string {
+  const m = /^([0-9]{2}):([0-9]{2})$/.exec(hhmm);
+  if (!m) return hhmm;
+  const h = Number(m[1]);
+  return `${h % 12 || 12}:${m[2]} ${h < 12 ? "am" : "pm"}`;
+}
+
+export const TRIP_ITEMS = [
+  ["rigs", "Rigs"],
+  ["sd_cards", "SD cards"],
+  ["power_banks", "Power banks"],
+  ["ethernet", "Ethernet cables"],
+  ["apple_adapters", "Apple adapters"],
+  ["android_adapters", "Android adapters"],
+  ["bags", "Bags"],
+] as const;
+export type TripItem = (typeof TRIP_ITEMS)[number][0];
+export type ItemCounts = Partial<Record<TripItem, number>>;
+
+export const PHOTO_STEPS = ["left_hub", "airport", "landed", "arrived"] as const;
+export type PhotoStep = (typeof PHOTO_STEPS)[number];
+export type Step = "receipt" | PhotoStep;
+export const STEPS: Step[] = ["receipt", ...PHOTO_STEPS];
+
+export interface CheckIn {
+  at: string;
+  lat: number;
+  lng: number;
+  photo: string;
+  /** Metres from the place this step is meant to be at (hub or airport); undefined when unknown. */
+  away?: number;
+  /** Where the ETA points (airport or hub), for a map link. */
+  target?: [number, number];
+  eta_label?: string;
+  /** IST timestamp the ETA points at. */
+  eta_at?: string;
+  note?: string;
+}
+
+export interface IfoTrip {
+  trip_id: string;
+  ifo_id: string;
+  ifo_name: string;
+  from_city: string;
+  to_city: string;
+  travel_date: string;
+  /** Time the IFO leaves the hub, "HH:MM" (24h); "" on trips made before it was added. */
+  travel_time: string;
+  items: ItemCounts;
+  receipt: string;
+  receipt_name: string;
+  receipt_at: string;
+  checkins: Partial<Record<PhotoStep, CheckIn>>;
+  received: ItemCounts;
+  received_at: string;
+  received_by: string;
+  received_note: string;
+  result: "" | "ok" | "short";
+  created_at: string;
+  created_by: string;
+  cancel_at: string;
+  cancel_by: string;
+}
+
+/** Item counts from a form or stored JSON: whole numbers 0–999 only; zeros are dropped. */
+export function cleanCounts(get: (key: TripItem) => unknown): ItemCounts {
+  const out: ItemCounts = {};
+  for (const [k] of TRIP_ITEMS) {
+    const raw = String(get(k) ?? "").trim();
+    if (!raw) continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0 || n > 999) throw new Error(`Enter a whole number from 0 to 999 for ${labelOf(k)}.`);
+    if (n > 0) out[k] = n;
+  }
+  return out;
+}
+
+export const labelOf = (k: TripItem) => TRIP_ITEMS.find(([x]) => x === k)?.[1] ?? k;
+export const totalOf = (c: ItemCounts) => TRIP_ITEMS.reduce((s, [k]) => s + (c[k] ?? 0), 0);
+
+export function isDone(t: IfoTrip, s: Step): boolean {
+  return s === "receipt" ? !!t.receipt : !!t.checkins[s];
+}
+
+/** The step the IFO does next, or "" when all are done (or the trip is cancelled). */
+export function nextStep(t: IfoTrip): Step | "" {
+  if (t.cancel_at) return "";
+  return STEPS.find((s) => !isDone(t, s)) ?? "";
+}
+
+export const STEP_LABEL: Record<Step, string> = {
+  receipt: "Receipt",
+  left_hub: "Left hub",
+  airport: "At airport",
+  landed: "Landed",
+  arrived: "Reached hub",
+};
+
+/** Where the IFO is now, in a few words. */
+export function whereNow(t: IfoTrip): { text: string; tone: "grey" | "amber" | "green" | "red" } {
+  if (t.cancel_at) return { text: "Cancelled", tone: "grey" };
+  if (t.result === "ok") return { text: "Reached, all items correct", tone: "green" };
+  if (t.result === "short") return { text: "Reached, items short", tone: "red" };
+  if (t.checkins.arrived) return { text: `Reached ${t.to_city} hub, to check`, tone: "green" };
+  if (t.checkins.landed) return { text: `Landed in ${t.to_city}`, tone: "amber" };
+  if (t.checkins.airport) return { text: `At airport (${t.from_city})`, tone: "amber" };
+  if (t.checkins.left_hub) return { text: `Left ${t.from_city} hub`, tone: "amber" };
+  if (t.receipt) return { text: "Receipt uploaded, not left", tone: "grey" };
+  return { text: "Not started", tone: "grey" };
+}
+
+/** Each item where the IM's count differs from what Admin set: [item, sent, received]. */
+export function mismatches(sent: ItemCounts, got: ItemCounts): [TripItem, number, number][] {
+  return TRIP_ITEMS.map(([k]) => [k, sent[k] ?? 0, got[k] ?? 0] as [TripItem, number, number]).filter(([, a, b]) => a !== b);
+}
+
+/** Straight-line distance in km. */
+export function kmBetween(a: [number, number], b: [number, number]): number {
+  const R = 6371;
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b[0] - a[0]);
+  const dLng = rad(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/** Rough gate-to-gate flight time: 30 min for take-off and landing plus the air distance at ~750 km/h. */
+export function flightMinutes(km: number): number {
+  return Math.round(30 + (km / 750) * 60);
+}
+
+/** Time from the airport photo to boarding (security, waiting at the gate). */
+export const AIRPORT_WAIT_MIN = 60;
+
+/** Within this many metres of the hub or airport counts as "there". */
+export const NEAR_M = 1500;
+
+/** Main airport per city (lower-case city name or code → [lat, lng]); other cities are looked up on the map. */
+export const AIRPORTS: Record<string, { code: string; pos: [number, number] }> = {
+  bangalore: { code: "BLR", pos: [13.1986, 77.7066] },
+  bengaluru: { code: "BLR", pos: [13.1986, 77.7066] },
+  pune: { code: "PNQ", pos: [18.5821, 73.9197] },
+  hyderabad: { code: "HYD", pos: [17.2403, 78.4294] },
+  bhopal: { code: "BHO", pos: [23.2875, 77.3374] },
+  indore: { code: "IDR", pos: [22.7218, 75.8011] },
+  nagpur: { code: "NAG", pos: [21.0922, 79.0472] },
+  mangalore: { code: "IXE", pos: [12.9613, 74.8901] },
+  mangaluru: { code: "IXE", pos: [12.9613, 74.8901] },
+  kolhapur: { code: "KLH", pos: [16.6647, 74.2894] },
+  mumbai: { code: "BOM", pos: [19.0896, 72.8656] },
+  delhi: { code: "DEL", pos: [28.5562, 77.1] },
+  "new delhi": { code: "DEL", pos: [28.5562, 77.1] },
+  chennai: { code: "MAA", pos: [12.9941, 80.1709] },
+  kolkata: { code: "CCU", pos: [22.6547, 88.4467] },
+  goa: { code: "GOI", pos: [15.3808, 73.8314] },
+  ahmedabad: { code: "AMD", pos: [23.0734, 72.6266] },
+  jaipur: { code: "JAI", pos: [26.8242, 75.8122] },
+  kochi: { code: "COK", pos: [10.152, 76.4019] },
+  coimbatore: { code: "CJB", pos: [11.03, 77.0434] },
+  lucknow: { code: "LKO", pos: [26.7606, 80.8893] },
+  chandigarh: { code: "IXC", pos: [30.6735, 76.7885] },
+  visakhapatnam: { code: "VTZ", pos: [17.7212, 83.2245] },
+  vizag: { code: "VTZ", pos: [17.7212, 83.2245] },
+  mysore: { code: "MYQ", pos: [12.23, 76.6558] },
+  mysuru: { code: "MYQ", pos: [12.23, 76.6558] },
+};
+
+export function airportOf(city: string) {
+  return AIRPORTS[city.trim().toLowerCase()];
+}
+
+/**
+ * "Who to send next" on /ifo-trips (user, 2026-12-19: pick by turn, not at random). From app trips only
+ * (user's choice), cancelled trips left out. A trip counts as travelled once it is started (a check-in) or its
+ * leave time has passed. Last travelled = the latest such trip's last check-in time, else its leave time.
+ */
+export interface IfoTurn {
+  ifo_id: string;
+  name: string;
+  /** IST timestamp; "" = never travelled. */
+  last: string;
+  /** Whole hours since `last`; undefined when never. */
+  hours?: number;
+  trips: number;
+  monthTrips: number;
+  now: "free" | "on_trip" | "assigned";
+  /** For "assigned": when the next trip leaves (IST timestamp). */
+  nextAt: string;
+}
+
+/** The trip's leave time as an IST timestamp (start of day when no time was entered). */
+export function leaveAt(t: Pick<IfoTrip, "travel_date" | "travel_time">): string {
+  const time = /^[0-9]{2}:[0-9]{2}$/.test(t.travel_time) ? t.travel_time : "00:00";
+  return `${t.travel_date}T${time}:00+05:30`;
+}
+
+/** Latest check-in time on the trip ("" when none). */
+export function lastCheckIn(t: Pick<IfoTrip, "checkins">): string {
+  let best = "";
+  for (const s of PHOTO_STEPS) {
+    const at = t.checkins?.[s]?.at ?? "";
+    if (at && (!best || Date.parse(at) > Date.parse(best))) best = at;
+  }
+  return best;
+}
+
+export function ifoTurns(ifos: { person_id: string; name: string }[], trips: IfoTrip[], nowMs: number): IfoTurn[] {
+  const nowIst = new Date(nowMs + 5.5 * 3_600_000).toISOString().slice(0, 7);
+  const out = ifos.map((p): IfoTurn => {
+    let last = "";
+    let trips_ = 0;
+    let month = 0;
+    let onTrip = false;
+    let nextAt = "";
+    for (const t of trips) {
+      if (t.ifo_id !== p.person_id || t.cancel_at) continue;
+      const leave = leaveAt(t);
+      const seen = lastCheckIn(t);
+      const finished = !!t.checkins?.arrived || !!t.result;
+      const started = !!seen || !!t.result;
+      if (started && !finished) onTrip = true;
+      if (!started && Date.parse(leave) > nowMs) {
+        if (!nextAt || Date.parse(leave) < Date.parse(nextAt)) nextAt = leave;
+        continue;
+      }
+      trips_++;
+      if (t.travel_date.slice(0, 7) === nowIst) month++;
+      const when = seen || leave;
+      if (!last || Date.parse(when) > Date.parse(last)) last = when;
+    }
+    return {
+      ifo_id: p.person_id,
+      name: p.name,
+      last,
+      hours: last ? Math.max(0, Math.floor((nowMs - Date.parse(last)) / 3_600_000)) : undefined,
+      trips: trips_,
+      monthTrips: month,
+      now: onTrip ? "on_trip" : nextAt ? "assigned" : "free",
+      nextAt,
+    };
+  });
+  // Free first; among them never-travelled first, then the longest wait; ties: fewer trips, then name.
+  const rank = (x: IfoTurn) => (x.now === "free" ? 0 : x.now === "assigned" ? 1 : 2);
+  return out.sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      (b.hours ?? Infinity) - (a.hours ?? Infinity) ||
+      a.trips - b.trips ||
+      a.name.localeCompare(b.name),
+  );
+}
+
+/** "98 h (4 days)" / "5 h". */
+export function hoursText(h: number): string {
+  return h >= 24 ? `${h} h (${Math.floor(h / 24)} day${h >= 48 ? "s" : ""})` : `${h} h`;
+}
+
+/** "1 h 10 min" / "35 min". */
+export function minutesText(m: number): string {
+  const r = Math.max(1, Math.round(m));
+  return r >= 60 ? `${Math.floor(r / 60)} h${r % 60 ? ` ${r % 60} min` : ""}` : `${r} min`;
+}

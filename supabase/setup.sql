@@ -55,6 +55,19 @@ create table if not exists public.people (
   mobile text not null default ''
 );
 create index if not exists people_seq_idx on public.people (_seq);
+-- Demo rig managers ("true" = ticked by an admin on the People page). Varun Kamath, matched by name before this
+-- column existed, is ticked once when it is first added; re-running this file keeps later changes.
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'people' and column_name = 'demo_rig_manager'
+  ) then
+    alter table public.people add column demo_rig_manager text not null default '';
+    update public.people set demo_rig_manager = 'true'
+    where lower(regexp_replace(trim(name), '\s+', ' ', 'g')) = 'varun kamath' and active <> 'false';
+  end if;
+end $$;
 alter table public.people enable row level security;
 
 create table if not exists public.hubs (

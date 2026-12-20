@@ -4,6 +4,7 @@ import { ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { Hub, Item, ItemEvent, Person, Status } from "./schema";
 import { formatIst } from "./time";
 import { lastEventsFor } from "./event-lookup";
+import { LONG_HELD_DAYS } from "./rsm";
 
 /**
  * Shared "Need attention" row builder for the standalone /attention page and its PDF download
@@ -229,6 +230,39 @@ export function buildAttentionReport(items: Item[], facts: AttentionFacts, peopl
     );
   }
 
+  // Demo rigs with an RSM (lib/rsm.ts): sent but not received after LATE_AFTER_HOURS, or held over
+  // LONG_HELD_DAYS. One row per RSM and state.
+  const rsmGroups = new Map<string, { personId: string; status: Status; list: Item[]; hours: number }>();
+  for (const i of items) {
+    if (i.status !== "pending_rsm" && i.status !== "with_rsm") continue;
+    if (!i.current_holder || seen.has(i.current_holder)) continue;
+    const hours = hoursOut(i);
+    if (hours <= (i.status === "with_rsm" ? LONG_HELD_DAYS * 24 : LATE_AFTER_HOURS)) continue;
+    const key = `${i.status}|${i.current_holder}`;
+    const g = rsmGroups.get(key) ?? { personId: i.current_holder, status: i.status, list: [], hours: 0 };
+    g.list.push(i);
+    g.hours = Math.max(g.hours, hours);
+    rsmGroups.set(key, g);
+  }
+  for (const g of rsmGroups.values()) {
+    const person = people.find((p) => p.person_id === g.personId);
+    push(
+      {
+        key: `late-rsm-${g.status}-${g.personId}`,
+        person: person?.name ?? g.personId,
+        role: ROLE_LABELS.rsm,
+        city: cityOfPerson(g.personId, g.status),
+        sentBy: senders(g.list),
+        items: g.list.length,
+        hours: g.hours,
+        outFor: howLong(g.hours),
+        issue: g.status === "pending_rsm" ? "Demo rig sent, not received" : `Demo rig held over ${LONG_HELD_DAYS} days`,
+        href: inventory({ holder: g.personId, status: g.status }),
+      },
+      g.list,
+    );
+  }
+
   const heldByHardware = new Map<string, { count: number; hours: number }>();
   for (const i of items) {
     if (i.status !== "with_hardware") continue;
@@ -256,6 +290,54 @@ export function buildAttentionReport(items: Item[], facts: AttentionFacts, peopl
         href: inventory({ holder: personId, status: "with_hardware" }),
       },
       lateWith(personId, "with_hardware"),
+    );
+  }
+
+  // Stock sitting with an IM (status in_stock, kept per hub) for more than LATE_AFTER_HOURS hours.
+  // The user asked to see all of it, however old. One row per hub and the IM who received it (the person
+  // holding it); stock with no receiving IM on record shows as "<hub> stock".
+  const hubLabel = new Map(hubs.map((h) => [h.hub_id, h.name || h.hub_id]));
+  // Who has the stock: the person it was sent to, else (stock added or corrected straight into the hub)
+  // the person who recorded that, matched by their login email in Manage people.
+  const personByLogin = new Map(people.filter((p) => p.linked_user).map((p) => [p.linked_user.trim().toLowerCase(), p]));
+  const receiverOf = (i: Item) => {
+    const e = eventById.get(i.last_event_id);
+    const to = (e?.to_person || personName.get(e?.to_id ?? "") || "").trim();
+    if (to) return to;
+    return personByLogin.get((e?.recorded_by ?? "").trim().toLowerCase())?.name.trim() ?? "";
+  };
+  const stockByHolder = new Map<string, Item[]>();
+  for (const i of items) {
+    if (i.status !== "in_stock" || !i.current_hub || hoursOut(i) <= LATE_AFTER_HOURS) continue;
+    const k = `${i.current_hub}|${receiverOf(i)}`;
+    stockByHolder.set(k, [...(stockByHolder.get(k) ?? []), i]);
+  }
+  // Team stores (hubs such as "Rig_team_BLR" or "Internal team") are the team's stock, not an IM's.
+  const hubTeam = (hubId: string) => {
+    const n = `${hubId} ${hubLabel.get(hubId) ?? ""}`.toLowerCase();
+    return /\brig[\s_-]*team|\brig\b/.test(n) ? "Rig team" : /internal/.test(n) ? "Internal" : /hardware/.test(n) ? "Hardware team" : "";
+  };
+  for (const [k, list] of stockByHolder) {
+    const [hubId, im] = [k.slice(0, k.indexOf("|")), k.slice(k.indexOf("|") + 1)];
+    const hours = Math.max(...list.map(hoursOut));
+    // The holder's own role when they are in Manage people, else the team the hub belongs to, else IM.
+    const holder = people.find((p) => p.person_id === eventById.get(list[0].last_event_id)?.to_id) ?? people.find((p) => !!im && p.name.trim() === im);
+    const holderRole = holder && holder.role !== "admin" && holder.role !== "viewer" ? ROLE_LABELS[holder.role] : "";
+    const role = holderRole || hubTeam(hubId) || "IM";
+    push(
+      {
+        key: `late-stock-${k}`,
+        person: im || `${hubLabel.get(hubId) ?? hubId} stock`,
+        role,
+        city: hubCity.get(hubId) ?? hubId,
+        sentBy: senders(list),
+        items: list.length,
+        hours,
+        outFor: howLong(hours),
+        issue: `In stock with ${role === "IM" ? "IM" : role.toLowerCase()}`,
+        href: inventory({ hub: hubId, status: "in_stock" }),
+      },
+      list,
     );
   }
 

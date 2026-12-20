@@ -25,6 +25,9 @@ import { HANDLER_ROLES, RECEIVE_ROLES, SEND_ROLES, handoverStoreFor } from "@/li
 import { getStore } from "@/lib/store";
 import { peopleActingAs } from "@/lib/roles";
 import { istTimestamp } from "@/lib/time";
+import { rigList } from "@/lib/qc-tracker";
+import type { QcBooking } from "@/lib/schema";
+import { revalidatePath } from "next/cache";
 
 /** For items waiting to be received: who sent each one (its latest send), so receipts read "Sender → Receiver". */
 async function sendersOf(targets: Item[]): Promise<Map<string, Sender>> {
@@ -133,7 +136,7 @@ export async function run(
   // as QC / hardware even if the person it is linked to has another role in People.
   const personRole = people.find((p) => p.person_id === actor)?.role;
   const senderRole: Role | "admin" =
-    user.role === "qc" || user.role === "hardware" ? user.role : (personRole ?? "admin");
+    user.role === "qc" || user.role === "hardware" || user.role === "rsm" ? user.role : (personRole ?? "admin");
 
   const plan = await build(
     targets,
@@ -141,6 +144,7 @@ export async function run(
       hubs,
       people,
       senderRole,
+      loginRole: user.role,
       actorPersonId: actor,
       by: user.email ?? "unknown",
       now: istTimestamp(),
@@ -163,6 +167,15 @@ export async function sendCards(formData: FormData) {
   // exactly where it is (With QC team). Moving it to the hardware team is now a separate, deliberate
   // action (see handoverToHardware below), not something Fail does on its own.
   if (String(formData.get("qcResult") ?? "") === "fail") return recordQcFail(formData);
+
+  // Opened from the QC checkout tracker's "Assets handover" button: this send issues that booking's rigs.
+  const qcBookingId = String(formData.get("qcBooking") ?? "");
+  let qcBooking: QcBooking | undefined;
+  if (qcBookingId) {
+    qcBooking = (await getStore().list("qc_tracker")).find((r) => r.booking_id === qcBookingId);
+    const why = !qcBooking ? "That QC checkout booking was not found." : qcBooking.cancel_at ? "That QC checkout booking was cancelled." : qcBooking.issued_at ? `The assets for ${qcBooking.fo_name} were already issued by ${qcBooking.issued_by || "someone else"}.` : "";
+    if (why) redirect(go("/qc-tracker", { view: "im", error: why }));
+  }
 
   // The person (or a typed "Internal" name) and the location are both required; planSend refuses the
   // send if either is missing.
@@ -201,6 +214,16 @@ export async function sendCards(formData: FormData) {
     formData,
     "/handover/send",
     async (targets, ctx) => {
+      if (qcBooking) {
+        // The send must go to the booked FO and include every rig set aside for them.
+        const sent = new Set(targets.map((t) => t.item_id.toUpperCase()));
+        const left = rigList(qcBooking).filter((r) => !sent.has(r.toUpperCase()));
+        const errors = [
+          ...(input.recipient !== qcBooking.fo_id ? [`This handover is for ${qcBooking.fo_name}. Send to them.`] : []),
+          ...(left.length ? [`Include every rig set aside for ${qcBooking.fo_name}: ${left.join(", ")}.`] : []),
+        ];
+        if (errors.length) return { events: [], items: [], errors };
+      }
       // Latest QC result per rig (rows are oldest first, so the last one wins).
       const qcStatus = new Map<string, string>();
       if (targets.some((t) => t.item_type === "rig")) {
@@ -339,11 +362,27 @@ export async function sendCards(formData: FormData) {
       // This runs after the page has redirected, so the user never waits for it,
       // and a Drive/Sheets problem cannot undo the handover that was just saved.
       const batchId = plan.events[0]?.batch_id;
-      if (!batchId) return;
-      const base = await siteUrl();
-      after(() => archiveReceipt(batchId, base));
+      if (batchId) {
+        const base = await siteUrl();
+        after(() => archiveReceipt(batchId, base));
+      }
+      if (qcBooking) {
+        // The send is the issue: mark the booking "Assets issued" and go back to the tracker.
+        const user = await requireRole(...SEND_ROLES);
+        const people = await getStore().list("people");
+        const now = istTimestamp();
+        await getStore().upsert("qc_tracker", [{
+          ...qcBooking,
+          issued_at: now,
+          issued_by: displayName(people, user.personId ?? "") || user.name || user.email || "",
+          issue_batch: batchId ?? "",
+          updated_at: now,
+        }]);
+        revalidatePath("/qc-tracker");
+        redirect(go("/qc-tracker", { view: "im", ok: `Assets issued to ${qcBooking.fo_name}. The handover is complete.` }));
+      }
     },
-    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal"] },
+    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal", "rsm"] },
   );
 }
 
@@ -371,7 +410,7 @@ async function markHardwareOutcome(formData: FormData, outcome: "rnd" | "dead") 
     async () => {
       if (updates.length) await getStore().appendRows("hardware_updates", updates);
     },
-    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal"] },
+    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal", "rsm"] },
   );
 }
 
@@ -424,7 +463,7 @@ export async function recordQcFail(formData: FormData) {
     async () => {
       if (qcRows.length) await getStore().appendRows("qc_checks", qcRows);
     },
-    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal"] },
+    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal", "rsm"] },
   );
 }
 
@@ -466,7 +505,7 @@ export async function handoverToHardware(formData: FormData) {
       const base = await siteUrl();
       after(() => archiveReceipt(batchId, base));
     },
-    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal"] },
+    { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal", "rsm"] },
   );
 }
 
@@ -532,6 +571,6 @@ export async function receiveCards(formData: FormData) {
       const base = await siteUrl();
       after(() => archiveReceipt(batchId, base));
     },
-    { roles: RECEIVE_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal"] },
+    { roles: RECEIVE_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal", "rsm"] },
   );
 }

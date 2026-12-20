@@ -6,7 +6,7 @@ import type { DelayNote } from "@/lib/schema";
 import { storeForAll } from "@/lib/access";
 import { getStore } from "@/lib/store";
 import { formatIst } from "@/lib/time";
-import { loadAttentionFacts, buildAttentionReport, filterDelayed, filterOptions, howLong, type AttentionFilters } from "@/lib/attention";
+import { loadAttentionFacts, buildAttentionReport, filterDelayed, filterOptions, howLong, TYPE_NAME, type AttentionFilters } from "@/lib/attention";
 import { one } from "@/lib/labels";
 import Pager, { pageOf } from "../Pager";
 import { addDelayNote, deleteDelayNote } from "../dashboard/actions";
@@ -73,6 +73,9 @@ export default async function AttentionPage({
   // Dropdown options come from the FULL list (before filtering), so picking one filter doesn't hide
   // the others you could still switch to.
   const options = filterOptions(allDelayed);
+  const typeKey = new Map(Object.entries(TYPE_NAME).map(([k, v]) => [v, k]));
+  const itemHref = (id: string, type: string) =>
+    `/inventory/${encodeURIComponent(id)}${typeKey.has(type) ? `?type=${typeKey.get(type)}` : ""}`;
 
   const shownDelayed = filterDelayed(allDelayed, filters);
   const byType = new Map<string, number>();
@@ -117,7 +120,7 @@ export default async function AttentionPage({
               <h1>Need attention</h1>
               <p className={styles.subtitle}>
                 Every Rig, SD card, Mobile and Power bank this login can see that has been with its holder, or
-                sent to a hub and not received, for more than {LATE_AFTER_HOURS} hours.
+                sent to a hub and not received, or in stock with an IM, for more than {LATE_AFTER_HOURS} hours.
               </p>
             </div>
           </div>
@@ -271,7 +274,33 @@ export default async function AttentionPage({
                       <tr key={g.key}>
                         <td>{g.type}</td>
                         <td>
-                          <Link href={rowHref}>{g.person}</Link>
+                          {/* Click the person to see the exact items in this row. */}
+                          <details name="attention-items">
+                            <summary style={{ cursor: "pointer", color: "#1d4ed8", fontWeight: 600 }}>{g.person}</summary>
+                            <div style={{ marginTop: 6, padding: 8, background: "var(--soft-bg)", borderRadius: 8, minWidth: 280 }}>
+                              <table style={{ borderCollapse: "collapse", fontSize: "0.8rem", width: "100%" }}>
+                                <thead>
+                                  <tr>
+                                    <th style={{ textAlign: "left", padding: "2px 8px 2px 0" }}>{g.type} ID</th>
+                                    <th style={{ textAlign: "left", padding: "2px 8px 2px 0" }}>Status</th>
+                                    <th style={{ textAlign: "left", padding: "2px 8px 2px 0" }}>Last moved</th>
+                                    <th style={{ textAlign: "left", padding: "2px 0" }}>Out for</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {groupItems.map((it) => (
+                                    <tr key={it.id}>
+                                      <td style={{ padding: "2px 8px 2px 0" }}><Link href={itemHref(it.id, it.type)}>{it.id}</Link></td>
+                                      <td style={{ padding: "2px 8px 2px 0" }}>{it.status}</td>
+                                      <td style={{ padding: "2px 8px 2px 0" }}>{it.sentAt}</td>
+                                      <td style={{ padding: "2px 0" }}>{howLong(it.hours)}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                              <Link href={rowHref} style={{ display: "inline-block", marginTop: 6, fontSize: "0.78rem" }}>Open in inventory →</Link>
+                            </div>
+                          </details>
                         </td>
                         <td>{g.role}</td>
                         <td>{g.city}</td>

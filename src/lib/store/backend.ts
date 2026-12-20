@@ -136,6 +136,9 @@ export interface ReceiptPage {
   groups: Row[];
 }
 
+/** Where an inline (legacy) attachment body is served from: `${LEGACY_ATTACHMENT_URL}<attachment_id>?part=photo|pdf`. */
+export const LEGACY_ATTACHMENT_URL = "/api/lost-attachment/";
+
 export interface DeleteItemResult {
   deletedItems: number;
   deletedEvents: number;
@@ -162,6 +165,16 @@ export interface TableBackend {
    * filtering readAll("events").
    */
   getEventsByIds?(ids: string[]): Promise<Row[]>;
+
+  /**
+   * The lost_attachments rows of these items only, oldest first. A photo / pdf still stored inline (a
+   * "data:" URL from before report_files) comes back as a LEGACY_ATTACHMENT_URL link instead of its body,
+   * so a list never downloads file bodies. Optional: without it, readAll("lost_attachments") is filtered.
+   */
+  lostAttachments?(itemIds: string[]): Promise<Row[]>;
+
+  /** One inline (legacy "data:" URL) photo or pdf body of a lost_attachments row, with its item, or undefined. */
+  lostAttachmentBody?(attachmentId: string, part: "photo" | "pdf"): Promise<{ item_id: string; body: string } | undefined>;
 
   /** Only the events matching the query (see EventPage). Optional: without it, readAll("events") is filtered. */
   queryEvents?(q: EventPage): Promise<Row[]>;

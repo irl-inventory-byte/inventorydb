@@ -160,6 +160,22 @@ export class SwitchingBackend implements TableBackend {
     return this.active.getEventsByIds!(ids);
   }
 
+  async lostAttachments(itemIds: string[]): Promise<Row[]> {
+    await this.ready;
+    const b = this.active;
+    if (b.lostAttachments) return b.lostAttachments(itemIds);
+    const ids = new Set(itemIds);
+    return (await b.readAll("lost_attachments")).filter((r) => ids.has(r.item_id));
+  }
+
+  async lostAttachmentBody(attachmentId: string, part: "photo" | "pdf") {
+    await this.ready;
+    const b = this.active;
+    if (b.lostAttachmentBody) return b.lostAttachmentBody(attachmentId, part);
+    const row = (await b.readAll("lost_attachments")).find((r) => r.attachment_id === attachmentId);
+    return row && { item_id: row.item_id, body: row[part] ?? "" };
+  }
+
   // Event reads: the database's own (SQL) version when it has one; otherwise (Supabase, before the move)
   // the same answer worked out in memory from the whole table, as before the move.
 

@@ -98,12 +98,20 @@ export default async function ItemPage({ params, searchParams }: InventoryItemPa
     by: string;
     note: string;
   };
+  // A receive right after a send to an IFO (Traveling) came from that IFO. Older receives named the original
+  // sender instead, so show the IFO for those too (user, 2026-12-17).
+  const byTime = [...history].sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const viaIfo = new Map<string, string>();
+  for (let i = 1; i < byTime.length; i++) {
+    const prev = byTime[i - 1], e = byTime[i];
+    if (e.action === "receive" && prev.status_after === "traveling" && prev.to_person) viaIfo.set(e.event_id, prev.to_person);
+  }
   const historyRows: HistoryRow[] = [
     ...history.map((e) => ({
       key: e.event_id,
       when: e.occurred_at,
       action: e.action,
-      from: personName.get(e.from_person) ?? (e.from_person || "—"),
+      from: viaIfo.get(e.event_id) ?? personName.get(e.from_person) ?? (e.from_person || "—"),
       to: personName.get(e.to_person) ?? (e.to_person || "—"),
       hub: hubName.get(e.hub) ?? e.hub,
       status: STATUS_LABELS[e.status_after] ?? e.status_after,

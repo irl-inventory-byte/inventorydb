@@ -1,5 +1,6 @@
 import { displayName } from "./actors";
 import { rigHomeHub } from "./rig-hub";
+import { isDemoRigManager } from "./rsm";
 import type { Hub, Item, ItemEvent, Person, Role, Status } from "./schema";
 
 export interface HandoverContext {
@@ -13,6 +14,8 @@ export interface HandoverContext {
   senderRole?: Role | "admin";
   /** Latest QC result per rig: "qc_pending" | "pass" | "fail". Sends only. */
   qcStatus?: ReadonlyMap<string, string>;
+  /** The signed-in login's role (an admin acting as an IM is still an admin here). Sends to an RSM need it. */
+  loginRole?: Role;
 }
 
 export interface HandoverPlan {
@@ -43,10 +46,11 @@ const SEND_STATUS: Partial<Record<Role, Status>> = {
   internal: "pending", // a listed internal person works like an IM: they receive it at that hub
   qc: "pending_qc", // the QC team member must receive it (then: with QC team)
   hardware: "pending_hardware", // the hardware team member must receive it (then: with hardware team)
+  rsm: "pending_rsm", // demo rigs: the RSM must receive it (then: with RSM). See lib/rsm.ts
 };
 
 // QC and hardware teams send the rigs they are holding, not stock from a hub.
-const HELD_BY: Partial<Record<Role, Status>> = { qc: "with_qc", hardware: "with_hardware" };
+const HELD_BY: Partial<Record<Role, Status>> = { qc: "with_qc", hardware: "with_hardware", rsm: "with_rsm" };
 
 const QC_WORD: Record<string, string> = { qc_pending: "QC pending", pass: "Pass", fail: "Fail", repaired: "Repaired" };
 
@@ -77,6 +81,9 @@ function rigRouteErrors(
   const qc = (t: Item) => qcStatus.get(t.item_id) || "qc_pending";
   const named = (list: Item[]) => list.map((t) => `${t.item_id} (${QC_WORD[qc(t)] ?? qc(t)})`);
 
+  if (to === "rsm" && cards.length) {
+    errors.push(`Only demo rigs can be sent to an RSM. Not rigs: ${listOf(cards.map((t) => t.item_id))}.`);
+  }
   if (cards.length && (to === "qc" || to === "hardware")) {
     errors.push(`Only rigs can be sent to the QC or hardware team. SD cards: ${listOf(cards.map((t) => t.item_id))}.`);
   }
@@ -86,6 +93,9 @@ function rigRouteErrors(
     errors.push(`Mobiles can be sent only to an IM, FO, IFO and Internal person. Mobiles: ${listOf(mobiles.map((t) => t.item_id))}.`);
   }
   if (!rigs.length) return errors;
+
+  // RSM: back to a demo rig manager, to another RSM, or to QC if faulty (checked in planSend), so no QC rule applies here.
+  if (senderRole === "rsm") return errors;
 
   if (senderRole === "qc") {
     if (to === "im") {
@@ -110,11 +120,11 @@ function rigRouteErrors(
   }
 
   // IM (or an admin)
-  if (to === "fo" || to === "ifo" || to === "internal") {
+  if (to === "fo" || to === "ifo" || to === "internal" || to === "rsm") {
     const notReady = rigs.filter((t) => !READY_FOR_FIELD.has(qc(t)));
     if (notReady.length) errors.push(`These rigs are not ready to deploy: ${listOf(named(notReady))}. Send them to the QC team first.`);
   } else if (to !== "qc") {
-    errors.push(`Rigs can only be sent to the QC team, or to an FO / IFO / internal person when QC passed or RTD: ${listOf(rigs.map((t) => t.item_id))}.`);
+    errors.push(`Rigs can only be sent to the QC team, or to an FO / IFO / internal person / RSM when QC passed or RTD: ${listOf(rigs.map((t) => t.item_id))}.`);
   }
   return errors;
 }
@@ -178,9 +188,31 @@ export function planSend(targets: Item[], input: SendInput, ctx: HandoverContext
     const bangalore = rigHomeHub(ctx.hubs)?.hub_id;
     if (bangalore) input = { ...input, toHub: bangalore };
   }
+  const sender = ctx.senderRole ?? "im";
+  // DEMO RIGS (lib/rsm.ts): only an admin login or a demo rig manager sends from stock to an RSM. An RSM sends
+  // the rigs they hold back to a demo rig manager, straight to another RSM, or to the QC team when the rig is
+  // faulty (with a note saying what is wrong). The manager and the other RSM receive at their own hub; QC at
+  // Bangalore (above).
+  if (toRole === "rsm" && sender !== "rsm" && ctx.loginRole !== "admin" && !isDemoRigManager(ctx.people, ctx.actorPersonId)) {
+    plan.errors.push("Only Admin or a demo rig manager can send demo rigs to an RSM.");
+  }
+  // An RSM returning rigs to a demo rig manager (of any People role): see the status below.
+  const rsmToManager = sender === "rsm" && !internalName && !!holder && isDemoRigManager(ctx.people, holder);
+  if (sender === "rsm") {
+    if (rsmToManager) {
+      // Back to a demo rig manager, whatever their role: always allowed.
+    } else if (toRole === "rsm" && holder === ctx.actorPersonId) {
+      plan.errors.push("Choose another RSM: these demo rigs are already with you.");
+    } else if (toRole === "qc") {
+      if (!input.note.trim()) plan.errors.push("Sending a demo rig to the QC team is for a faulty rig: say what is wrong in Notes.");
+    } else if (toRole !== "rsm" && (holder || internalName)) {
+      plan.errors.push("An RSM can send demo rigs only back to a demo rig manager, to another RSM, or to the QC team if faulty.");
+    }
+    const hubOf = ctx.people.find((p) => p.person_id === holder)?.hub;
+    if (toRole !== "qc" && hubOf && activeHub(hubOf)) input = { ...input, toHub: hubOf };
+  }
   if (!activeHub(input.toHub)) plan.errors.push("Choose the location the items are going to.");
 
-  const sender = ctx.senderRole ?? "im";
   const heldStatus = sender === "admin" ? undefined : HELD_BY[sender];
   // Hardware is team-wide: any hardware person can send any rig that is With hardware team.
   const teamWide = sender === "hardware";
@@ -227,7 +259,10 @@ export function planSend(targets: Item[], input: SendInput, ctx: HandoverContext
   for (const item of targets) {
     const hub = input.toHub;
     // A rig checked out to an internal person (e.g. a demo rig) is "With internal", not waiting to be received.
-    const status = item.item_type === "rig" && toRole === "internal" ? "with_internal" : sendStatus;
+    // An RSM returning a demo rig to a demo rig manager (of any People role): it waits for them to receive it into
+    // stock ("Pending receipt").
+    const status =
+      rsmToManager ? "pending" : item.item_type === "rig" && toRole === "internal" ? "with_internal" : sendStatus;
     // When another team member sends a rig that was with someone else, keep a trace of whose it was.
     const onBehalf =
       heldStatus && item.current_holder && item.current_holder !== ctx.actorPersonId
@@ -269,14 +304,16 @@ export interface Sender {
 }
 
 /** Statuses where the item's holder is only the person it was sent to, not the one who handed it over. */
-export const AWAITING_RECEIVE: ReadonlySet<string> = new Set(["pending", "pending_qc", "pending_hardware", "traveling"]);
+export const AWAITING_RECEIVE: ReadonlySet<string> = new Set(["pending", "pending_qc", "pending_hardware", "pending_rsm", "traveling"]);
 
 /**
  * The "From" of a receive: the person who sent the item, so the record reads "Sender → Receiver".
  * Falls back to the item's holder (e.g. an FO handing a card back, or no send found).
  */
 function fromOf(item: Item, sentBy: ReadonlyMap<string, Sender> | undefined, ctx: HandoverContext) {
-  const sender = AWAITING_RECEIVE.has(item.status) ? sentBy?.get(item.item_id) : undefined;
+  // Traveling (IFO): the IFO carried it here, so the receive reads "IFO → receiver", not the original sender (user, 2026-12-17).
+  const viaIfo = item.status === "traveling" && !!item.current_holder;
+  const sender = AWAITING_RECEIVE.has(item.status) && !viaIfo ? sentBy?.get(item.item_id) : undefined;
   if (sender && (sender.id || sender.name)) {
     return { from_id: sender.id, from_person: sender.id ? displayName(ctx.people, sender.id) || sender.name : sender.name };
   }
@@ -287,6 +324,7 @@ function fromOf(item: Item, sentBy: ReadonlyMap<string, Sender> | undefined, ctx
 const RECEIVE_HELD: Partial<Record<Role, { from: Status; to: Status }>> = {
   qc: { from: "pending_qc", to: "with_qc" },
   hardware: { from: "pending_hardware", to: "with_hardware" },
+  rsm: { from: "pending_rsm", to: "with_rsm" }, // only rigs sent to this RSM (see anyoneInTeam below)
 };
 
 /** True when this role receives rigs sent to them (QC, hardware) instead of taking items into stock. */
@@ -307,7 +345,7 @@ export function planReceiveHeld(
   const plan: HandoverPlan = { events: [], items: [], errors: [] };
   const rule = ctx.senderRole && ctx.senderRole !== "admin" ? RECEIVE_HELD[ctx.senderRole] : undefined;
   if (!rule) {
-    plan.errors.push("Only the QC or hardware team can receive rigs this way.");
+    plan.errors.push("Only the QC team, hardware team or an RSM can receive rigs this way.");
     return plan;
   }
   const anyoneInTeam = ctx.senderRole === "hardware" || ctx.senderRole === "qc";
@@ -315,7 +353,7 @@ export function planReceiveHeld(
     (t) => t.item_type !== "rig" || t.status !== rule.from || (!anyoneInTeam && t.current_holder !== ctx.actorPersonId),
   );
   if (wrong.length) {
-    plan.errors.push(`These rigs were not sent to your team, or are already received: ${listOf(wrong.map((t) => t.item_id))}.`);
+    plan.errors.push(`${ctx.senderRole === "rsm" ? "These are not demo rigs sent to you, or they are already received" : "These rigs were not sent to your team, or are already received"}: ${listOf(wrong.map((t) => t.item_id))}.`);
     return plan;
   }
 

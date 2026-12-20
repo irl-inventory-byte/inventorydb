@@ -1,0 +1,147 @@
+.form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+.label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.input {
+  padding: 8px 10px;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  background: var(--card, #fff);
+  color: inherit;
+}
+.num {
+  width: 110px;
+}
+.primary {
+  background: #222;
+  color: #fff;
+  border: 0;
+  padding: 9px 16px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.primary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.light {
+  background: transparent;
+  border: 1px solid var(--border, #ccc);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  color: inherit;
+}
+.msgOk {
+  background: #e6f4ea;
+  color: #15803d;
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin: 10px 0;
+}
+.msgErr {
+  background: #fde7e5;
+  color: #b42318;
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin: 10px 0;
+}
+.steps {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 12px 0 16px;
+}
+.pill {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #eee;
+  color: #444;
+}
+.pillDone {
+  composes: pill;
+  background: #e6f4ea;
+  color: #15803d;
+}
+.pillNow {
+  composes: pill;
+  background: #222;
+  color: #fff;
+}
+.step {
+  border-left: 3px solid var(--border, #e5e5e5);
+  padding-left: 14px;
+  margin-bottom: 14px;
+}
+.stepDone {
+  composes: step;
+  border-color: #7cc08a;
+}
+.stepNow {
+  composes: step;
+  border-color: #222;
+}
+.stepLater {
+  composes: step;
+  opacity: 0.55;
+}
+.stepTitle {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+.eta {
+  display: inline-block;
+  margin-top: 8px;
+  font-weight: 700;
+  font-size: 15px;
+  background: #eef4ff;
+  color: #1f3a8a;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.shot {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.photo {
+  width: 96px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e5e5e5);
+}
+.warnNote {
+  color: #8a4b00;
+  font-size: 13px;
+  margin-top: 6px;
+}
+.rule {
+  font-size: 13px;
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 10px;
+}
+.textarea {
+  composes: input;
+  min-height: 70px;
+  width: 100%;
+}

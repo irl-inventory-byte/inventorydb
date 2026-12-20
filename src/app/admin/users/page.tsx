@@ -39,7 +39,7 @@ export default async function UsersPage({
   users.sort((a, b) => a.email.localeCompare(b.email));
   // Logins link to an IM or a rig team member; the server checks the role matches the login's role.
   const linkable = people
-    .filter((p) => ["im", "rig", "fo", "hardware", "qc", "internal"].includes(p.role) && p.active !== "false")
+    .filter((p) => ["im", "rig", "fo", "ifo", "hardware", "qc", "internal"].includes(p.role) && p.active !== "false")
     .sort((a, b) => a.name.localeCompare(b.name));
 
   // Filter: search (email or linked person), role (primary or secondary), active / inactive.
@@ -68,11 +68,14 @@ export default async function UsersPage({
       <option value="im">IM</option>
       <option value="rig">Rig</option>
       <option value="fo">FO</option>
+      <option value="ifo">IFO</option>
       <option value="hardware">Hardware team</option>
       <option value="qc">QC team</option>
       <option value="internal">Internal team</option>
       <option value="ic">IC</option>
+      <option value="rsm">RSM (demo rigs)</option>
       <option value="admin">Admin</option>
+      <option value="viewer">Viewer (view only)</option>
     </select>
   );
   const secondarySelect = () => (
@@ -81,10 +84,12 @@ export default async function UsersPage({
       <option value="im">Secondary: IM</option>
       <option value="rig">Secondary: Rig</option>
       <option value="fo">Secondary: FO</option>
+      <option value="ifo">Secondary: IFO</option>
       <option value="hardware">Secondary: Hardware team</option>
       <option value="qc">Secondary: QC team</option>
       <option value="internal">Secondary: Internal team</option>
       <option value="ic">Secondary: IC</option>
+      <option value="rsm">Secondary: RSM</option>
       <option value="admin">Secondary: Admin</option>
     </select>
   );
@@ -148,11 +153,14 @@ export default async function UsersPage({
           <option value="im">IM</option>
           <option value="rig">Rig</option>
           <option value="fo">FO</option>
+          <option value="ifo">IFO</option>
           <option value="hardware">Hardware team</option>
           <option value="qc">QC team</option>
           <option value="internal">Internal team</option>
           <option value="ic">IC</option>
+      <option value="rsm">RSM (demo rigs)</option>
           <option value="admin">Admin</option>
+          <option value="viewer">Viewer (view only)</option>
           <option value="two">Has a secondary role</option>
         </select>
         <select name="fstatus" defaultValue={statusFilter} aria-label="Status">

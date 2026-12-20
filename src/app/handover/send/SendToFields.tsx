@@ -29,6 +29,7 @@ export default function SendToFields({
   rigTeam,
   productivityTeam,
   alwaysBangalore = false,
+  initial,
 }: {
   groups: PersonGroup[];
   hubs: { id: string; name: string }[];
@@ -37,12 +38,13 @@ export default function SendToFields({
   rigTeam?: { id: string; name: string }; // the rig team's own location
   productivityTeam?: { id: string; name: string }; // the productivity team's own location — a separate
   // hub from the rig team's, even though both sub-teams share the same "rig" role (see lib/rig-hub.ts)
+  initial?: { role: string; person: string; hub: string }; // chosen already (QC checkout handover)
   alwaysBangalore?: boolean; // the sender is the QC or hardware team: every send stays at Bangalore
 }) {
-  const [role, setRole] = useState("");
-  const [person, setPerson] = useState("");
+  const [role, setRole] = useState(initial?.role ?? "");
+  const [person, setPerson] = useState(initial?.person ?? "");
   const [internalName, setInternalName] = useState("");
-  const [hub, setHub] = useState("");
+  const [hub, setHub] = useState(initial?.hub ?? "");
   const [city, setCity] = useState("");
   const [subTeam, setSubTeam] = useState("rig");
   const isInternal = role === INTERNAL;
@@ -55,6 +57,9 @@ export default function SendToFields({
   // Which team's hub applies right now, when the category is "rig".
   const teamHub = subTeam === "productivity" ? productivityTeam : rigTeam;
   const teamLabel = subTeam === "productivity" ? "Productivity team" : "Rig team";
+  // How "Send to (location)" is filled: picked from the list, fixed to Bangalore, or impossible (no team hub).
+  const hubMode: "pick" | "bangalore" | "missing" =
+    isRig && !teamHub ? "missing" : bangalore && (alwaysBangalore || role === "qc" || role === "hardware") ? "bangalore" : "pick";
 
   return (
     <>
@@ -86,9 +91,33 @@ export default function SendToFields({
               ))}
               {allowInternal && <option value={INTERNAL}>Other internal person (type a name)</option>}
             </select>
-            {/* The category the person was chosen under (e.g. "qc"), for people who also have a secondary role. */}
-            {!isInternal && role && <input type="hidden" name="recipientRole" value={role} />}
-            {isInternal ? (
+            {/* The category the person was chosen under (e.g. "qc"), for people who also have a secondary role.
+                Always rendered (disabled = not sent) so changing the category never inserts a node next to the
+                selects: browsers/extensions that wrap <select> in their own elements made that insert crash. */}
+            <input type="hidden" name="recipientRole" value={role} disabled={isInternal || !role} />
+            {/* The person list and the typed-name box are BOTH always rendered, one hidden and disabled (so not
+                sent or validated). Swapping one for the other would remove/insert nodes right next to the selects,
+                which crashes React in browsers/extensions that wrap each <select> in their own elements. */}
+            <select
+              id="recipient"
+              name="recipient"
+              aria-label="Person"
+              value={person}
+              required
+              hidden={isInternal}
+              disabled={!role || isInternal}
+              onChange={(e) => setPerson(e.target.value)}
+            >
+              <option value="">
+                {!role ? "Choose a category first" : isFo && city ? `Select a field officer in ${city} (${people.length})` : "Select a person"}
+              </option>
+              {people.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            {allowInternal && (
               <input
                 id="internalName"
                 name="internalName"
@@ -96,37 +125,22 @@ export default function SendToFields({
                 value={internalName}
                 onChange={(e) => setInternalName(e.target.value)}
                 placeholder="Enter the person's name"
-                required
+                required={isInternal}
+                hidden={!isInternal}
+                disabled={!isInternal}
                 autoComplete="off"
               />
-            ) : (
-              <select
-                id="recipient"
-                name="recipient"
-                aria-label="Person"
-                value={person}
-                required
-                disabled={!role}
-                onChange={(e) => setPerson(e.target.value)}
-              >
-                <option value="">
-                  {!role ? "Choose a category first" : isFo && city ? `Select a field officer in ${city} (${people.length})` : "Select a person"}
-                </option>
-                {people.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
             )}
           </div>
-          {isRig && (
-            <div className={styles.pair} style={{ marginTop: 8 }}>
+          {/* Rig team picker and FO City list: always rendered, hidden (and disabled, so not sent) when they don't
+              apply, for the same reason as above — never insert or remove nodes around a <select>. */}
+          <div className={styles.pair} style={{ marginTop: 8 }} hidden={!isRig}>
               <select
                 aria-label="Which team: Rig team or Productivity team"
                 name="sub_team"
                 value={subTeam}
                 required
+                disabled={!isRig}
                 onChange={(e) => {
                   const next = e.target.value;
                   setSubTeam(next);
@@ -141,13 +155,12 @@ export default function SendToFields({
               <span className={styles.hint} style={{ alignSelf: "center", margin: 0 }}>
                 Same role — choose which team this is actually going to today.
               </span>
-            </div>
-          )}
-          {isFo && cities.length > 0 && (
-            <div className={styles.pair} style={{ marginTop: 8 }}>
+          </div>
+          <div className={styles.pair} style={{ marginTop: 8 }} hidden={!(isFo && cities.length > 0)}>
               <select
                 aria-label="City of the field officer"
                 value={city}
+                disabled={!(isFo && cities.length > 0)}
                 onChange={(e) => {
                   setCity(e.target.value);
                   setPerson(""); // pick again from the shorter list
@@ -163,8 +176,7 @@ export default function SendToFields({
               <span className={styles.hint} style={{ alignSelf: "center", margin: 0 }}>
                 Choose the city first to shorten the FO list.
               </span>
-            </div>
-          )}
+          </div>
           <p className={styles.hint}>
             {isInternal ? (
               <>Recorded as &quot;With internal&quot;, under the name you type. Receive it back the same way as any other item.</>
@@ -183,24 +195,16 @@ export default function SendToFields({
           Send to (location)
         </label>
         <div className={styles.control}>
-          {isRig && !teamHub ? (
-            <p className={styles.error}>
-              No &quot;{teamLabel}&quot; hub found. Add one in Manage hubs (named &quot;{teamLabel}&quot;, or starting with{" "}
-              &quot;{subTeam === "productivity" ? "Productivity" : "Rig team"}&quot;) before sending to the {subTeam === "productivity" ? "productivity" : "rig"} team.
-            </p>
-          ) : bangalore && (alwaysBangalore || role === "qc" || role === "hardware") ? (
-            <>
-              <input type="hidden" name="hub" value={bangalore.id} />
-              <strong id="hub">{bangalore.name}</strong>
-              <p className={styles.hint}>The QC and hardware teams always work at {bangalore.name}.</p>
-            </>
-          ) : (
-          <>
+          {/* The location list is always rendered (hidden + disabled when the location is fixed or missing) and
+              comes first, so the alternatives below are only ever added/removed AFTER it — never right next to it
+              as a replacement, which crashes in browsers that wrap <select> in their own elements. */}
           <select
-            id="hub"
+            id={hubMode === "pick" ? "hub" : undefined}
             name="hub"
             value={hub}
             required
+            hidden={hubMode !== "pick"}
+            disabled={hubMode !== "pick"}
             onChange={(e) => setHub(e.target.value)}
           >
             <option value="">Select a location</option>
@@ -210,11 +214,22 @@ export default function SendToFields({
               </option>
             ))}
           </select>
-          <p className={styles.hint}>
-            Where the items will be recorded. Choose it every time: it is not filled in from the person, because they
-            may be working at another hub.
-          </p>
-          </>
+          <input type="hidden" name="hub" value={bangalore?.id ?? ""} disabled={hubMode !== "bangalore"} />
+          {hubMode === "missing" ? (
+            <p className={styles.error}>
+              No &quot;{teamLabel}&quot; hub found. Add one in Manage hubs (named &quot;{teamLabel}&quot;, or starting with{" "}
+              &quot;{subTeam === "productivity" ? "Productivity" : "Rig team"}&quot;) before sending to the {subTeam === "productivity" ? "productivity" : "rig"} team.
+            </p>
+          ) : hubMode === "bangalore" ? (
+            <>
+              <strong id="hub">{bangalore?.name}</strong>
+              <p className={styles.hint}>The QC and hardware teams always work at {bangalore?.name}.</p>
+            </>
+          ) : (
+            <p className={styles.hint}>
+              Where the items will be recorded. Choose it every time: it is not filled in from the person, because they
+              may be working at another hub.
+            </p>
           )}
         </div>
       </div>

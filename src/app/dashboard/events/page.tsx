@@ -21,7 +21,7 @@ const TYPE_LABELS: Record<string, string> = {
 // "Sent, but not received yet" = every OUT_STATUSES status (with_fo, traveling, with_rig, with_internal,
 // pending), plus the two rig-only "sent to QC/hardware, not received" states — OUT_STATUSES alone doesn't
 // cover those two.
-const AWAITING_RECEIPT: readonly Status[] = [...OUT_STATUSES, "pending_qc", "pending_hardware"];
+const AWAITING_RECEIPT: readonly Status[] = [...OUT_STATUSES, "pending_qc", "pending_hardware", "pending_rsm"];
 
 interface NotReceivedRow {
   item_id: string;

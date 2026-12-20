@@ -37,7 +37,9 @@ export const TABS = {
     "to_id",
     "from_hub", // the hub the card was at before this step (`hub` is where it is after)
   ],
-  people: ["person_id", "name", "role", "hub", "linked_user", "active", "mobile"], // mobile: 10 digits, required for new/edited people.
+  // mobile: 10 digits, required for new/edited people. demo_rig_manager: "true" when an admin ticked the person as a
+  // demo rig manager (may send rigs to RSMs, RSMs send them back to them; lib/rsm.ts), blank otherwise.
+  people: ["person_id", "name", "role", "hub", "linked_user", "active", "mobile", "demo_rig_manager"],
   hubs: ["hub_id", "name", "city", "is_central", "active", "parent_hub"], // parent_hub: the hub this one sits under, blank for a top-level hub
   item_types: ["type", "fields"],
   users: ["email", "role", "person_id", "active", "secondary_role"], // secondary_role: optional 2nd role the login can switch to
@@ -275,6 +277,9 @@ export const TABS = {
     "edit_count",
     "edit_reason",
     "edit_at",
+    "late_comment",
+    "late_comment_at",
+    "late_comment_by",
     "updated_at",
   ],
 } as const;
@@ -296,6 +301,8 @@ export const STATUSES = [
   "damaged",
   "retired",
   "rnd", // rigs only: moved to R&D by the hardware team (out of service, like Dead)
+  "pending_rsm", // demo rigs only: sent to an RSM, waiting for them to receive it
+  "with_rsm", // demo rigs only: with an RSM (regional sales manager)
 ] as const;
 export type Status = (typeof STATUSES)[number];
 
@@ -317,7 +324,7 @@ export const ACTIONS = [
 export type Action = (typeof ACTIONS)[number];
 
 // "internal" = an internal person items can be handed to (no login).
-export const ROLES = ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"] as const;
+export const ROLES = ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic", "rsm", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
 
 export type Row = Record<string, string>;
@@ -623,6 +630,10 @@ export interface QcBooking extends Row {
   edit_count: string;
   edit_reason: string;
   edit_at: string;
+  /** IC's reason the FO reported late (blank = none yet). */
+  late_comment: string;
+  late_comment_at: string;
+  late_comment_by: string;
   updated_at: string;
 }
 

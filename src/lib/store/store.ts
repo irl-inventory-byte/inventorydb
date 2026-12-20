@@ -5,6 +5,7 @@ import {
 import type {
   Item,
   ItemEvent,
+  LostAttachment,
   Row,
   TabName,
   TabRows,
@@ -285,6 +286,46 @@ export class Store {
       (await this.backend.readAll("items")).filter((item) => types.has(typeOf(item))).map((item) => item.item_id),
     );
     return rows.filter((e) => visible.has((e as unknown as Row).item_id));
+  }
+
+  /** Items of a currently visible type, out of `ids`. */
+  private async visibleItemIds(ids: string[]): Promise<Set<string>> {
+    const types = this.types;
+    if (!types) return new Set(ids);
+    const want = new Set(ids);
+    return new Set(
+      (await this.backend.readAll("items")).filter((i) => want.has(i.item_id) && types.has(typeOf(i))).map((i) => i.item_id),
+    );
+  }
+
+  /**
+   * The photo / PDF links attached to these items' Lost, Broken or Retired reports, oldest first — never the
+   * whole table, and never inline file bodies on a backend that can avoid them (see TableBackend.lostAttachments).
+   */
+  async lostAttachments(itemIds: string[]): Promise<LostAttachment[]> {
+    const visible = await this.visibleItemIds([...new Set(itemIds.filter(Boolean))]);
+    if (!visible.size) return [];
+    let rows: Row[];
+    try {
+      rows = this.backend.lostAttachments
+        ? await this.backend.lostAttachments([...visible])
+        : (await this.backend.readAll("lost_attachments")).filter((r) => visible.has(r.item_id));
+    } catch {
+      return []; // the tab may not exist yet
+    }
+    return rows as unknown as LostAttachment[];
+  }
+
+  /** One inline (legacy) attachment body, when its item is visible to this store. */
+  async lostAttachmentBody(attachmentId: string, part: "photo" | "pdf"): Promise<string | undefined> {
+    const found = this.backend.lostAttachmentBody
+      ? await this.backend.lostAttachmentBody(attachmentId, part)
+      : await this.readOptional("lost_attachments").then((rows) => {
+          const row = rows.find((r) => r.attachment_id === attachmentId);
+          return row && { item_id: row.item_id, body: row[part] ?? "" };
+        });
+    if (!found?.body || !(await this.visibleItemIds([found.item_id])).size) return undefined;
+    return found.body;
   }
 
   /**

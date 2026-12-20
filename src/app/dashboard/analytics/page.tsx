@@ -225,6 +225,8 @@ export default async function AnalyticsPage({
     rtd: ["pending", "with_hardware"],
     dead: ["retired"],
     rnd: ["rnd"],
+    rsm_pending: ["pending_rsm"],
+    rsm: ["with_rsm"],
   };
   const rigStatusRows = RIG_STATES.filter((k) => rigCount[k] > 0)
     .sort((a, b) => rigCount[b] - rigCount[a])

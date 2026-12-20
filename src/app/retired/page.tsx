@@ -6,6 +6,7 @@ import { lostList } from "@/lib/lost";
 import { formatIst } from "@/lib/time";
 import styles from "../admin/admin.module.css";
 import ReportRetiredScan from "./ReportRetiredScan";
+import AttachmentCell, { attachmentsByItem } from "../lost/AttachmentCell";
 
 const TYPE_NAME: Record<string, string> = { sd_card: "SD card", rig: "Rig", mobile: "Mobile", power_bank: "Power Bank" };
 
@@ -28,10 +29,16 @@ export default async function RetiredItemsPage({
 
   const store = storeForAll(user.role);
   const items = await store.list("items");
-  const [events, hubs] = await Promise.all([
-    store.events({ itemIds: items.filter((i) => i.status === "retired").map((i) => i.item_id) }),
+  const retiredIds = items.filter((i) => i.status === "retired").map((i) => i.item_id);
+  const [events, hubs, attachments] = await Promise.all([
+    store.events({ itemIds: retiredIds }),
     store.list("hubs"),
+    // Only the listed items' attachment links (see Store.lostAttachments).
+    store.lostAttachments(
+      typeFilter ? items.filter((i) => i.status === "retired" && i.item_type === typeFilter).map((i) => i.item_id) : retiredIds,
+    ),
   ]);
+  const attachmentsFor = attachmentsByItem(attachments);
 
   const all = lostList(items, events, hubs, "retired");
   const byType = Object.entries(TYPE_NAME)
@@ -97,6 +104,7 @@ export default async function RetiredItemsPage({
                 <th>Hub</th>
                 <th>Retired by</th>
                 <th>Reason</th>
+                <th>Photo / PDF</th>
               </tr>
             </thead>
             <tbody>
@@ -113,6 +121,9 @@ export default async function RetiredItemsPage({
                   <td>{r.hub || "—"}</td>
                   <td>{r.recordedBy || "—"}</td>
                   <td>{r.initialNote || "—"}</td>
+                  <td>
+                    <AttachmentCell itemId={r.item_id} files={attachmentsFor.get(r.item_id) ?? []} />
+                  </td>
                 </tr>
               ))}
             </tbody>

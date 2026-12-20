@@ -312,8 +312,9 @@ export interface Inactive {
   lastWasReport?: boolean;
 }
 
-// Not counted as "unknown": with or sent to hardware, dead, R&D, lost or damaged.
-const NOT_UNKNOWN = new Set(["with_hardware", "pending_hardware", "retired", "rnd", "lost", "damaged"]);
+// Not counted as "unknown": with or sent to hardware, dead, R&D, lost or damaged, or a demo rig with an RSM
+// (those are tracked on the Demo rigs page, with days held).
+const NOT_UNKNOWN = new Set(["with_hardware", "pending_hardware", "retired", "rnd", "lost", "damaged", "pending_rsm", "with_rsm"]);
 
 /**
  * "Unknown" rigs: nothing has happened to them for more than `minDays` days, so nobody can say where they

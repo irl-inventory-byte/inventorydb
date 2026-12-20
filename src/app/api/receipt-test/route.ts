@@ -10,7 +10,8 @@ import { istTimestamp } from "@/lib/time";
 // Shows exactly which step fails (PDF, Drive upload or Sheet); an email failure is reported as an error
 // too, even though the receipt is still archived.
 export async function GET(request: Request) {
-  await requireRole("admin");
+  const me = await requireRole("admin");
+  if (me.viewOnly) return Response.json({ error: "View-only logins can't send test receipts." }, { status: 403 });
 
   let batch = new URL(request.url).searchParams.get("batch") ?? "";
 

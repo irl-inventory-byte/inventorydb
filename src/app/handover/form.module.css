@@ -75,6 +75,11 @@
   width: auto;
   max-width: 320px;
 }
+/* Fields that are always rendered but don't apply right now (see SendToFields) carry `hidden`; the class
+   rules above (display: flex/grid) would otherwise beat the browser's own [hidden] rule. */
+.control [hidden] {
+  display: none !important;
+}
 .control .pair select:disabled {
   color: #888;
   background: #f5f5f5;

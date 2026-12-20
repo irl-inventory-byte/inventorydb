@@ -182,3 +182,12 @@
   object-fit: cover;
   border-radius: 6px;
 }
+.names {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 4px 14px;
+  font-size: 0.9rem;
+}

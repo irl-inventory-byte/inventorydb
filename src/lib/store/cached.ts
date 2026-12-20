@@ -55,6 +55,9 @@ export class CachedBackend implements TableBackend {
     if (inner.foUse) this.foUse = (f, now) => inner.foUse!(f, now);
     if (inner.fieldBoard) this.fieldBoard = (ids) => inner.fieldBoard!(ids);
     if (inner.receipts) this.receipts = (q) => inner.receipts!(q);
+    // Not kept either: attachment lists are read for the items on screen only, and never hold file bodies.
+    if (inner.lostAttachments) this.lostAttachments = (ids) => inner.lostAttachments!(ids);
+    if (inner.lostAttachmentBody) this.lostAttachmentBody = (id, part) => inner.lostAttachmentBody!(id, part);
     if (inner.getEventsByIds) {
       this.getEventsByIds = (ids: string[]) => inner.getEventsByIds!(ids);
     }
@@ -78,6 +81,8 @@ export class CachedBackend implements TableBackend {
   foUse?: (f: EventFilter, now: string) => Promise<FoUseStats[]>;
   fieldBoard?: (rigIds: string[]) => Promise<FieldBoardRow[]>;
   receipts?: (q: ReceiptQuery) => Promise<ReceiptPage>;
+  lostAttachments?: (itemIds: string[]) => Promise<Row[]>;
+  lostAttachmentBody?: (attachmentId: string, part: "photo" | "pdf") => Promise<{ item_id: string; body: string } | undefined>;
   deleteRow?: (tab: TabName, id: string) => Promise<void>;
 
   private clear(...tabs: TabName[]) {

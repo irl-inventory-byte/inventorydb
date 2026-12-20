@@ -14,6 +14,7 @@ import { getStore } from "./store";
  *   QC            -       yes      -        send only       -          -       yes
  *   Internal     yes      yes     yes         yes           -          -        -   (works like an IM for send / receive)
  *   IC           yes      yes     yes       send only       -          -        -   (sends only to an FO, always Bangalore → Bangalore; see /ic/transfer)
+ *   RSM           -       yes      -          yes           -          -        -   (demo rigs only: receives rigs sent to them, sends them back to a demo rig manager, to another RSM, or to QC if faulty)
  *
  * Mobiles: Admin and IM add them (scan the IMEI; details load from the mobile sheet). They are sent and
  * received like SD cards, between IMs, FOs, IFOs and the internal team (the rig, QC and hardware teams
@@ -53,10 +54,12 @@ const TYPES_FOR: Record<Role, readonly ItemType[]> = {
   qc: ["rig"],
   internal: ["sd_card", "rig", "mobile", "power_bank"], // internal team: works like an IM for send / receive, mobiles included
   ic: ["sd_card", "rig", "mobile", "power_bank"], // IC: sends only to an FO, from Bangalore stock (see /ic/transfer)
+  rsm: ["rig"], // RSM: demo rigs only (lib/rsm.ts)
+  viewer: ["sd_card", "rig", "mobile", "power_bank"], // view only: sees what an admin sees (lib/authz.ts)
 };
 
 /** Every role that can sign in and look around (dashboard, inventory, receipts). */
-export const VIEW_ROLES: Role[] = ["admin", "im", "fo", "rig", "hardware", "qc", "internal", "ic"];
+export const VIEW_ROLES: Role[] = ["admin", "im", "fo", "rig", "hardware", "qc", "internal", "ic", "rsm"];
 /** Sees the Inventory list (tile and Dashboard tab). Hardware and Internal teams do not. */
 export const INVENTORY_ROLES: Role[] = ["admin", "im", "fo", "rig", "qc"];
 /** Can send and receive items, and see My dashboard. */
@@ -64,12 +67,12 @@ export const HANDLER_ROLES: Role[] = ["admin", "im", "rig", "internal"];
 /** Can open the Item status tile (counts of every item's last status, Excel download). */
 export const ITEM_STATUS_ROLES: Role[] = ["admin", "im", "internal"];
 /** Can open My dashboard. */
-export const MY_DASHBOARD_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "ic"];
+export const MY_DASHBOARD_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "ic", "rsm"];
 /** Can open Receive items. QC and hardware teams receive only rigs sent to them (lib/handover.ts). */
-export const RECEIVE_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal"];
+export const RECEIVE_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "rsm"];
 /** Can open Send items. QC and hardware teams send only rigs they hold (rules in lib/handover.ts). IC
  *  uses its own dedicated Transfer page (/ic/transfer) instead of the general Send items page. */
-export const SEND_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal"];
+export const SEND_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "rsm"];
 /** Can open the IC Transfer page (/ic/transfer): send items to an FO, Bangalore → Bangalore. */
 export const IC_TRANSFER_ROLES: Role[] = ["admin", "ic"];
 /** Can add new items to the inventory. */
