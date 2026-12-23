@@ -1,8 +1,14 @@
 import Image from "next/image";
 import Link from "next/link";
 import RoleSwitch from "./RoleSwitch";
+import xmas from "./christmas/christmas.module.css";
+import SantaHat from "./christmas/SantaHat";
+import Scene from "./christmas/Scene";
+import FlyingSanta from "./christmas/FlyingSanta";
+import Snow from "./christmas/Snow";
+import { CHRISTMAS_THEME, XMAS_VARS } from "./christmas/theme";
 import GeoCapture from "./GeoCapture";
-import { IC_TRANSFER_ROLES, INVENTORY_ROLES, ITEM_STATUS_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
+import { IC_TRANSFER_ROLES, INVENTORY_ROLES, ITEM_STATUS_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, RSM_TILES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
 import { signOut } from "@/auth";
 import { isDatabaseMoveOwner, requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
@@ -26,6 +32,63 @@ interface Tile {
   emails?: string[];
   /** Also shown to Varun Kamath (demo rig manager, lib/rsm.ts), whatever his role. */
   demoRigManager?: boolean;
+}
+
+/**
+ * ADMIN TILE GROUPS (user 2026-12-23: the admin home was too crowded). For the Admin role these tiles sit behind
+ * one group tile each, which opens the home page with `?open=<group>` showing just that group's tiles. A tile can be
+ * in two groups (Hardware Maintenance and Shared Lifecycle & RCA are in QC and Hardware, as asked). Members match by
+ * title, since the three Finch tiles share one link. Other roles keep every tile on the home page.
+ */
+interface TileGroup {
+  key: string;
+  title: string;
+  desc: string;
+  icon: IconName;
+  members: string[];
+}
+const ADMIN_GROUPS: TileGroup[] = [
+  {
+    key: "qc",
+    title: "QC",
+    desc: "Rig checks, QC Fail to Hardware, QC checkout tracker, QC dashboard, QC Station, Hardware Maintenance and Lifecycle & RCA.",
+    icon: "check",
+    members: ["Rig checks", "QC Fail to Hardware", "QC checkout tracker", "QC dashboard", "QC Station", "Hardware Maintenance", "Shared Lifecycle & RCA"],
+  },
+  {
+    key: "hardware",
+    title: "Hardware",
+    desc: "Hardware Maintenance and Shared Lifecycle & RCA.",
+    icon: "wrench",
+    members: ["Hardware Maintenance", "Shared Lifecycle & RCA"],
+  },
+  {
+    key: "hub",
+    title: "Hub (overview and audit)",
+    desc: "Hub overview, City / Hub Audit and Rig Audit.",
+    icon: "pin",
+    members: ["Hub overview", "City / Hub Audit", "Rig Audit"],
+  },
+  {
+    key: "travel",
+    title: "Travel & IFO",
+    desc: "Travel Desk, IFO trips and IFO arrivals, all in one place.",
+    icon: "send",
+    members: ["Travel Desk", "IFO trips", "IFO arrivals"],
+  },
+];
+
+/** The home tiles with each group (2+ members visible) folded into one group tile, placed at its first member. */
+function foldGroups(tiles: Tile[], groups: TileGroup[]): Tile[] {
+  const live = groups.filter((g) => tiles.filter((t) => g.members.includes(t.title)).length > 1);
+  const done = new Set<string>();
+  return tiles.flatMap((t) => {
+    const mine = live.filter((g) => g.members.includes(t.title));
+    if (mine.length === 0) return [t];
+    return mine
+      .filter((g) => !done.has(g.key) && done.add(g.key))
+      .map((g): Tile => ({ href: `/?open=${g.key}`, title: g.title, desc: g.desc, icon: g.icon, roles: ["admin"] }));
+  });
 }
 
 // One shared Finch Canvas holds the QC Station, Hardware Maintenance and Lifecycle & RCA areas.
@@ -91,6 +154,13 @@ const WORK: Tile[] = [
     roles: ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"],
   },
   {
+    href: "/qc-dashboard",
+    title: "QC dashboard",
+    desc: "Every QC check from the QC sheet: pass and fail, cities, fail reasons and operators.",
+    icon: "chart",
+    roles: ["admin", "qc"],
+  },
+  {
     href: "/demo-rigs",
     title: "Demo rigs",
     desc: "Who has which demo rig: rigs with RSMs, on the way, days held. Download as Excel.",
@@ -152,6 +222,13 @@ const WORK: Tile[] = [
     roles: VIEW_ROLES.filter((r) => r !== "internal" && r !== "ic"),
   },
   {
+    href: "/rsm",
+    title: "My demo rigs",
+    desc: "Scan a demo rig's QR to take it, scan again to return it.",
+    icon: "send",
+    roles: ["rsm"],
+  },
+  {
     href: "/handover/send",
     title: "Send items",
     desc: "Hand items to an IM, IFO, FO, the rig team, QC or hardware team.",
@@ -190,7 +267,7 @@ const WORK: Tile[] = [
   {
     href: "/ifo-trip",
     title: "My trip",
-    desc: "Items you're carrying, flight receipt, and photo + location check-ins until you reach the hub.",
+    desc: "Items you're carrying, items receipt, and photo + location check-ins until you reach the hub.",
     icon: "truck",
     roles: ["ifo"],
   },
@@ -290,10 +367,10 @@ function Section({
           <Link
             key={`${t.href}|${t.title}`}
             href={t.href}
-            className={styles.menuItem}
+            className={CHRISTMAS_THEME ? `${styles.menuItem} ${xmas.tile}` : styles.menuItem}
             {...(t.href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}
           >
-            <span className={styles.menuIcon}>
+            <span className={CHRISTMAS_THEME ? `${styles.menuIcon} ${xmas.icon}` : styles.menuIcon}>
               <Icon name={t.icon} size={22} />
             </span>
 
@@ -316,7 +393,7 @@ function Section({
 export default async function Home({
   searchParams,
 }: {
-  searchParams: Promise<{ denied?: string | string[]; viewonly?: string | string[] }>;
+  searchParams: Promise<{ denied?: string | string[]; viewonly?: string | string[]; open?: string | string[] }>;
 }) {
   const user = await requireRole();
   const sp = await searchParams;
@@ -338,11 +415,10 @@ export default async function Home({
         : "Good evening";
 
   // A demo rig manager (ticked on the People page) sees the Demo rigs tile whatever their role (only a linked internal login needs the lookup).
-  const demoManager =
-    user.role === "admin" ||
-    (!!user.personId && canManageDemoRigs(user, await getStore().list("people").catch(() => [])));
+  const demoManager = canManageDemoRigs(user, await getStore().list("people").catch(() => []));
   // An IFO sees only their trip tile (user, 2026-12-19).
-  const workTiles = user.role === "ifo" ? WORK.filter((t) => t.href === "/ifo-trip") : WORK;
+  const workTiles =
+    user.role === "ifo" ? WORK.filter((t) => t.href === "/ifo-trip") : user.role === "rsm" ? WORK.filter((t) => RSM_TILES.includes(t.href)) : WORK;
 
   // Admins see when receipt emails can't go out because of a settings mistake (only in the server log
   // otherwise, since a handover still saves when its email fails). A read problem just hides the notice.
@@ -355,22 +431,45 @@ export default async function Home({
     }
   }
 
+  const visibleWork = workTiles.filter(
+    // In the IC role only the IC tiles show, even for logins named in a tile's emails (e.g. Travel Desk).
+    (t) =>
+      t.roles.includes(user.role) ||
+      (user.role !== "ifo" && t.demoRigManager && demoManager) ||
+      (user.role !== "ic" && user.role !== "ifo" && (t.emails?.includes(email.toLowerCase()) ?? false)),
+  );
+  // Admins: related tiles sit behind group tiles (ADMIN_GROUPS); `?open=<group>` shows one group's tiles.
+  const groups = user.role === "admin" ? ADMIN_GROUPS : [];
+  const openGroup = groups.find((g) => g.key === one(sp.open));
+  const shownWork = openGroup
+    ? visibleWork.filter((t) => openGroup.members.includes(t.title))
+    : foldGroups(visibleWork, groups);
+
   return (
-    <div className={styles.root}>
+    <div
+      className={CHRISTMAS_THEME ? `${styles.root} ${xmas.page}` : styles.root}
+      style={CHRISTMAS_THEME ? XMAS_VARS : undefined}
+    >
       <GeoCapture />
-      <main className={styles.wrap}>
+      {CHRISTMAS_THEME && <Scene />}
+      {CHRISTMAS_THEME && <Snow />}
+      {CHRISTMAS_THEME && <FlyingSanta />}
+      <main className={styles.wrap} style={CHRISTMAS_THEME ? { position: "relative", zIndex: 1 } : undefined}>
         <div className={styles.top}>
           <div className={styles.brand}>
             {/* Instawork's wordmark is black-on-transparent — a white chip keeps it visible regardless
                 of light/dark theme, instead of the old dark icon square (which would hide it). */}
             <span
-              className={styles.brandIconPlain}
-              style={{ background: "#fff", padding: "8px 10px", width: "auto", height: "auto" }}
+              className={CHRISTMAS_THEME ? `${styles.brandIconPlain} ${xmas.logo}` : styles.brandIconPlain}
+              // #fefefe (Christmas) is not caught by the dark-mode "white box → dark" swap in globals.css.
+              style={{ background: CHRISTMAS_THEME ? "#fefefe" : "#fff", padding: "8px 10px", width: "auto", height: "auto" }}
             >
               <Image src="/Instawork.svg" alt="Instawork" width={140} height={22} style={{ width: "auto", height: 20 }} />
+              {CHRISTMAS_THEME && <SantaHat />}
             </span>
 
             <div>
+              {CHRISTMAS_THEME && <p className={xmas.greeting}>🎄 Merry Christmas!</p>}
               <h1>IRL Inventory Dashboard</h1>
 
               <p className={styles.subtitle}>
@@ -381,7 +480,7 @@ export default async function Home({
 
           <div className={styles.actions}>
             {/* Logins with a secondary role switch between their two roles here, next to their name. */}
-            <RoleSwitch role={user.role} primaryRole={user.primaryRole} secondaryRole={user.secondaryRole} back="/" />
+            <RoleSwitch role={user.role} primaryRole={user.primaryRole} secondaryRole={user.secondaryRole} back="/" festive={CHRISTMAS_THEME} />
             <div className={styles.userChip}>
               <span
                 className={styles.avatar}
@@ -451,25 +550,27 @@ export default async function Home({
           </p>
         )}
 
-        <Section
-          label="Work"
-          tiles={workTiles.filter(
-            // In the IC role only the IC tiles show, even for logins named in a tile's emails (e.g. Travel Desk).
-            (t) =>
-              t.roles.includes(user.role) ||
-              (user.role !== "ifo" && t.demoRigManager && demoManager) ||
-              (user.role !== "ic" && user.role !== "ifo" && (t.emails?.includes(email.toLowerCase()) ?? false)),
-          )}
-        />
+        {openGroup ? (
+          <>
+            <p className={styles.back} style={{ margin: "4px 0 0" }}>
+              <Link href="/">← Home</Link>
+            </p>
+            <Section label={openGroup.title} tiles={shownWork} />
+          </>
+        ) : (
+          <>
+            <Section label="Work" tiles={shownWork} />
 
-        <Section
-          label="Admin"
-          tiles={ADMIN.filter(
-            (t) =>
-              t.roles.includes(user.role) &&
-              (t.href !== "/admin/database-move" || isDatabaseMoveOwner(user.email)),
-          )}
-        />
+            <Section
+              label="Admin"
+              tiles={ADMIN.filter(
+                (t) =>
+                  t.roles.includes(user.role) &&
+                  (t.href !== "/admin/database-move" || isDatabaseMoveOwner(user.email)),
+              )}
+            />
+          </>
+        )}
       </main>
     </div>
   );

@@ -182,7 +182,8 @@ export async function addItem(formData: FormData) {
   // so the dashboard's Fleet breakdown can read it straight back out of attributes without caring about
   // the sheet's exact casing/wording.
   const condition = String(formData.get("condition") ?? "").trim().toLowerCase();
-  const age = condition.startsWith("new") ? "new" : condition.startsWith("old") ? "old" : "";
+  // Blank = New: every card added from 26 Oct 2026 on is new unless the sheet says Old (user 2026-12-22).
+  const age = condition.startsWith("old") ? "old" : "new";
 
   function reject(message: string): never {
     redirect(
@@ -541,7 +542,8 @@ export async function addItems(input: {
     const price = penaltyForCapacity(capacity);
 
     const condition = String(row?.condition ?? "").trim().toLowerCase();
-    const age = condition.startsWith("new") ? "new" : condition.startsWith("old") ? "old" : "";
+    // Blank = New: every card added from 26 Oct 2026 on is new unless the sheet says Old (user 2026-12-22).
+  const age = condition.startsWith("old") ? "old" : "new";
 
     const plan = planAddItem(
       {

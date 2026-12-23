@@ -23,6 +23,11 @@ const ROLE_ALIASES: Record<string, Role> = {
   internal: "internal",
   rsm: "rsm",
   "regional sales manager": "rsm",
+  // Ops in-charges (user 2026-12-22: bulk-add the IC list).
+  ic: "ic",
+  "ops ic": "ic",
+  "ops in-charge": "ic",
+  "in-charge": "ic",
 };
 
 // "Bangalore - IRL" and "Bangalore" both match the hub named "Bangalore".
@@ -79,7 +84,7 @@ export function planPeopleImport(
     const problems: string[] = [];
     if (!name) problems.push("name is empty");
     const role = ROLE_ALIASES[roleText];
-    if (!role) problems.push(`role "${cells[iRole] ?? ""}" is not IM, IFO, FO, Rig, Hardware or QC`);
+    if (!role) problems.push(`role "${cells[iRole] ?? ""}" is not IM, IFO, FO, IC, Rig, Hardware or QC`);
     const hub = hubByKey.get(normalizeHub(hubText));
     if (!hub) problems.push(`hub "${hubText}" not found`);
     else if (hub.active === "false") problems.push(`hub "${hub.name}" is inactive`);

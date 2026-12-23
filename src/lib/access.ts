@@ -1,4 +1,4 @@
-import type { Item, Role } from "./schema";
+import { ROLES, type Item, type Role } from "./schema";
 import { getStore } from "./store";
 
 /**
@@ -67,7 +67,11 @@ export const HANDLER_ROLES: Role[] = ["admin", "im", "rig", "internal"];
 /** Can open the Item status tile (counts of every item's last status, Excel download). */
 export const ITEM_STATUS_ROLES: Role[] = ["admin", "im", "internal"];
 /** Can open My dashboard. */
-export const MY_DASHBOARD_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "ic", "rsm"];
+// RSM logins get only the "My demo rigs" phone scan page (user, 2026-12-21): scan to take, scan to return. No send /
+// receive forms, dashboards, receipts list, audit or inventory.
+export const MY_DASHBOARD_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "ic"];
+export const NOT_RSM: Role[] = ROLES.filter((r) => r !== "rsm");
+export const RSM_TILES = ["/rsm"];
 /** Can open Receive items. QC and hardware teams receive only rigs sent to them (lib/handover.ts). */
 export const RECEIVE_ROLES: Role[] = ["admin", "im", "rig", "qc", "hardware", "internal", "rsm"];
 /** Can open Send items. QC and hardware teams send only rigs they hold (rules in lib/handover.ts). IC

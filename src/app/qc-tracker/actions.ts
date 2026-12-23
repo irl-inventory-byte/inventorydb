@@ -53,7 +53,7 @@ import { matchFo,
 } from "@/lib/booking-sheet";
 import { parseTable } from "@/lib/csv";
 import { readHubSheet, parseLatLng } from "@/lib/hub-sheet";
-import { locate, mapLimit, placeOf, roadTimes, type Place } from "@/lib/route-time";
+import { LOOKUP_DOWN, NOT_FOUND, locate, mapLimit, placeOf, roadTimes, type Place } from "@/lib/route-time";
 import { MAP_PINS } from "@/lib/hub-pins";
 import { readXlsx } from "@/lib/xlsx-read";
 
@@ -701,9 +701,12 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
     results.forEach((res, j) => {
       const r = rows[idx[j]];
       if ("error" in res) {
-        r.problems.push(res.error);
+        // Address not on the map (user 2026-12-21): not a blocker, Ops types the reporting time instead.
+        if (res.error === NOT_FOUND || res.error === LOOKUP_DOWN) r.manualTime = true;
+        else r.problems.push(res.error);
         return;
       }
+      if (res.rough) r.note = [r.note, "Exact address not on the map; time is to its area / pin code, check it"].filter(Boolean).join(" · ");
       r.roadMin = res.minutes;
       r.km = res.km;
       r.totalMin = res.minutes + PREP_AND_BUFFER_MIN;
@@ -745,7 +748,8 @@ export async function bookSheetRows(fd: FormData): Promise<BookResult> {
       if (!icPicked.length) throw new RowError("Choose at least one Ops in-charge");
       const shares = splitRigs(Number(r.rigs) || 0, foIds.length);
       const road = r.roadMin !== undefined ? ` · road ${r.roadMin} min${r.km !== undefined ? ` (${r.km} km)` : ""} + ${PREP_AND_BUFFER_MIN} min = ${durationText((r.roadMin ?? 0) + PREP_AND_BUFFER_MIN)}` : "";
-      const note = `${businessNote(String(r.business ?? "")) || "Business: —"}${road}${r.note ? ` · ${String(r.note).slice(0, 200)}` : ""}`;
+      const hand = r.manualTime && r.roadMin === undefined ? " · reporting time typed by hand (address not on the map)" : "";
+      const note = `${businessNote(String(r.business ?? "")) || "Business: —"}${road}${hand}${r.note ? ` · ${String(r.note).slice(0, 200)}` : ""}`;
       const rowMade: QcBooking[] = [];
       for (const [j, foId] of foIds.entries()) {
         const one = new FormData();

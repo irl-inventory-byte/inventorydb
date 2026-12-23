@@ -5,6 +5,8 @@ import { ACTIVE_ROLE_COOKIE, activeRole } from "./roles";
 import type { Role } from "./schema";
 import { getStore } from "./store";
 import { resolveLinkedPerson, type LoginRole } from "./user-link";
+import { cache } from "react";
+import { isDemoRigViewer } from "./rsm";
 
 /**
  * The login's roles as they are in the users tab NOW, so a role an admin changes (primary or secondary)
@@ -78,6 +80,27 @@ export async function isViewOnlyRequest(): Promise<boolean> {
   const chosen = (await cookies()).get(ACTIVE_ROLE_COOKIE)?.value;
   return activeRole(live.role, live.secondaryRole, chosen) === "viewer";
 }
+/**
+ * Whether this request may see demo rigs (IC-D…) at all: Varun's login, the two listed emails, or an RSM (who sees
+ * only their own page). False outside a request (background jobs, Slack alerts) and when nobody is signed in.
+ * Read by the store's privacy guard (lib/store/demo-privacy.ts) on every item / event read, so cached per request.
+ */
+export const canSeeDemoRigsNow = cache(async (): Promise<boolean> => {
+  let session;
+  try {
+    await headers(); // throws outside a request
+    session = await auth();
+  } catch {
+    return false;
+  }
+  if (!session?.user) return false;
+  const live = await currentRoles(session.user.email, session.user);
+  const chosen = (await cookies()).get(ACTIVE_ROLE_COOKIE)?.value;
+  if (activeRole(live.role, live.secondaryRole, chosen) === "rsm") return true;
+  const people = await getStore().list("people");
+  return isDemoRigViewer({ email: session.user.email, personId: live.personId }, people);
+});
+
 /** The only login allowed to open the Move database page (switching databases is a one-person job). */
 export const DATABASE_MOVE_OWNER = "mjoshi@ailabs.instawork.com";
 

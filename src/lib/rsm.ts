@@ -17,6 +17,15 @@ import type { Store } from "./store";
  * (db/schema.sql); after that only the tick counts, never the name.
  */
 
+/**
+ * Demo rigs are the rigs whose ID starts with "IC-D" (user, 2026-12-21). They are usually "With internal" (with
+ * Varun / the internal team) rather than in stock, so Admin or a demo rig manager may send one to an RSM straight
+ * from there, without receiving it into stock first.
+ */
+export const isDemoRigId = (id: string) => /^IC-D/i.test(id.trim());
+export const sendableToRsm = (i: Pick<Item, "item_id" | "item_type" | "status">) =>
+  i.status === "in_stock" || (i.item_type === "rig" && i.status === "with_internal" && isDemoRigId(i.item_id));
+
 /** True when this People row is ticked as a demo rig manager and is active. */
 export const isManagerRow = (p: Person | undefined): boolean =>
   !!p && p.active !== "false" && p.demo_rig_manager === "true";
@@ -27,14 +36,38 @@ export function isDemoRigManager(people: readonly Person[], personId: string | u
   return isManagerRow(people.find((x) => x.person_id === personId));
 }
 
-/** Admin, or a login linked to a demo rig manager: may send rigs to RSMs and open the Demo rigs page. */
-export function canManageDemoRigs(user: { role: Role; personId?: string }, people: readonly Person[]): boolean {
-  return user.role === "admin" || isDemoRigManager(people, user.personId);
+/**
+ * May open the Demo rigs page and send demo rigs to RSMs: only a demo rig viewer (Varun's login, mjoshi@,
+ * asaikia@; user 2026-12-21), never other admins, and never in the RSM role.
+ */
+export function canManageDemoRigs(user: { role: Role; personId?: string; email?: string | null }, people: readonly Person[]): boolean {
+  return user.role !== "rsm" && isDemoRigViewer(user, people);
 }
 
 /** The demo rig managers' People rows (an RSM sends rigs back to one of them). */
 export function demoRigManagers(people: readonly Person[]): Person[] {
   return people.filter(isManagerRow);
+}
+
+/**
+ * Varun: the RSMs' default sender (user, 2026-12-21). Every demo rig an RSM takes comes from him and every return
+ * goes back to him. The first ticked demo rig manager, else the active person named Varun Kamath.
+ */
+export function varunOf(people: readonly Person[]): Person | undefined {
+  return demoRigManagers(people)[0] ?? people.find((p) => p.active !== "false" && /^varun kamath$/i.test(p.name.trim()));
+}
+
+/**
+ * PRIVACY (user, 2026-12-21): demo rigs, their movements and every detail are seen only by Varun's login and these
+ * two emails — not by other admins. The store hides IC-D rigs from everyone else (lib/store/demo-privacy.ts).
+ */
+export const DEMO_RIG_VIEWER_EMAILS = ["mjoshi@ailabs.instawork.com", "asaikia@ailabs.instawork.com"];
+
+/** True for Varun's login (or a ticked demo rig manager's) and the DEMO_RIG_VIEWER_EMAILS. */
+export function isDemoRigViewer(user: { email?: string | null; personId?: string }, people: readonly Person[]): boolean {
+  if (DEMO_RIG_VIEWER_EMAILS.includes(String(user.email ?? "").trim().toLowerCase())) return true;
+  if (!user.personId) return false;
+  return user.personId === varunOf(people)?.person_id || isDemoRigManager(people, user.personId);
 }
 
 /** Demo rig statuses: sent to an RSM (not received yet), or with an RSM. */
@@ -126,13 +159,57 @@ const qcMatches = (qc: string, want: string) => (want === "qc_pending" ? !QC_RES
 export const DEMO_RIG_STATE_FILTERS = ["with", "on_way", "long"] as const;
 export const DEMO_RIG_QC_FILTERS = ["pass", "repaired", "fail", "qc_pending"] as const;
 
+/** How a city filter is compared with a rig's city: case and surrounding/repeated spaces ignored. */
+const cityKey = (c: string) => c.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** A filter value cleanDemoRigFilters dropped, by which filter it was on. */
+export type IgnoredDemoRigFilter = { key: "rsm" | "city" | "state" | "qc"; value: string };
+
+/**
+ * The dropdown wording for each state and QC value. The page builds its options from these lists, so a
+ * dropdown can only offer a value cleanDemoRigFilters accepts, and the Record types make adding a value
+ * to a list without a label (or a label without a value) a type error.
+ */
+export const DEMO_RIG_STATE_LABELS: Record<(typeof DEMO_RIG_STATE_FILTERS)[number], string> = {
+  with: "With RSM",
+  on_way: "On the way",
+  long: `Over ${LONG_HELD_DAYS} days`,
+};
+export const DEMO_RIG_QC_LABELS: Record<(typeof DEMO_RIG_QC_FILTERS)[number], string> = {
+  pass: "QC passed",
+  repaired: "RTD",
+  fail: "QC failed",
+  qc_pending: "QC pending",
+};
+
 /**
  * Drops a state or QC value the filters don't offer (an old or mistyped link like ?qc=passed), so it means
- * "no filter" rather than "no rigs". The page and its Excel both use this, and the page names what it ignored.
+ * "no filter" rather than "no rigs". Given the demo rig rows, it also drops an RSM or city no rig row has (a
+ * removed RSM's id in an old link, a mistyped city), since the dropdown can't show it and would read
+ * "All RSMs"/"All cities" over an empty list. The page and its Excel both use this, and the page names what
+ * it ignored.
  */
-export function cleanDemoRigFilters(f: DemoRigFilters): { filters: DemoRigFilters; ignored: { key: "state" | "qc"; value: string }[] } {
-  const ignored: { key: "state" | "qc"; value: string }[] = [];
+export function cleanDemoRigFilters(
+  f: DemoRigFilters,
+  rows?: readonly Pick<DemoRigRow, "rsmId" | "city">[],
+): { filters: DemoRigFilters; ignored: IgnoredDemoRigFilter[] } {
+  const ignored: IgnoredDemoRigFilter[] = [];
   const filters = { ...f };
+  if (rows && filters.rsm && !rows.some((r) => r.rsmId === filters.rsm)) {
+    ignored.push({ key: "rsm", value: filters.rsm });
+    filters.rsm = "";
+  }
+  if (rows && filters.city) {
+    // Case and spaces don't matter (?city=bangalore, " Bangalore "): the link's city becomes the rigs' own
+    // spelling, so the dropdown shows it selected and the Excel link carries it.
+    const want = cityKey(filters.city);
+    const match = rows.find((r) => r.city && cityKey(r.city) === want);
+    if (match) filters.city = match.city;
+    else {
+      ignored.push({ key: "city", value: filters.city });
+      filters.city = "";
+    }
+  }
   if (filters.state && !(DEMO_RIG_STATE_FILTERS as readonly string[]).includes(filters.state)) {
     ignored.push({ key: "state", value: filters.state });
     filters.state = "";
@@ -144,14 +221,26 @@ export function cleanDemoRigFilters(f: DemoRigFilters): { filters: DemoRigFilter
   return { filters, ignored };
 }
 
-/** Rows matching the filters. An unknown state or QC value is ignored (see cleanDemoRigFilters). */
+/** The page's note for a filter value cleanDemoRigFilters ignored. */
+export function ignoredDemoRigFilterNote({ key, value }: IgnoredDemoRigFilter): string {
+  if (key === "rsm") return `Ignored RSM filter “${value}”: no demo rig is with that RSM, so showing all RSMs.`;
+  if (key === "city") return `Ignored city filter “${value}”: no demo rig is in that city, so showing all cities.`;
+  return key === "qc"
+    ? `Ignored unknown QC result filter “${value}”: showing all QC results.`
+    : `Ignored unknown state filter “${value}”: showing all states.`;
+}
+
+/**
+ * Rows matching the filters. `rows` must be every demo rig row (as the page and Excel pass): an unknown state
+ * or QC value, or an RSM or city none of these rows has, is ignored (see cleanDemoRigFilters).
+ */
 export function filterDemoRigs(rows: readonly DemoRigRow[], raw: DemoRigFilters): DemoRigRow[] {
-  const f = cleanDemoRigFilters(raw).filters;
+  const f = cleanDemoRigFilters(raw, rows).filters;
   const q = f.q.trim().toLowerCase();
   return rows.filter(
     (r) =>
       (!f.rsm || r.rsmId === f.rsm) &&
-      (!f.city || r.city === f.city) &&
+      (!f.city || cityKey(r.city) === cityKey(f.city)) &&
       (!f.state || (f.state === "long" ? r.state === "with" && r.days >= LONG_HELD_DAYS : r.state === f.state)) &&
       (!f.qc || qcMatches(r.qc, f.qc)) &&
       (!q || r.itemId.toLowerCase().includes(q) || r.brandModel.toLowerCase().includes(q)),

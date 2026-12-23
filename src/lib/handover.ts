@@ -1,6 +1,6 @@
 import { displayName } from "./actors";
 import { rigHomeHub } from "./rig-hub";
-import { isDemoRigManager } from "./rsm";
+import { isDemoRigManager, sendableToRsm } from "./rsm";
 import type { Hub, Item, ItemEvent, Person, Role, Status } from "./schema";
 
 export interface HandoverContext {
@@ -235,8 +235,16 @@ export function planSend(targets: Item[], input: SendInput, ctx: HandoverContext
     if (!activeHub(input.fromHub)) {
       plan.errors.push("Choose the hub you are sending from.");
     }
-    const notInStock = targets.filter((t) => t.status !== "in_stock").map((t) => `${t.item_id} (${t.status})`);
-    if (notInStock.length) plan.errors.push(`Only in-stock items can be sent. Not in stock: ${listOf(notInStock)}.`);
+    // To an RSM: demo rigs (IC-D…) that are "With internal" may go straight from there (lib/rsm.ts).
+    const canGo = (t: Item) => (toRole === "rsm" ? sendableToRsm(t) : t.status === "in_stock");
+    const notInStock = targets.filter((t) => !canGo(t)).map((t) => `${t.item_id} (${t.status})`);
+    if (notInStock.length) {
+      plan.errors.push(
+        toRole === "rsm"
+          ? `Only in-stock rigs, or demo rigs (IC-D…) with the internal team, can be sent to an RSM. Not these: ${listOf(notInStock)}.`
+          : `Only in-stock items can be sent. Not in stock: ${listOf(notInStock)}.`,
+      );
+    }
   }
 
   if (toRole && status) {

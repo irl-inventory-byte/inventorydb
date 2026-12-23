@@ -247,6 +247,8 @@ export async function sendReceiptEmail(options: {
   people?: { id: string; name: string }[];
   /** One-click acknowledgment link, shown under the receipt details. Omit to leave it out. */
   acknowledgment?: { yesUrl: string };
+  /** More PDFs to attach, e.g. the FO bag authorization letter on an FO check-out. */
+  extraAttachments?: { filename: string; content: Uint8Array }[];
 }): Promise<ReceiptEmailResult> {
   const { summary, title, pdf, fileName, receiptUrl, totalPenalty, acknowledgment } = options;
   // Same origin the receipt link itself uses (this app's own address). Each PDF is served by its own
@@ -306,6 +308,7 @@ export async function sendReceiptEmail(options: {
     "",
     `View the receipt online: ${receiptUrl}`,
     "",
+    ...(options.extraAttachments?.length ? ["Your bag authorization letter is also attached: carry it with the bag (show it to the traffic police if asked).", ""] : []),
     "The PDF receipt is attached. The following reference documents are online, not attached:",
     `Asset Handover & Custody Notice: ${assetHandoverNoticeUrl}`,
     `Power Bank Field Guide: ${powerBankFieldGuideUrl}`,
@@ -337,6 +340,7 @@ export async function sendReceiptEmail(options: {
     ${row("Total listed penalty amount", totalPenalty)}
   </table>
   <p style="margin:16px 0"><a href="${escapeHtml(receiptUrl)}">View the receipt online</a></p>
+  ${options.extraAttachments?.length ? `<p style="margin:0 0 8px"><strong>Your bag authorization letter is also attached.</strong> Carry it with the bag and show it to the traffic police if asked.</p>` : ""}
   <p style="color:#666;margin:0 0 8px">The PDF receipt is attached. The following reference documents are online, not attached:</p>
   <p style="color:#666;margin:0 0 16px">
     <a href="${escapeHtml(assetHandoverNoticeUrl)}">Asset Handover &amp; Custody Notice</a>
@@ -378,6 +382,11 @@ export async function sendReceiptEmail(options: {
         content: Buffer.from(pdf),
         contentType: "application/pdf",
       },
+      ...(options.extraAttachments ?? []).map((a) => ({
+        filename: a.filename,
+        content: Buffer.from(a.content),
+        contentType: "application/pdf",
+      })),
     ],
   });
 

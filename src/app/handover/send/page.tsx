@@ -17,7 +17,7 @@ import { mobileAliases } from "@/lib/scan";
 import BackLink from "../../BackLink";
 import { rigList } from "@/lib/qc-tracker";
 import { getStore } from "@/lib/store";
-import { canManageDemoRigs, demoRigManagers, isDemoRigManager } from "@/lib/rsm";
+import { canManageDemoRigs, demoRigManagers, isDemoRigManager, sendableToRsm } from "@/lib/rsm";
 
 // The Send to list, grouped so it is easy to scan. What each group means is in the hint under the field.
 const GROUP_LABELS: Record<string, string> = {
@@ -82,10 +82,15 @@ export default async function SendPage({
   // An RSM sees only the demo rigs with them, not other RSMs' rigs.
   const isRsm = user.role === "rsm";
   const sendable = isRsm ? items.filter((i) => i.item_type === "rig" && i.current_holder === user.personId) : items;
-  const scanItems = sendable.map((i) => ({
+  // Admin / demo rig manager: demo rigs (IC-D…) with the internal team can go straight to an RSM, so they scan as
+  // sendable (no hub check: they're with a person, not at a hub). Any other recipient is refused by planSend.
+  const demoToRsm = !held && canManageDemoRigs(user, people);
+  const scanItems = sendable.map((i) => {
+    const demo = demoToRsm && i.status !== "in_stock" && sendableToRsm(i);
+    return {
     id: i.item_id,
-    status: i.status,
-    hub: i.current_hub,
+    status: demo ? ("in_stock" as Status) : i.status,
+    hub: demo ? "" : i.current_hub,
     type:
       i.item_type === "rig" || i.item_type === "mobile" || i.item_type === "power_bank" ? i.item_type : "sd_card",
     // Mobiles can be scanned by IMEI, Asset Tag or Serial.
@@ -95,7 +100,9 @@ export default async function SendPage({
     ...(i.item_type === "rig" && user.role !== "hardware" && { note: rigCondition(i.status, latestQc.get(i.item_id)).label }),
     // Power banks show their brand/model/capacity while scanning, e.g. "Portronics · 20000 20000mAh".
     ...(i.item_type === "power_bank" && powerBankDetail(i.attributes) && { note: powerBankDetail(i.attributes) }),
-  }));
+    ...(demo && { note: `Demo rig, with ${people.find((p) => p.person_id === i.current_holder)?.name || i.current_holder || "internal team"} · only to an RSM` }),
+  };
+  });
   const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
   const recipients = people.filter((p) => p.active !== "false").sort((a, b) => a.name.localeCompare(b.name));
   const byOptions = allowedActors(
@@ -209,6 +216,13 @@ export default async function SendPage({
                 Your login is not linked to an active person in People, so you can&apos;t send yet. Ask an admin to link you on the Users screen.
               </p>
             )}
+            {isRsm && !people.some((p) => p.person_id === user.personId && p.role === "rsm") && (
+              <p className={styles.error}>
+                You are signed in as RSM, but your login is not linked to an RSM person in People, so no demo rigs
+                are with you. Ask an admin to add you in People with role RSM and link your login on the Users screen,
+                or switch back to your Admin role to send demo rigs to an RSM.
+              </p>
+            )}
           </div>
         </div>
 
@@ -218,6 +232,8 @@ export default async function SendPage({
           initialScan={qcRigs.length ? `${qcRigs.join("\n")}\n` : undefined}
           items={scanItems}
           held={held}
+          // An RSM's box lists only the demo rigs with them, so any other rig would read "not found".
+          unknownHint={isRsm ? "not with you: Admin or a demo rig manager must send it to you, and you receive it first" : undefined}
         />
 
         {user.role === "qc" ? (

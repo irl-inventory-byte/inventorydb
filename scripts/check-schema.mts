@@ -433,6 +433,7 @@ function markerFor(table: string, col: string, type: string, i: number): unknown
   if (type === "text" || type === "character varying") return `seed:${table}.${col}#${i + 1}`;
   if (type === "integer" || type === "bigint" || type === "smallint" || type === "numeric") return 4242 + i;
   if (type === "boolean") return true;
+  if (type === "bytea") return Buffer.from(`seed:${table}.${col}#${i + 1}`);
   return undefined;
 }
 

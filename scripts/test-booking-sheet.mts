@@ -26,6 +26,17 @@ assert.equal(columnOf("Name"), "business");
   const rows2 = readSheetRows([["Name", "Business name", "City", "Geo location", "Rigs", "Start time"], ["Mohammad", "Reliance Mart", "Pune", "18.5, 73.8", "2", "09:00"]]);
   assert.equal(rows2[0].business, "Reliance Mart");
 }
+{
+  // A row with only a date (or a date and a note) is skipped.
+  const rows = readSheetRows([
+    ["Date", "Business name", "City", "Geo location", "Rigs", "Start time", "Note"],
+    ["22-12-2026", "Reliance Mart", "Pune", "18.5, 73.8", "2", "09:00", ""],
+    ["22-12-2026", "", "", "", "", "", ""],
+    ["23-12-2026", "", "", "", "", "", "later"],
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].business, "Reliance Mart");
+}
 assert.equal(columnOf("Business location"), "location");
 assert.equal(columnOf("No. of rigs"), "rigs");
 assert.equal(columnOf("City"), "city");

@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QcChip } from "../src/app/demo-rigs/chips";
 import { DEMO_RIGS_HEADER, demoRigFiltersFrom, demoRigsExcelHref, demoRigsWorkbook } from "../src/lib/demo-rigs-excel";
-import { cleanDemoRigFilters, demoRigRows, filterDemoRigs, type DemoRigFilters, type DemoRigRow } from "../src/lib/rsm";
+import { cleanDemoRigFilters, demoRigRows, ignoredDemoRigFilterNote, filterDemoRigs, type DemoRigFilters, type DemoRigRow } from "../src/lib/rsm";
 import { formatIst } from "../src/lib/time";
 import { readXlsx } from "../src/lib/xlsx-read";
 import type { Item, Person } from "../src/lib/schema";
@@ -172,6 +172,52 @@ assert.deepEqual(
   { rsm: "", city: "", state: "with", qc: "", q: "" },
   "the download drops an unknown QC value from its link",
 );
+
+// An RSM or city no demo rig has (a removed RSM's id in an old link, a mistyped city) is ignored the same way
+// on the page and in the Excel: the dropdown would read "All RSMs"/"All cities", so the list is not left empty,
+// and the page names the value it ignored.
+sameAsPage("removed RSM", { rsm: "rsm-gone" }, ["RIG-102", "RIG-101", "RIG-301", "RIG-201", "rig-202"]);
+sameAsPage("mistyped city", { city: "Bengaluru" }, ["RIG-102", "RIG-101", "RIG-301", "RIG-201", "rig-202"]);
+sameAsPage("removed RSM + known city", { rsm: "rsm-gone", city: "Hyderabad" }, ["RIG-102", "RIG-101"]);
+sameAsPage("known RSM + mistyped city + QC", { rsm: "rsm-priya", city: "Bengaluru", qc: "pass" }, ["RIG-201"]);
+
+// A city that differs only in case or spaces (?city=bangalore) still filters, on the page and in the Excel,
+// and is not reported as ignored: it becomes the rigs' own spelling, so the dropdown shows it selected.
+const bangalore = pageRows({ city: "Bangalore" }).map((r) => r.itemId);
+assert.ok(bangalore.length > 0 && bangalore.length < all.length, "Bangalore is a real, narrowing filter");
+sameAsPage("city in lower case", { city: "bangalore" }, bangalore);
+sameAsPage("city in upper case with spaces", { city: "  BANGALORE " }, bangalore);
+sameAsPage("city with & in other case and doubled spaces", { city: "navi  mumbai & thane" }, ["RIG-301"]);
+sameAsPage("known RSM + lower-case city + QC", { rsm: "rsm-priya", city: "bangalore", qc: "pass" }, ["RIG-201"]);
+assert.deepEqual(cleanDemoRigFilters({ rsm: "", city: " bangalore ", state: "", qc: "", q: "" }, all), {
+  filters: { rsm: "", city: "Bangalore", state: "", qc: "", q: "" },
+  ignored: [],
+});
+sameAsPage("RSM with no rigs (not an RSM row)", { rsm: "varun" }, ["RIG-102", "RIG-101", "RIG-301", "RIG-201", "rig-202"]);
+assert.deepEqual(cleanDemoRigFilters({ rsm: "rsm-gone", city: "Bengaluru", state: "with", qc: "", q: "" }, all), {
+  filters: { rsm: "", city: "", state: "with", qc: "", q: "" },
+  ignored: [
+    { key: "rsm", value: "rsm-gone" },
+    { key: "city", value: "Bengaluru" },
+  ],
+});
+assert.deepEqual(
+  cleanDemoRigFilters({ rsm: "rsm-sam", city: "Navi Mumbai & Thane", state: "", qc: "", q: "" }, all).ignored,
+  [],
+  "an RSM and city some rig has are kept",
+);
+assert.deepEqual(
+  cleanDemoRigFilters({ rsm: "rsm-gone", city: "Bengaluru", state: "", qc: "", q: "" }).ignored,
+  [],
+  "without the rows, RSM and city can't be checked (the download's link reader)",
+);
+assert.equal(ignoredDemoRigFilterNote({ key: "rsm", value: "rsm-gone" }), "Ignored RSM filter “rsm-gone”: no demo rig is with that RSM, so showing all RSMs.");
+assert.equal(ignoredDemoRigFilterNote({ key: "city", value: "Bengaluru" }), "Ignored city filter “Bengaluru”: no demo rig is in that city, so showing all cities.");
+assert.equal(ignoredDemoRigFilterNote({ key: "qc", value: "passed" }), "Ignored unknown QC result filter “passed”: showing all QC results.");
+assert.equal(ignoredDemoRigFilterNote({ key: "state", value: "held" }), "Ignored unknown state filter “held”: showing all states.");
+// The Excel link for a removed RSM still reads back as asked, and the download's rows drop it like the page.
+const goneHref = demoRigsExcelHref({ rsm: "rsm-gone", city: "", state: "", qc: "", q: "" });
+assert.deepEqual(demoRigFiltersFrom(new URL(goneHref, "https://x.test").searchParams).rsm, "rsm-gone");
 
 // The link carries only the filters in use, and reads back unchanged.
 assert.equal(demoRigsExcelHref({ rsm: "", city: "", state: "", qc: "", q: "" }), "/api/demo-rigs?");

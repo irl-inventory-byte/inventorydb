@@ -37,6 +37,10 @@ export default function MultiSelect({
   group?: string;
 }) {
   const [query, setQuery] = useState("");
+  // The option list is only drawn while the dropdown is open: long lists (every person's name) drawn on
+  // every filter bar made the dashboard over 1 MB. While closed, the ticked values ride along as hidden
+  // inputs so the form still sends them.
+  const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState(selected);
   // If the page re-renders with a genuinely different `selected` (e.g. after a GET filter bar reloads
   // with a new URL), pick that up instead of staying stuck on whatever was ticked before.
@@ -60,7 +64,7 @@ export default function MultiSelect({
   );
 
   return (
-    <details name={group} style={{ position: "relative" }}>
+    <details name={group} style={{ position: "relative" }} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary
         aria-label={`${label}: ${summary}`}
         style={{
@@ -87,6 +91,9 @@ export default function MultiSelect({
         </span>
       </summary>
 
+      {!open &&
+        picked.map((v) => <input key={v} type="checkbox" name={name} value={v} defaultChecked hidden readOnly />)}
+      {open && (
       <div
         role="group"
         aria-label={label}
@@ -131,8 +138,7 @@ export default function MultiSelect({
         )}
 
         {/* Ticked options stay in the form even while a search hides them from view. */}
-        {searchable &&
-          chosen
+        {chosen
             .filter((o) => !shown.includes(o))
             .map((o) => <input key={o.value} type="checkbox" name={name} value={o.value} defaultChecked hidden readOnly />)}
 
@@ -154,7 +160,7 @@ export default function MultiSelect({
               type="checkbox"
               name={name}
               value={o.value}
-              defaultChecked={selected.includes(o.value)}
+              defaultChecked={picked.includes(o.value)}
               onChange={(e) => toggle(o.value, e.target.checked)}
             />
             {o.label}
@@ -166,6 +172,7 @@ export default function MultiSelect({
           </span>
         )}
       </div>
+      )}
     </details>
   );
 }

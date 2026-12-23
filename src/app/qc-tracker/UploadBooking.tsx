@@ -221,6 +221,11 @@ export default function UploadBooking({
                         <div className={u.biz}>{r.business || "—"}</div>
                         <div className={u.sub}>{r.city}{r.hubName && r.hubName.toLowerCase() !== r.city.toLowerCase() ? ` · ${r.hubName} hub` : ""}</div>
                         {why.map((p) => <div key={p} className={u.problem}>✕ {p}</div>)}
+                        {r.manualTime && r.roadMin === undefined && (
+                          <div className={u.sub} style={{ color: "#b45309", fontWeight: 600 }}>
+                            No road time for this address: type the FO reporting time, or put a lat, long or Maps link in the sheet.
+                          </div>
+                        )}
                         {r.note && <div className={u.sub}>{r.note}</div>}
                       </td>
                       <td>
@@ -246,6 +251,18 @@ export default function UploadBooking({
                               />
                             </span>
                             <div className={u.reportDay}>{dayLabel(r.reportLocal)}</div>
+                          </>
+                        ) : r.manualTime && r.businessLocal ? (
+                          <>
+                            <span className={u.report}>
+                              <input
+                                type="time"
+                                value=""
+                                aria-label={`Type the FO reporting time for ${r.business}`}
+                                onChange={(e) => e.target.value && update(r.key, { reportLocal: `${r.businessLocal.slice(0, 10)}T${e.target.value}` })}
+                              />
+                            </span>
+                            <div className={u.reportDay}>Type the time</div>
                           </>
                         ) : (
                           <span className={u.problem}>Can&apos;t work out</span>

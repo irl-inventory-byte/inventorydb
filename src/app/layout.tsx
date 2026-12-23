@@ -4,25 +4,27 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
 import { Analytics } from "@vercel/analytics/next";
 import NavProgress from "./NavProgress";
-import ThemeToggle from "./ThemeToggle";
 import SoundToggle from "./SoundToggle";
+import ThemeToggle from "./ThemeToggle";
 import HomeButton from "./HomeButton";
 import "./globals.css";
 
-// Runs synchronously before <body> paints anything, so the page never flashes the wrong theme then
-// flips. Picks up a saved choice (ThemeToggle writes to localStorage "theme"); the very first visit,
-// with nothing saved yet, falls back to the OS preference. See globals.css's THEME comment — every
-// theme-aware CSS rule keys off this data-theme attribute alone, never a media query.
+// Theme (user, later on 2026-12-21): follows the device's light/dark setting, and the moon/sun button
+// (ThemeToggle) overrides it; the choice is kept in localStorage "theme". Runs before <body> paints, so
+// the page never flashes the wrong theme. With no saved choice, a change of the device setting applies at once.
 const NO_FLASH_THEME_SCRIPT = `
 (function () {
   try {
-    var stored = localStorage.getItem("theme");
-    var theme = stored === "light" || stored === "dark"
-      ? stored
-      : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    document.documentElement.setAttribute("data-theme", theme);
+    var mq = window.matchMedia("(prefers-color-scheme: dark)");
+    var apply = function () {
+      var stored = localStorage.getItem("theme");
+      var theme = stored === "light" || stored === "dark" ? stored : (mq.matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    };
+    apply();
+    mq.addEventListener("change", apply);
   } catch (e) {
-    // localStorage/matchMedia unavailable (very old browser, blocked storage): leave the default theme.
+    document.documentElement.setAttribute("data-theme", "light");
   }
 })();
 `;

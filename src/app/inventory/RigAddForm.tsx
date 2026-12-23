@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadIfOldPage } from "../old-page";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useFormStatus } from "react-dom";
 import styles from "../admin/admin.module.css";
@@ -86,7 +87,8 @@ export default function RigAddForm({ homeHub }: { homeHub?: Hub }) {
           ? "Rig details loaded. Review before saving."
           : "Rig found, but the sheet has no penalty for it. Enter the penalty amount."
       );
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       if (current !== requestId.current) return;
       clear();
       setNote("Could not read the rig sheet. Check it is shared with the service account, or enter details by hand.");

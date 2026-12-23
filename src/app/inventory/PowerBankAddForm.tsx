@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadIfOldPage } from "../old-page";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useFormStatus } from "react-dom";
 import styles from "../admin/admin.module.css";
@@ -93,7 +94,8 @@ export default function PowerBankAddForm({ hubs = [] }: { hubs?: Hubs }) {
       setDetails(result);
       setFound(true);
       setNote("Details loaded from the power bank sheet. Review, then press Add power bank.");
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       if (current !== requestId.current) return;
       setNote("Could not read the power bank sheet. Check it is shared with the service account, or enter details by hand.");
     } finally {

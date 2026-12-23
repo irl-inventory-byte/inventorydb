@@ -6,6 +6,7 @@ import { SupabaseBackend } from "./supabase";
 import { createPool, PostgresBackend } from "./postgres";
 import { SwitchingBackend } from "./switching";
 import { viewOnlyGuard } from "./view-only";
+import { demoPrivacyGuard } from "./demo-privacy";
 
 export { Store } from "./store";
 
@@ -31,7 +32,7 @@ function create(): Store {
     // Production: refresh kept tables every minute in the background, so nobody waits for Supabase after
     // a quiet spell (see CachedBackend.keepWarm).
     if (process.env.NODE_ENV === "production") cached.keepWarm();
-    return new Store(viewOnlyGuard(cached));
+    return new Store(viewOnlyGuard(demoPrivacyGuard(cached)));
   }
   if (process.env.STORE === "sheets") {
     const { SHEET_ID, GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY } = process.env;

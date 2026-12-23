@@ -42,6 +42,7 @@ export default function ScanBox({
   autoFocus = true,
   injected,
   initialText = "",
+  unknownHint,
 }: {
   id: string;
   items: { id: string; status: Status; hub: string; type?: string; qc?: string; note?: string; aliases?: string[] }[];
@@ -53,6 +54,7 @@ export default function ScanBox({
   autoFocus?: boolean; // false when something else on the page (e.g. a batch code field) should get focus first
   injected?: { ids: string[]; nonce: number }; // ids to add from elsewhere on the page (e.g. a scanned batch receipt)
   initialText?: string; // filled in already (e.g. the rigs of a QC checkout booking)
+  unknownHint?: string; // said instead of "not found in the inventory"
 }) {
   const [text, setText] = useState(initialText);
   const [focused, setFocused] = useState(false);
@@ -237,7 +239,7 @@ export default function ScanBox({
                         ? `at ${hubNames[r.sentTo] ?? r.sentTo}: choose that hub in "Sending from"`
                         : `sent to ${hubNames[r.sentTo] ?? r.sentTo}: switch "Receiving at" to that hub`
                       : `${STATUS_LABELS[r.status as Status] ?? r.status}: ${WRONG_HINT[mode]}`)}
-                  {!critical && r.state === "unknown" && `not found in the inventory (${r.code.length} characters): ${r.code}`}
+                  {!critical && r.state === "unknown" && (unknownHint ?? `not found in the inventory (${r.code.length} characters): ${r.code}`)}
                   {!critical && r.state === "duplicate" && "scanned twice, counted once"}
                 </span>
               </li>

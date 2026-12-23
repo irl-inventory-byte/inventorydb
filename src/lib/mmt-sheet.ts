@@ -59,16 +59,25 @@ async function fetchSheet(): Promise<MmtSheet> {
 let cache: MmtSheet | undefined;
 let inFlight: Promise<MmtSheet> | undefined;
 
-/** The MMT bookings, read at most once a minute. If a read fails, the last good copy is kept (with the error). */
+/**
+ * The MMT bookings, read at most once a minute. If a read fails, the last good copy is kept (with the error).
+ * An older copy is shown at once and the sheet re-read in the background (user 2026-12-21: site slow; the
+ * Google read took up to ~2.5 s), so only the very first visit after a restart waits for Google.
+ */
 export async function readMmtSheet(): Promise<MmtSheet> {
   if (cache && Date.now() - cache.readAt < TTL_MS) return cache;
-  inFlight ??= fetchSheet().finally(() => {
-    inFlight = undefined;
-  });
-  const data = await inFlight;
-  if (!data.error) {
-    cache = data;
-    return data;
+  inFlight ??= fetchSheet()
+    .then((d) => {
+      if (!d.error) cache = d;
+      return d;
+    })
+    .finally(() => {
+      inFlight = undefined;
+    });
+  if (cache) {
+    inFlight.catch(() => undefined);
+    return cache;
   }
-  return cache ? { ...cache, error: data.error } : data;
+  // No copy yet (first visit after a restart): wait for this read.
+  return inFlight;
 }

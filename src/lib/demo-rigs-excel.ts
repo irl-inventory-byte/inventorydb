@@ -18,7 +18,8 @@ export function demoRigsExcelHref(filters: DemoRigFilters): string {
 
 /**
  * The filters the download reads from its link (missing ones are empty: no filter). An unknown state or QC
- * value is dropped, as on the page (cleanDemoRigFilters).
+ * value is dropped, as on the page (cleanDemoRigFilters); an RSM or city no demo rig has is dropped when the
+ * route filters the rows (filterDemoRigs), also as on the page.
  */
 export function demoRigFiltersFrom(sp: URLSearchParams): DemoRigFilters {
   return cleanDemoRigFilters({

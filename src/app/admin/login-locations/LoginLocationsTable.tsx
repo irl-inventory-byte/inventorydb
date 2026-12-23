@@ -17,6 +17,8 @@ export interface LoginLocationRow {
  */
 export default function LoginLocationsTable({ rows }: { rows: LoginLocationRow[] }) {
   const [q, setQ] = useState("");
+  // Draw 100 rows at first (all 1,800+ at once made the page slow to open); "Show more" adds 200.
+  const [limit, setLimit] = useState(100);
 
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -35,7 +37,10 @@ export default function LoginLocationsTable({ rows }: { rows: LoginLocationRow[]
         <input
           type="text"
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setLimit(100);
+          }}
           placeholder="Filter by name/email, role or city…"
           aria-label="Filter login locations"
           style={{ minWidth: 280, padding: "7px 10px" }}
@@ -64,7 +69,7 @@ export default function LoginLocationsTable({ rows }: { rows: LoginLocationRow[]
                 </td>
               </tr>
             ) : (
-              filtered.map((r) => (
+              filtered.slice(0, limit).map((r) => (
                 <tr key={r.id}>
                   <td style={{ padding: "8px 16px 8px 0", whiteSpace: "nowrap" }}>{r.when} IST</td>
                   <td style={{ padding: "8px 16px 8px 0" }}>{r.email}</td>
@@ -85,6 +90,11 @@ export default function LoginLocationsTable({ rows }: { rows: LoginLocationRow[]
           </tbody>
         </table>
       </div>
+      {filtered.length > limit && (
+        <button type="button" onClick={() => setLimit((l) => l + 200)} style={{ marginTop: 12, padding: "6px 14px" }}>
+          Show more ({filtered.length - limit} left)
+        </button>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 .page {
+  width: 100%;
   max-width: 860px;
   margin: 0 auto;
   padding: 24px;
@@ -66,6 +67,7 @@
 }
 
 .pageWide {
+  width: 100%;
   max-width: 1100px;
   margin: 0 auto;
   padding: 24px;
@@ -191,4 +193,174 @@
 .filterClear {
   padding: 8px 0;
   text-decoration: underline;
+}
+/*
+ * Look of every page that uses this file (item page, admin lists, People, Users, …), matched to the dashboard
+ * (user 2026-12-21: "looking not good"): warm grey page, white cards with soft borders, filled width.
+ * Colours are the dashboard's own, so nothing new is introduced.
+ */
+.page,
+.pageWide {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  align-content: start;
+}
+.page h1,
+.pageWide h1 {
+  font-size: 1.55rem;
+  letter-spacing: -0.01em;
+}
+.page h2,
+.pageWide h2 {
+  font-size: 1.15rem;
+}
+
+/* Item facts: a card, label/value pairs side by side across the width. */
+.facts {
+  grid-template-columns: repeat(auto-fill, 110px minmax(170px, 1fr));
+  gap: 8px 14px;
+  background: #fcfcfb;
+  border: 1px solid rgba(11, 11, 11, 0.1);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
+  padding: 14px 16px;
+}
+.facts dt {
+  font-size: 0.82rem;
+  color: #6b6a65;
+  align-self: center;
+}
+.facts dd {
+  font-weight: 600;
+  font-size: 0.95rem;
+  align-self: center;
+  overflow-wrap: anywhere;
+}
+
+/* Boxes (correction panel, details, filters): white cards. */
+.details,
+.filterBox {
+  background: #fcfcfb;
+  border: 1px solid rgba(11, 11, 11, 0.1);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
+  padding: 12px 16px 14px;
+}
+.details legend {
+  font-weight: 700;
+  padding: 0 6px;
+}
+
+/* Form controls on these pages. */
+.page select,
+.pageWide select,
+.page input[type="text"],
+.page input[type="number"],
+.page input[type="date"],
+.page input[type="search"],
+.page input:not([type]),
+.pageWide input[type="text"],
+.pageWide input[type="number"],
+.pageWide input[type="date"],
+.pageWide input[type="search"],
+.pageWide input:not([type]),
+.page input[type="email"],
+.page input[type="tel"],
+.pageWide input[type="email"],
+.pageWide input[type="tel"] {
+  padding: 7px 10px;
+  border: 1px solid #c9c9c9;
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 0.9rem;
+  min-height: 36px;
+}
+
+/* Tables: white card, grey heading row, hover. */
+.table {
+  background: #fcfcfb;
+  border: 1px solid rgba(11, 11, 11, 0.1);
+  border-radius: 12px;
+  border-collapse: separate;
+  border-spacing: 0;
+  box-shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
+}
+.table th {
+  background: #f1f1ee;
+  color: #52514e;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 9px 10px;
+  border-bottom: 1px solid #e1e0d9;
+}
+.table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #ecebe6;
+}
+/* The date/time column stays on one line. */
+.table td:first-child {
+  white-space: nowrap;
+}
+.table tr:last-child td {
+  border-bottom: 0;
+}
+.table th:first-child {
+  border-top-left-radius: 12px;
+}
+.table th:last-child {
+  border-top-right-radius: 12px;
+}
+.table tbody tr:hover td {
+  background: #f6f6f3;
+}
+
+/* Narrow screens: the page never gets wider than the phone; wide tables scroll sideways inside their card. */
+.page,
+.pageWide {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 900px) {
+  .table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+@media (max-width: 480px) {
+  .facts {
+    grid-template-columns: 100px 1fr;
+  }
+}
+
+/* Dark theme for the look above (device setting or the moon button). */
+:root[data-theme="dark"] .facts,
+:root[data-theme="dark"] .details,
+:root[data-theme="dark"] .filterBox,
+:root[data-theme="dark"] .table {
+  background: #1b1b1b;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+}
+:root[data-theme="dark"] .facts dt {
+  color: #a3a3a3;
+}
+:root[data-theme="dark"] .table th {
+  background: #232323;
+  color: #c9c9c9;
+  border-bottom-color: #2e2e2e;
+}
+:root[data-theme="dark"] .table td {
+  border-bottom-color: #2a2a2a;
+}
+:root[data-theme="dark"] .table tbody tr:hover td {
+  background: #222;
+}
+:root[data-theme="dark"] .page select,
+:root[data-theme="dark"] .pageWide select,
+:root[data-theme="dark"] .page input,
+:root[data-theme="dark"] .pageWide input,
+:root[data-theme="dark"] .page textarea,
+:root[data-theme="dark"] .pageWide textarea {
+  background: #1f1f1f;
+  color: #ededed;
+  border-color: #3a3a3a;
 }

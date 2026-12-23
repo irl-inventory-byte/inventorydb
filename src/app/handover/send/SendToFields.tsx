@@ -46,7 +46,7 @@ export default function SendToFields({
   const [internalName, setInternalName] = useState("");
   const [hub, setHub] = useState(initial?.hub ?? "");
   const [city, setCity] = useState("");
-  const [subTeam, setSubTeam] = useState("rig");
+  const subTeam: string = "rig";
   const isInternal = role === INTERNAL;
   const isRig = role === "rig";
   const isFo = role === "fo";
@@ -134,28 +134,9 @@ export default function SendToFields({
           </div>
           {/* Rig team picker and FO City list: always rendered, hidden (and disabled, so not sent) when they don't
               apply, for the same reason as above — never insert or remove nodes around a <select>. */}
-          <div className={styles.pair} style={{ marginTop: 8 }} hidden={!isRig}>
-              <select
-                aria-label="Which team: Rig team or Productivity team"
-                name="sub_team"
-                value={subTeam}
-                required
-                disabled={!isRig}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setSubTeam(next);
-                  // Each team works out of its own hub — switch the location to match, same as picking the category does.
-                  const nextHub = next === "productivity" ? productivityTeam : rigTeam;
-                  if (nextHub) setHub(nextHub.id);
-                }}
-              >
-                <option value="rig">Rig team</option>
-                <option value="productivity">Productivity team</option>
-              </select>
-              <span className={styles.hint} style={{ alignSelf: "center", margin: 0 }}>
-                Same role — choose which team this is actually going to today.
-              </span>
-          </div>
+          {/* Productivity team picker removed (user 2026-12-22: no longer needed). Rig sends always go to the Rig
+              team; the hidden field keeps the value the server expects. */}
+          <input type="hidden" name="sub_team" value="rig" disabled={!isRig} />
           <div className={styles.pair} style={{ marginTop: 8 }} hidden={!(isFo && cities.length > 0)}>
               <select
                 aria-label="City of the field officer"

@@ -142,6 +142,12 @@ export class SwitchingBackend implements TableBackend {
     return this.active.readAll(tab);
   }
 
+  /** Only on Replit's database (Supabase has no such counters): then every refresh downloads, as before. */
+  async changeMarks(): Promise<Map<string, string>> {
+    await this.ready;
+    return this.state === "postgres" ? this.postgres.changeMarks() : new Map();
+  }
+
   append(tab: TabName, rows: Row[]) {
     return this.write((b) => b.append(tab, rows));
   }

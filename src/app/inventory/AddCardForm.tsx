@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadIfOldPage } from "../old-page";
 import {
   useEffect,
   useRef,
@@ -167,7 +168,8 @@ export default function AddCardForm({
           ? `Heads up: ${siblings.join(", ")} already exists with the same base serial — this will be saved as its duplicate pair.`
           : ""
       );
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       // Non-critical — leave whatever warning (or lack of one) was already showing.
     }
   }
@@ -269,7 +271,8 @@ export default function AddCardForm({
             )}. Enter these manually. Penalty is calculated from storage.`
           : "Card details loaded. Choose the home hub and review the details before saving."
       );
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       if (currentRequest !== requestId.current) {
         return;
       }

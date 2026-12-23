@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadIfOldPage } from "../old-page";
 import {
   useEffect,
   useRef,
@@ -143,7 +144,8 @@ export default function BulkAddForm({
           `Only the first ${found.length} serials were checked. Add the rest in another batch.`
         );
       }
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       if (current !== requestId.current) return;
       setMessage(
         "Could not load the asset sheet. Try Fetch details again."
@@ -219,7 +221,8 @@ export default function BulkAddForm({
         setText(left.map((r) => r.serial).join("\n"));
         router.refresh();
       }
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       setMessage("Could not save. Nothing was added. Please try again.");
     } finally {
       setSaving(false);

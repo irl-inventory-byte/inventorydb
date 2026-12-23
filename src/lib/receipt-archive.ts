@@ -15,6 +15,9 @@ import type { Role } from "./schema";
 import { LOGO_HEIGHT, LOGO_PATHS, LOGO_WIDTH } from "./receipt-logo";
 import { formatPrice, summarizeBatch, type BatchSummary } from "./receipt";
 import { sendReceiptEmail, type ReceiptEmailResult } from "./receipt-email";
+import { bagAuthorizationFromReceipt, fillBagAuthorization } from "./bag-authorization";
+import { kannadaDetails } from "./translate-kannada";
+import { foBagAuthorizationTemplate } from "./handover-docs/fo-bag-authorization";
 import { clearEmailSettingsProblem, noteEmailSettingsProblem } from "./receipt-email-alert";
 import { createAcknowledgment } from "./acknowledgment";
 import { getStore } from "./store";
@@ -855,6 +858,32 @@ export async function saveReceipt(
           // One click marks it acknowledged immediately — no second "Confirm" step, no "No" option.
           acknowledgment = { yesUrl: `${baseUrl}/handover/ack/${encodeURIComponent(ack.token)}` };
         }
+        // An FO taking custody (check-out or a move to them) also gets the bag authorization letter
+        // (user, 2026-12-22). A failure here only drops the letter, never the receipt email.
+        let extraAttachments: { filename: string; content: Uint8Array }[] | undefined;
+        if (toRole === "fo" && (summary.action === "check_out" || isPersonMove) && !allReturned) {
+          try {
+            const person = people.find((p) => p.person_id === summary.toId);
+            const hub = hubs.find((h) => h.hub_id === summary.hubId) ?? hubs.find((h) => h.hub_id === person?.hub);
+            const city = (hub?.city || hub?.name || summary.hubName || "").trim();
+            const kannada = await kannadaDetails({ name: summary.toName ?? "", city, note: summary.note ?? "" });
+            const letter = await fillBagAuthorization(
+              foBagAuthorizationTemplate(),
+              bagAuthorizationFromReceipt({
+                batchId,
+                occurredAt: summary.occurredAt,
+                toName: summary.toName,
+                city,
+                note: summary.note,
+                kannada,
+                items: summary.items,
+              }),
+            );
+            extraAttachments = [{ filename: `Bag Authorization - ${personName} - ${datePart}.pdf`, content: letter }];
+          } catch (error) {
+            console.error(`[receipt-archive] Bag authorization letter for batch ${batchId} failed (receipt still sent):`, error);
+          }
+        }
         return send({
           summary,
           title: ACTION_TITLE[summary.action] ?? "Batch record",
@@ -863,6 +892,7 @@ export async function saveReceipt(
           receiptUrl,
           totalPenalty: rupeeTotal(penalties.total),
           acknowledgment,
+          extraAttachments,
         });
       });
     }

@@ -148,7 +148,7 @@ export default async function ItemPage({ params, searchParams }: InventoryItemPa
   });
 
   return (
-    <main className={styles.page}>
+    <main className={styles.pageWide}>
       <p className={styles.back}>
         <Link href={isMobile ? "/inventory?type=mobile" : isPowerBank ? "/inventory?type=power_bank" : "/inventory"}>
           ← Inventory
@@ -209,7 +209,7 @@ export default async function ItemPage({ params, searchParams }: InventoryItemPa
         ) : (
           attrs.map(([k, v]) => (
             <div key={k} className={styles.factRow}>
-              <dt>{k}</dt>
+              <dt>{(k.charAt(0).toUpperCase() + k.slice(1)).replaceAll("_", " ")}</dt>
               <dd>{v}</dd>
             </div>
           ))

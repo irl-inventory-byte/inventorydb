@@ -43,7 +43,11 @@ How the movement-totals checks were measured at full scale. Everything runs agai
    (60) s it logs live / dead rows, HOT updates, heap and index size and autovacuum runs of the tables saves rewrite,
    today's field usage rows, and two probes over a fixed pick of items (the zero-use day rows lookup and the items'
    check-out history, with page reads). `scripts/load-test-spans.mts` times the spans upkeep alone for `N` items
-   (rolled back), with `PAST` made-up day rows per item per day added to the current 128-day block first.
+   (rolled back), with `PAST` made-up day rows per item per day added to the current 128-day block first;
+   with `KEEP=1` (`N=0` = every item) it keeps those rows and rewrites the items' spans afresh, so the database holds a
+   full block of 5 lakh/day history (`PAST=25` ≈ 2,000 day rows per item, ~28 min). `scripts/load-test-spans-check.mts`
+   runs the daily spans check (`FoCheckouts.checkSpans`) once and logs each piece (items, ms, page reads; `COLD=1`
+   pushes the tables out of shared buffers first).
 8. **Rebuilds alongside**: `DATABASE_URL=…/lt15m npx tsx scripts/load-test-rebuilds.mts rebuild.jsonl` forces the
    receipts and field usage rebuilds at once (as two server processes would) and logs every step that holds saves
    (`ms` from asking to commit, `work` the part spent holding saves). Start the save loops ~20 s earlier. Killing it
@@ -716,3 +720,57 @@ FO) and `fo_use_days` rows were identical between old and new in all five cases 
 event, check-in / check-out, item open / closed). The 2-hour 15M-event run was not repeated for this change; the table
 above measures the same thing (cost per save against history size) directly. Together with the spans upkeep by
 difference (above), neither field usage step of a save grows with the item's history any more.
+
+## Results (2026-12-10, 14.9M events): the daily field usage spans check (`checkSpans`)
+Does the daily check of every item's spans stay quick, and does it slow pages or saves? Setup: steps 1–2 (multiply
++ indexes ~5 min, `cluster` ~4 min; 14.93M events), field usage rebuilt from scratch (27 min incl. spans: 2.2M
+check-outs, 2.18M day rows ≈ 570 per item, 6.2M spans), then `load-test-spans.mts N=0 PAST=25 KEEP=1` (6.0M made-up
+day rows, 28 min) for **~2,060 day rows per item** in all (8.2M; `fo_use_days` 4.1 GB with indexes, `fo_use_spans`
+6.6M rows / 1.9 GB) — about what a whole 128-day block at 5 lakh/day gives. 3,984 items checked; none differed.
+
+Standalone (`load-test-spans-check.mts COLD=1`, no other load), pieces as they were (first piece 50 items, then
+sized to ~200 ms, at least 5 items):
+
+| Day rows per item | Whole check | Pieces | Piece median / p90 / p99 / max | Over 0.3 s / 1 s | Items per piece |
+|---|---|---|---|---|---|
+| ~570 (as rebuilt) | 128 s | 265 | 199 / 298 / 870 / **9,161** ms | 25 / 2 | 13 median |
+| ~2,060 | 303 s | 607 | 206 / 330 / 1,011 / **9,246** ms | 85 / 7 | 6 median |
+
+- The first piece (50 items, cold) took ~9 s both times: 3.4 s finding the next item ids and 5.7–8.5 s comparing.
+  Later pieces at the 5-item floor still took 0.3–1.6 s when their items were cold.
+- The cost is page reads, not rows: each item's day rows lie spread over the table (written day by day among all
+  items), so a cold item reads ~1,500–2,000 pages (1.4M pages read over the whole check at ~2,060 rows per item).
+  Time-based sizing can't foresee which piece is cold, so it overshoots at any target.
+
+Changed: the first piece is 2 items, pieces may shrink to 1 item, and they aim at 150 ms (still with an equal pause
+after each). Then the check ran **inside the server** (production build, started 15 min after the server via a
+build-only setting) with two `/dashboard` loops and two save loops (step 7, default mode, ~5.8 saves/s), at ~2,060
+day rows per item. Windows: idle = minutes 3–15 before the check; after = 6 min after it. No page load or save failed.
+
+| Run | Whole check | Pieces | Piece median / p90 / p99 / max | Over 0.3 s / 1 s |
+|---|---|---|---|---|
+| 2 items first, ≥1 item, 200 ms target | 638 s | 1,320 | 201 / 413 / 698 / 9,967 ms | 311 (24%) / 5 |
+| 2 items first, ≥1 item, **150 ms target** (kept) | 780 s | 2,123 | 148 / 313 / 598 / 6,583 ms | 242 (11%) / 6 |
+
+| Run | Window | Dashboard median / p90 / max | New check-out median / p90 / p99 | Note edit median / p90 / p99 |
+|---|---|---|---|---|
+| 200 ms | idle (11.4 min) | 0.326 / 0.413 / 4.4 s | 73 / 208 / 686 ms | 18 / 91 / 392 ms |
+| 200 ms | during the check | 0.353 / 0.472 / 9.5 s | 99 / 254 / 659 ms | 21 / 113 / 403 ms |
+| 200 ms | after (6 min) | 0.342 / 0.435 / 7.8 s | 92 / 298 / 1,625 ms | 21 / 127 / 520 ms |
+| 150 ms | idle (11.5 min) | 0.336 / 0.424 / 7.5 s | 84 / 218 / 817 ms | 18 / 95 / 401 ms |
+| 150 ms | during the check | 0.374 / 0.510 / 6.0 s | 114 / 273 / 865 ms | 22 / 115 / 388 ms |
+| 150 ms | after (6 min) | 0.351 / 0.459 / 6.8 s | 76 / 232 / 1,674 ms | 18 / 106 / 665 ms |
+
+What this shows:
+- **The check never makes saves wait**: it locks nothing unless an item differs, and none did. Saves are ~25–30 ms
+  slower at the median while it runs (the check's disk reads; the "after" window is about as far above idle in
+  one run), with p99 and max no worse than idle.
+- **Pages slow by ~0.03–0.04 s (8–11%) at the median** for the 11–13 minutes the check runs, once a day.
+- **Pieces over 1 s are stalls, not piece size**: saves and pages stall for 5–12 s about every 10 minutes in every
+  window (idle and after too: new check-outs then spend 7–9 s in the zero-use day rows delete, `foZero`), and the
+  check's 1–10 s pieces fall in those moments (both runs' longest pieces, 9.97 s and 6.58 s, sit inside one). Only
+  one stall (12:03:4x, 1.7 s and 2.9 s pieces) fell outside that 10-minute rhythm.
+- With 150 ms the share of pieces over 0.3 s halved (24% → 11%), p90 is ~0.31 s; the whole check takes ~13 min
+  instead of ~11, which doesn't matter once a day. Pages and saves were the same with either target.
+- The whole check costs ~2x more in the server than standalone (it pauses as long as each piece took, and pieces
+  run slower beside the loops).

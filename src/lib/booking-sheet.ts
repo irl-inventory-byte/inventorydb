@@ -115,6 +115,9 @@ export function readSheetRows(values: string[][]): SheetRow[] {
   const rows: SheetRow[] = [];
   values.slice(headIdx + 1).forEach((r, i) => {
     if (!r.some((c) => String(c ?? "").trim())) return;
+    // A row with only a date (dates filled down ahead of time) is not a business: skipped (user 2026-12-21).
+    const main: SheetColumn[] = ["business", "city", "location", "rigs", "start", "fo", "ic"];
+    if (!main.some((c) => cell(r, c))) return;
     rows.push({
       line: headIdx + i + 2,
       business: cell(r, "business"),
@@ -242,6 +245,8 @@ export interface PreviewRow {
   foIds: string[];
   icNames: string[];
   note: string;
+  /** The address isn't on the map: no road time, so Ops types the reporting time by hand (user 2026-12-21). */
+  manualTime?: boolean;
   /** Why this row can't be booked as it is (missing location, unknown city, …). */
   problems: string[];
 }

@@ -3,9 +3,16 @@
  * scripts/test-ifo-trip.mts agree; the table is read and written in lib/ifo-trip-store.ts.
  *
  * Admin creates a trip: IFO, from city, to city, date and how many of each item (the IFO can't change them).
- * The IFO then does the steps in order: receipt PDF → photo + location leaving the hub (road time to the
- * airport) → at the airport (rough landing time) → landed (the other city's hub and road time to it) →
- * reached the hub. The IM of the destination city then counts the items and confirms "all correct" or "short".
+ * The IFO then does the steps in order: a photo of each item type on the trip (plus optional photos of other
+ * items; user 2026-12-21) → items receipt PDF → photo + location leaving the hub (road time to the airport) →
+ * at the airport (rough landing time) → landed (the other city's hub and road time to it) → reached the hub.
+ * A trip "by cab" (user 2026-12-21) skips the airport and landed steps: leaving the hub shows the road time
+ * straight to the other hub. The IM of the destination city then counts the items and confirms "all correct"
+ * or "short".
+ *
+ * Return to Bangalore (user 2026-12-21): the desk can add a return when creating a trip. It is its own trip row
+ * (return_of = the going trip) with the same steps, shown to the IFO once they reach the other city's hub;
+ * the IM of the city they return to counts the items.
  */
 
 /** The only logins that see the IFO trips tile and create/cancel trips (user, 2026-12-19). Other admins can't. */
@@ -43,8 +50,39 @@ export type ItemCounts = Partial<Record<TripItem, number>>;
 
 export const PHOTO_STEPS = ["left_hub", "airport", "landed", "arrived"] as const;
 export type PhotoStep = (typeof PHOTO_STEPS)[number];
-export type Step = "receipt" | PhotoStep;
-export const STEPS: Step[] = ["receipt", ...PHOTO_STEPS];
+export type Step = "photos" | "receipt" | PhotoStep;
+export const STEPS: Step[] = ["photos", "receipt", ...PHOTO_STEPS];
+
+export type TripMode = "flight" | "cab";
+export const MODE_LABEL: Record<TripMode, string> = { flight: "✈ Flight", cab: "🚕 Cab" };
+export const modeOf = (t: Pick<IfoTrip, "mode">): TripMode => (t.mode === "cab" ? "cab" : "flight");
+
+/** The steps of this trip, in order (a cab trip has no airport / landed steps). */
+export function stepsOf(t: Pick<IfoTrip, "mode">): Step[] {
+  return modeOf(t) === "cab" ? ["photos", "receipt", "left_hub", "arrived"] : STEPS;
+}
+export const photoStepsOf = (t: Pick<IfoTrip, "mode">) => stepsOf(t).filter((s): s is PhotoStep => s !== "photos" && s !== "receipt");
+
+/** Optional photos of items not in the list ("other_1" … "other_5"). */
+export const OTHER_PHOTOS = 5;
+export const otherKey = (n: number) => `other_${n}`;
+export const isOtherKey = (k: string) => /^other_[1-5]$/.test(k);
+
+export interface ItemPhoto {
+  url: string;
+  name: string;
+  at: string;
+}
+
+/** Item types that need a photo: every item on the trip. */
+export function photoKeys(t: Pick<IfoTrip, "items">): TripItem[] {
+  return TRIP_ITEMS.map(([k]) => k).filter((k) => (t.items[k] ?? 0) > 0);
+}
+
+/** Every item type has its photo (trips whose receipt went in before photos were added count as done). */
+export function photosDone(t: Pick<IfoTrip, "items" | "photos" | "receipt">): boolean {
+  return !!t.receipt || photoKeys(t).every((k) => !!t.photos?.[k]);
+}
 
 export interface CheckIn {
   at: string;
@@ -71,9 +109,17 @@ export interface IfoTrip {
   /** Time the IFO leaves the hub, "HH:MM" (24h); "" on trips made before it was added. */
   travel_time: string;
   items: ItemCounts;
+  /** "flight" (default; also older trips) or "cab". */
+  mode: TripMode;
+  /** One photo per item type (key = item) and optional "other_N" photos. */
+  photos: Record<string, ItemPhoto>;
+  /** For a return trip: the going trip's id; "" otherwise. */
+  return_of: string;
   receipt: string;
   receipt_name: string;
   receipt_at: string;
+  /** Receipts after the first (user 2026-12-23: an IFO may have more than one). */
+  more_receipts: ItemPhoto[];
   checkins: Partial<Record<PhotoStep, CheckIn>>;
   received: ItemCounts;
   received_at: string;
@@ -99,21 +145,30 @@ export function cleanCounts(get: (key: TripItem) => unknown): ItemCounts {
   return out;
 }
 
+/** Every items receipt of the trip, first one first. */
+export function receiptsOf(t: Pick<IfoTrip, "receipt" | "receipt_name" | "receipt_at" | "more_receipts">): ItemPhoto[] {
+  return t.receipt ? [{ url: t.receipt, name: t.receipt_name, at: t.receipt_at }, ...(t.more_receipts ?? [])] : [];
+}
+
+/** At most this many receipt PDFs per trip. */
+export const MAX_RECEIPTS = 10;
+
 export const labelOf = (k: TripItem) => TRIP_ITEMS.find(([x]) => x === k)?.[1] ?? k;
 export const totalOf = (c: ItemCounts) => TRIP_ITEMS.reduce((s, [k]) => s + (c[k] ?? 0), 0);
 
 export function isDone(t: IfoTrip, s: Step): boolean {
-  return s === "receipt" ? !!t.receipt : !!t.checkins[s];
+  return s === "photos" ? photosDone(t) : s === "receipt" ? !!t.receipt : !!t.checkins[s];
 }
 
 /** The step the IFO does next, or "" when all are done (or the trip is cancelled). */
 export function nextStep(t: IfoTrip): Step | "" {
   if (t.cancel_at) return "";
-  return STEPS.find((s) => !isDone(t, s)) ?? "";
+  return stepsOf(t).find((s) => !isDone(t, s)) ?? "";
 }
 
 export const STEP_LABEL: Record<Step, string> = {
-  receipt: "Receipt",
+  photos: "Item photos",
+  receipt: "Items receipt",
   left_hub: "Left hub",
   airport: "At airport",
   landed: "Landed",
@@ -129,7 +184,8 @@ export function whereNow(t: IfoTrip): { text: string; tone: "grey" | "amber" | "
   if (t.checkins.landed) return { text: `Landed in ${t.to_city}`, tone: "amber" };
   if (t.checkins.airport) return { text: `At airport (${t.from_city})`, tone: "amber" };
   if (t.checkins.left_hub) return { text: `Left ${t.from_city} hub`, tone: "amber" };
-  if (t.receipt) return { text: "Receipt uploaded, not left", tone: "grey" };
+  if (t.receipt) return { text: "Items receipt uploaded, not left", tone: "grey" };
+  if (Object.keys(t.photos ?? {}).length) return { text: photosDone(t) ? "Item photos done, receipt next" : "Uploading item photos", tone: "grey" };
   return { text: "Not started", tone: "grey" };
 }
 

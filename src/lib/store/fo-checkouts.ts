@@ -61,6 +61,18 @@ const PIECE_MS = 200;
  */
 const SPANS_CHECK_EVERY_MS = 24 * 3600_000;
 const FIRST_SPANS_CHECK_AFTER_MS = 45 * 60_000;
+/**
+ * Items in the first piece of the spans check; later pieces are sized by time (PIECE_MS, down to one item). Small,
+ * because the first piece reads cold pages: at ~2,000 day rows per item (a 5 lakh/day block) a first piece of 50
+ * items took ~9 s, and pieces held at 5 items still took 0.3-1.6 s cold (scripts/LOAD-TEST.md).
+ */
+const SPANS_CHECK_START = 2;
+/**
+ * Time each piece of the spans check aims for (ms). Below the rebuilds' PIECE_MS because a piece's time is mostly
+ * cold page reads that its size can't foresee: aiming at 200 ms, 24% of pieces went over 0.3 s under page and save
+ * load at that scale.
+ */
+const SPANS_CHECK_MS = 150;
 /** Items fixed per transaction (each one's spans rewritten under its item lock). */
 const SPANS_FIX_CHUNK = 20;
 /** How often a process (from its first page read, i.e. soon after a start) retries a spans check alert still owed. */
@@ -637,8 +649,8 @@ export class FoCheckouts {
    *
    * Never holds saves while comparing: each piece of items is compared read-only in one statement (one snapshot,
    * so exact without locks). Only the items that differ are then locked (their per-item locks, as saves take
-   * them, a few at a time), compared again and rewritten. Pieces are sized by time (~0.2 s) with an equal pause
-   * after each, on the connection holding the field usage rebuild lock (so one pool connection, and never
+   * them, a few at a time), compared again and rewritten. Pieces are sized by time (SPANS_CHECK_MS, ~0.15 s) with
+   * an equal pause after each, on the connection holding the field usage rebuild lock (so one pool connection, never
    * alongside a rebuild, which fills the spans afresh anyway: then it returns null). One at a time per process.
    */
   checkSpans(): Promise<SpansCheck | null> {
@@ -670,7 +682,7 @@ export class FoCheckouts {
         const started = Date.now();
         const fixed: string[] = [];
         let checked = 0;
-        let size = this.spansCheckSize ?? 50;
+        let size = this.spansCheckSize ?? SPANS_CHECK_START;
         for (let after = ""; ; ) {
           const t0 = performance.now();
           const ids = await nextItemIds(lock, after, size);
@@ -688,7 +700,7 @@ export class FoCheckouts {
           for (let i = 0; i < bad.length; i += SPANS_FIX_CHUNK) fixed.push(...(await this.fixSpans(lock, bad.slice(i, i + SPANS_FIX_CHUNK))));
           if (this.atStep) await this.atStep("spans check piece");
           if (this.spansCheckSize === null) {
-            size = nextPieceSize(size, ms, PIECE_MS, 5, 2000);
+            size = nextPieceSize(size, ms, SPANS_CHECK_MS, 1, 2000);
             // Give way to page loads and saves between pieces.
             await sleep(Math.min(1000, Math.max(20, ms)));
           }

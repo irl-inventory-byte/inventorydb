@@ -1,0 +1,295 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { QcCheck, QcSheetData } from "@/lib/qc-sheet";
+import s from "./qc.module.css";
+
+type Period = "today" | "yesterday" | "7" | "30" | "month" | "all";
+type Tally = { t: number; p: number; f: number };
+
+const pct = (a: number, b: number) => (b ? `${Math.round((a * 100) / b)}%` : "–");
+const pct1 = (a: number, b: number) => (b ? `${((a * 100) / b).toFixed(1)}%` : "–");
+const addDays = (day: string, n: number) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const reasonsOf = (r: QcCheck) => r[6].split(",").map((x) => x.trim()).filter(Boolean);
+const tally = (): Tally => ({ t: 0, p: 0, f: 0 });
+const add = (o: Tally, r: QcCheck) => {
+  o.t++;
+  if (r[4] === "Pass") o.p++;
+  else if (r[4] === "Fail") o.f++;
+};
+
+/** Part 1 of the QC dashboard page: the numbers, cities, fail reasons and operators. */
+export default function QcDashboard({ data, today }: { data: QcSheetData; today: string }) {
+  const [period, setPeriod] = useState<Period>("today");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [city, setCity] = useState("");
+  const [sort, setSort] = useState<"rate" | "total" | "fail">("rate");
+  const [shown, setShown] = useState<{ title: string; list: QcCheck[] } | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    if (shown) dialog.current?.showModal();
+  }, [shown]);
+
+  const cities = useMemo(() => [...new Set(data.checks.map((r) => r[2]))].sort(), [data.checks]);
+
+  const [a, b] = useMemo((): [string, string] => {
+    if (from || to) return [from || "0000", to || "9999"];
+    if (period === "today") return [today, today];
+    if (period === "yesterday") return [addDays(today, -1), addDays(today, -1)];
+    if (period === "month") return [`${today.slice(0, 8)}01`, today];
+    if (period === "all") return ["0000", "9999"];
+    return [addDays(today, 1 - Number(period)), today];
+  }, [period, from, to, today]);
+
+  const v = useMemo(() => {
+    const rows = data.checks.filter((r) => r[0] >= a && r[0] <= b && (!city || r[2] === city));
+    const pass = rows.filter((r) => r[4] === "Pass");
+    const fail = rows.filter((r) => r[4] === "Fail");
+    const damaged = rows.filter((r) => r[5]);
+
+    const byCity = new Map<string, Tally>();
+    const byOp = new Map<string, Tally>(data.operators.map((n) => [n, tally()]));
+    for (const r of rows) {
+      if (!byCity.has(r[2])) byCity.set(r[2], tally());
+      add(byCity.get(r[2])!, r);
+      if (!byOp.has(r[1])) byOp.set(r[1], tally());
+      add(byOp.get(r[1])!, r);
+    }
+
+    const byReason = new Map<string, { n: number; cities: Map<string, number>; list: QcCheck[] }>();
+    for (const r of fail) {
+      for (const x of reasonsOf(r)) {
+        if (!byReason.has(x)) byReason.set(x, { n: 0, cities: new Map(), list: [] });
+        const o = byReason.get(x)!;
+        o.n++;
+        o.cities.set(r[2], (o.cities.get(r[2]) ?? 0) + 1);
+        o.list.push(r);
+      }
+    }
+    const reasons = [...byReason.entries()].sort((x, y) => y[1].n - x[1].n);
+    const unused = data.reasons.filter((x) => !byReason.has(x)).length;
+
+    return {
+      rows, pass, fail, damaged, reasons, unused,
+      cities: [...byCity.entries()].sort((x, y) => y[1].t - x[1].t),
+      ops: [...byOp.entries()],
+    };
+  }, [data, a, b, city]);
+
+  const board = useMemo(
+    () =>
+      v.ops
+        .filter(([, o]) => o.t > 0)
+        .sort(([, x], [, y]) =>
+          sort === "total" ? y.t - x.t : sort === "fail" ? y.f - x.f : y.p / y.t - x.p / x.t || y.t - x.t,
+        ),
+    [v.ops, sort],
+  );
+
+  const citiesText = (m: Map<string, number>) =>
+    [...m.entries()].sort((x, y) => y[1] - x[1]).map(([c, n]) => `${c} (${n})`).join(", ");
+  const show = (title: string, list: QcCheck[]) => setShown({ title, list });
+  const maxReason = v.reasons[0]?.[1].n ?? 1;
+
+  const kpi = (label: string, value: string | number, list: QcCheck[], tone = "") => (
+    <button key={label} type="button" className={s.kpi} onClick={() => show(label, list)}>
+      <span className={s.kpiLabel}>{label}</span>
+      <span className={`${s.kpiValue} ${tone}`}>{value}</span>
+      <span className={s.kpiHint}>Click to view</span>
+    </button>
+  );
+
+  return (
+    <>
+      <section className={s.card}>
+        <div className={s.filters}>
+          <label>
+            Period
+            <select value={period} onChange={(e) => { setPeriod(e.target.value as Period); setFrom(""); setTo(""); }}>
+              <option value="today">Today</option>
+              <option value="yesterday">Yesterday</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="month">This month</option>
+              <option value="all">All time</option>
+            </select>
+          </label>
+          <label>
+            Start date
+            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <label>
+            End date
+            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          </label>
+          <label>
+            City
+            <select value={city} onChange={(e) => setCity(e.target.value)}>
+              <option value="">All cities</option>
+              {cities.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+          <button type="button" onClick={() => { setFrom(""); setTo(""); }}>Clear dates</button>
+        </div>
+      </section>
+
+      <div className={s.kpis}>
+        {kpi("Total QC", v.rows.length, v.rows)}
+        {kpi("Pass", v.pass.length, v.pass, s.good)}
+        {kpi("Fail", v.fail.length, v.fail, s.bad)}
+        {kpi("Damaged", v.damaged.length, v.damaged, s.warn)}
+        {kpi("Pass rate", pct(v.pass.length, v.rows.length), v.pass)}
+        {kpi("Fail rate", pct(v.fail.length, v.rows.length), v.fail, s.bad)}
+      </div>
+
+      <div className={s.two}>
+        <section className={s.card}>
+          <h2>City breakdown</h2>
+          <div className={s.scroll}>
+            <table className={s.table}>
+              <thead><tr><th>City</th><th>Total</th><th>Pass</th><th>Fail</th><th>Pass rate</th><th>Fail rate</th></tr></thead>
+              <tbody>
+                {v.cities.length === 0 && <tr><td colSpan={6}>No QC checks in this period.</td></tr>}
+                {v.cities.map(([c, o]) => (
+                  <tr key={c}><td>{c}</td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td><td>{pct(o.p, o.t)}</td><td className={o.f ? s.bad : undefined}>{pct(o.f, o.t)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className={s.card}>
+          <h2>Operator leaderboard</h2>
+          <label className={s.sortBy}>
+            Sort by{" "}
+            <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+              <option value="rate">Best pass rate</option>
+              <option value="total">Most checks</option>
+              <option value="fail">Most fails</option>
+            </select>
+          </label>
+          <div className={s.scroll}>
+            <table className={s.table}>
+              <thead><tr><th>#</th><th>Operator</th><th>Total</th><th>Pass</th><th>Fail</th><th>Pass %</th><th>Fail %</th></tr></thead>
+              <tbody>
+                {board.length === 0 && <tr><td colSpan={7}>No QC checks in this period.</td></tr>}
+                {board.map(([n, o], i) => (
+                  <tr key={n}><td>{i + 1}</td><td>{n}</td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td><td>{pct(o.p, o.t)}</td><td className={o.f ? s.bad : undefined}>{pct(o.f, o.t)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section className={s.card}>
+        <h2>
+          Fail reason analysis <small>({v.fail.length} failed units)</small>
+        </h2>
+        {v.reasons.length === 0 ? (
+          <p className={s.muted}>No fails in this period.</p>
+        ) : (
+          <>
+            <p className={s.warnNote}>
+              Most common fail reason: <b>{v.reasons[0][0]}</b> – {v.reasons[0][1].n} times ({pct1(v.reasons[0][1].n, v.fail.length)} of failed units)
+            </p>
+            <h3>Top 3 fail reasons</h3>
+            <div className={s.top3}>
+              {v.reasons.slice(0, 3).map(([x, o], i) => (
+                <div key={x}>
+                  <small>#{i + 1}</small>
+                  <b>{x}</b>
+                  <small>{o.n} {o.n === 1 ? "time" : "times"} · {pct1(o.n, v.fail.length)} · {citiesText(o.cities)}</small>
+                </div>
+              ))}
+            </div>
+            <h3>Full breakdown</h3>
+            <div className={s.scroll}>
+              <table className={s.table}>
+                <thead><tr><th>Reason</th><th>Count</th><th>% of failed units</th><th>City</th><th>IC numbers</th><th /></tr></thead>
+                <tbody>
+                  {v.reasons.map(([x, o]) => (
+                    <tr key={x}>
+                      <td>{x}</td>
+                      <td>{o.n}</td>
+                      <td>{pct1(o.n, v.fail.length)}</td>
+                      <td>{citiesText(o.cities)}</td>
+                      <td>
+                        <button type="button" className={s.chip} onClick={() => show(x, o.list)}>View IC numbers ({o.n})</button>
+                      </td>
+                      <td className={s.barCell}>
+                        <div className={s.bar}><i style={{ width: `${(o.n * 100) / maxReason}%` }} className={s.barBad} /></div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className={s.foot}>
+              One failed unit can have several reasons, so the percentages can add up to more than 100%. {v.unused} other reasons had no fails in this period.
+            </p>
+          </>
+        )}
+      </section>
+
+      <section className={s.card}>
+        <h2>Operator progress</h2>
+        <p className={s.foot}>Follows the date filter above.</p>
+        <div className={s.kpis}>
+          <div className={s.kpiStatic}><span className={s.kpiLabel}>Total count</span><span className={s.kpiValue}>{v.rows.length}</span></div>
+          <div className={s.kpiStatic}><span className={s.kpiLabel}>Total pass</span><span className={`${s.kpiValue} ${s.good}`}>{v.pass.length}</span></div>
+          <div className={s.kpiStatic}><span className={s.kpiLabel}>Total fail</span><span className={`${s.kpiValue} ${s.bad}`}>{v.fail.length}</span></div>
+        </div>
+        <div className={s.scroll}>
+          <table className={s.table}>
+            <thead><tr><th>Operator</th><th>Total count</th><th>Total pass</th><th>Total fail</th><th>Pass %</th></tr></thead>
+            <tbody>
+              {v.ops.map(([n, o]) => (
+                <tr key={n}>
+                  <td>{n}</td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td>
+                  <td className={s.barCell}>
+                    <div className={s.bar} title={pct(o.p, o.t)}><i style={{ width: `${o.t ? (o.p * 100) / o.t : 0}%` }} className={s.barGood} /></div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot><tr><td>Total</td><td>{v.rows.length}</td><td>{v.pass.length}</td><td>{v.fail.length}</td><td /></tr></tfoot>
+          </table>
+        </div>
+      </section>
+
+      <dialog ref={dialog} className={s.dialog} onClose={() => setShown(null)}>
+        {shown && (
+          <div className={s.dialogIn}>
+            <header>
+              <h3>{shown.title} ({shown.list.length})</h3>
+              <button type="button" className={s.chip} onClick={() => dialog.current?.close()}>Close</button>
+            </header>
+            <div className={s.scroll}>
+              <table className={s.table}>
+                <thead><tr><th>Date</th><th>IC number</th><th>Operator</th><th>City</th><th>Result</th><th>Damaged</th><th>Fail reasons</th></tr></thead>
+                <tbody>
+                  {shown.list.map((r, i) => (
+                    <tr key={i}>
+                      <td>{r[0]}</td><td>{r[3]}</td><td>{r[1]}</td><td>{r[2]}</td>
+                      <td className={r[4] === "Pass" ? s.good : s.bad}>{r[4]}</td>
+                      <td>{r[5] ? "Yes" : ""}</td><td>{r[6]}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </dialog>
+    </>
+  );
+}

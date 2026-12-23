@@ -7,9 +7,14 @@ import { sameCity } from "@/lib/booking-sheet";
 import { requireRole } from "@/lib/authz";
 import {
   AIRPORT_WAIT_MIN,
+  MAX_RECEIPTS,
   NEAR_M,
-  PHOTO_STEPS,
   canManageIfoTrips,
+  isOtherKey,
+  modeOf,
+  photoKeys,
+  photoStepsOf,
+  receiptsOf,
   cleanCounts,
   flightMinutes,
   kmBetween,
@@ -19,8 +24,8 @@ import {
   type CheckIn,
   type PhotoStep,
 } from "@/lib/ifo-trip";
-import { addCheckIn, airportPosition, getTrip, hubPosition, insertTrip, roadMinutes, updateTrip } from "@/lib/ifo-trip-store";
-import { saveOneFile } from "@/lib/report-files";
+import { addCheckIn, addMoreReceipts, airportPosition, cancelWithReturn, getTrip, hubPosition, insertReturn, insertTrip, roadMinutes, setItemPhoto, updateTrip } from "@/lib/ifo-trip-store";
+import { MAX_TOTAL_BYTES, saveOneFile } from "@/lib/report-files";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
 import { imCity } from "./city";
@@ -59,6 +64,9 @@ export async function createTrip(fd: FormData) {
   if (from.toLowerCase() === to.toLowerCase()) go(page, { error: "The two cities must be different." });
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) go(page, { error: "Pick the travel date." });
   if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)) go(page, { error: "Pick the timing." });
+  // Only a moment later than now (user 2026-12-21).
+  const nowLocal = istTimestamp().slice(0, 16);
+  if (`${date}T${time}` <= nowLocal) go(page, { error: "The travel date and time must be later than now." });
   let items;
   try {
     items = cleanCounts((k) => fd.get(`n_${k}`));
@@ -66,25 +74,89 @@ export async function createTrip(fd: FormData) {
     return go(page, { error: (e as Error).message });
   }
   if (!Object.keys(items).length) go(page, { error: "Enter how many of at least one item." });
-  await insertTrip({
-    ifo_id: ifo!.person_id,
-    ifo_name: ifo!.name,
-    from_city: from,
-    to_city: to,
-    travel_date: date,
-    travel_time: time,
+  const mode = field(fd, "mode") === "cab" ? "cab" : "flight";
+
+  // Return to the starting city (user 2026-12-21): its own trip with the same steps. Blank return counts = the same items.
+  let back;
+  if (fd.get("ret") === "on") {
+    const rDate = field(fd, "ret_date");
+    const rTime = field(fd, "ret_time");
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(rDate)) go(page, { error: "Pick the return date." });
+    if (rDate < date) go(page, { error: "The return date can't be before the travel date." });
+    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(rTime)) go(page, { error: "Pick the return timing." });
+    if (`${rDate}T${rTime}` <= `${date}T${time}`) go(page, { error: "The return must leave after the going trip." });
+    let rItems;
+    try {
+      rItems = cleanCounts((k) => fd.get(`r_${k}`));
+    } catch (e) {
+      return go(page, { error: `Return: ${(e as Error).message}` });
+    }
+    const anyTyped = [...fd.keys()].some((k) => k.startsWith("r_") && field(fd, k) !== "");
+    if (!anyTyped) rItems = items;
+    if (!Object.keys(rItems!).length) go(page, { error: "Return: enter how many of at least one item." });
+    back = { from_city: to, to_city: from, travel_date: rDate, travel_time: rTime, items: rItems!, mode: (mode === "cab" || field(fd, "ret_mode") === "cab" ? "cab" : "flight") as "cab" | "flight" }; // going by cab → back by cab (user 2026-12-21)
+  }
+  await insertTrip(
+    {
+      ifo_id: ifo!.person_id,
+      ifo_name: ifo!.name,
+      from_city: from,
+      to_city: to,
+      travel_date: date,
+      travel_time: time,
+      items,
+      mode,
+      created_at: istTimestamp(),
+      created_by: await whoIs(user),
+    },
+    back,
+  );
+  revalidatePath(page);
+  go(page, { ok: `Trip created for ${ifo!.name}${back ? ", with the return" : ""}.` });
+}
+
+/** IFO DESK: add the return to a going trip later, once its ticket is booked (user 2026-12-21). */
+export async function addReturn(fd: FormData) {
+  const user = await requireIfoDesk();
+  const page = "/ifo-trips";
+  const going = await getTrip(field(fd, "id"));
+  if (!going || going.return_of || going.cancel_at) return go(page, { error: "That trip can't get a return." });
+  const rDate = field(fd, "ret_date");
+  const rTime = field(fd, "ret_time");
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(rDate)) go(page, { error: "Pick the return date." });
+  if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(rTime)) go(page, { error: "Pick the return timing." });
+  if (`${rDate}T${rTime}` <= istTimestamp().slice(0, 16)) go(page, { error: "The return date and time must be later than now." });
+  if (`${rDate}T${rTime}` <= `${going.travel_date}T${going.travel_time}`) go(page, { error: "The return must leave after the going trip." });
+  let items;
+  try {
+    items = cleanCounts((k) => fd.get(`r_${k}`));
+  } catch (e) {
+    return go(page, { error: `Return: ${(e as Error).message}` });
+  }
+  const anyTyped = [...fd.keys()].some((k) => k.startsWith("r_") && field(fd, k) !== "");
+  if (!anyTyped) items = going.items; // blank = the same items come back
+  if (!Object.keys(items).length) go(page, { error: "Return: enter how many of at least one item." });
+  // Going by cab → back by cab (user 2026-12-21).
+  const mode = modeOf(going) === "cab" || field(fd, "ret_mode") === "cab" ? "cab" : "flight";
+  const id = await insertReturn(going.trip_id, {
+    from_city: going.to_city,
+    to_city: going.from_city,
+    travel_date: rDate,
+    travel_time: rTime,
     items,
+    mode,
     created_at: istTimestamp(),
     created_by: await whoIs(user),
   });
   revalidatePath(page);
-  go(page, { ok: `Trip created for ${ifo!.name}.` });
+  go(page, id ? { ok: `Return trip added for ${going.ifo_name}.` } : { error: "That trip already has a return, or was cancelled." });
 }
 
 /** IFO DESK: cancel a trip that hasn't been checked by the IM. */
 export async function cancelTrip(fd: FormData) {
   const user = await requireIfoDesk();
-  const ok = await updateTrip(field(fd, "id"), { cancel_at: istTimestamp(), cancel_by: await whoIs(user) }, "cancel_at = '' and result = ''");
+  // Cancelling a going trip cancels its return too.
+  const ok = await cancelWithReturn(field(fd, "id"), istTimestamp(), await whoIs(user));
   revalidatePath("/ifo-trips");
   go("/ifo-trips", ok ? { ok: "Trip cancelled." } : { error: "That trip is already finished or cancelled." });
 }
@@ -97,27 +169,82 @@ async function ownTrip(id: string) {
   return { user, trip: trip! };
 }
 
-/** IFO, step 1: the flight receipt, PDF only. */
-export async function uploadReceipt(fd: FormData) {
+/** IFO, step 1: a photo of one item type on the trip (or an optional "other items" photo); replaceable until the receipt. */
+export async function uploadItemPhoto(fd: FormData) {
   const { user, trip } = await ownTrip(field(fd, "id"));
-  const file = fd.get("file");
-  if (!(file instanceof File) || !file.size) go("/ifo-trip", { error: "Choose the receipt PDF." });
+  const key = field(fd, "key");
+  if (!(photoKeys(trip) as string[]).includes(key) && !isOtherKey(key)) go("/ifo-trip", { error: "Unknown item. Refresh the page." });
+  if (trip.receipt) go("/ifo-trip", { error: "The receipt is already uploaded, so the item photos are locked." });
+  const photo = fd.get("photo");
+  if (!(photo instanceof File) || !photo.size) go("/ifo-trip", { error: "Choose or take the photo first." });
   let saved;
   try {
-    saved = await saveOneFile(file as File, "pdf", user.email ?? "");
+    saved = await saveOneFile(photo as File, "image", user.email ?? "");
   } catch (e) {
     return go("/ifo-trip", { error: (e as Error).message });
   }
-  await updateTrip(trip.trip_id, { receipt: saved.url, receipt_name: saved.name, receipt_at: istTimestamp() }, "receipt = ''");
+  const ok = await setItemPhoto(trip.trip_id, key, { url: saved.url, name: saved.name, at: istTimestamp() });
   revalidatePath("/ifo-trip");
-  go("/ifo-trip", { ok: "Receipt uploaded." });
+  go("/ifo-trip", ok ? { ok: "Photo saved." } : { error: "The receipt is already uploaded, so the item photos are locked." });
+}
+
+/** The PDFs picked in a receipt form (one or more), checked before any is stored. */
+function pickedPdfs(fd: FormData, room: number): File[] {
+  const files = fd.getAll("file").filter((v): v is File => v instanceof File && v.size > 0);
+  if (!files.length) go("/ifo-trip", { error: "Choose the items receipt PDF." });
+  if (files.length > room) go("/ifo-trip", { error: `At most ${MAX_RECEIPTS} receipts per trip.` });
+  if (files.reduce((n, f) => n + f.size, 0) > MAX_TOTAL_BYTES) go("/ifo-trip", { error: "The receipts together must be under 20 MB. Upload them a few at a time." });
+  return files;
+}
+
+async function savePdfs(files: File[], by: string) {
+  const at = istTimestamp();
+  const saved = [];
+  for (const f of files) {
+    const s = await saveOneFile(f, "pdf", by);
+    saved.push({ url: s.url, name: s.name, at });
+  }
+  return saved;
+}
+
+/** IFO, step 2: the items receipt, PDF only (after every item photo). One or more PDFs (user 2026-12-23). */
+export async function uploadReceipt(fd: FormData) {
+  const { user, trip } = await ownTrip(field(fd, "id"));
+  if (nextStep(trip) !== "receipt") go("/ifo-trip", { error: "Upload a photo of each item first." });
+  const files = pickedPdfs(fd, MAX_RECEIPTS);
+  let saved;
+  try {
+    saved = await savePdfs(files, user.email ?? "");
+  } catch (e) {
+    return go("/ifo-trip", { error: (e as Error).message });
+  }
+  const [first, ...rest] = saved;
+  await updateTrip(trip.trip_id, { receipt: first.url, receipt_name: first.name, receipt_at: first.at, more_receipts: rest }, "receipt = ''");
+  revalidatePath("/ifo-trip");
+  go("/ifo-trip", { ok: saved.length > 1 ? `${saved.length} items receipts uploaded.` : "Items receipt uploaded." });
+}
+
+/** IFO: more receipts after the first, until they leave the hub. */
+export async function addReceipts(fd: FormData) {
+  const { user, trip } = await ownTrip(field(fd, "id"));
+  if (!trip.receipt || trip.checkins.left_hub || trip.cancel_at) go("/ifo-trip", { error: "Receipts can be added only until you leave the hub." });
+  const files = pickedPdfs(fd, MAX_RECEIPTS - receiptsOf(trip).length);
+  let saved;
+  try {
+    saved = await savePdfs(files, user.email ?? "");
+  } catch (e) {
+    return go("/ifo-trip", { error: (e as Error).message });
+  }
+  const ok = await addMoreReceipts(trip.trip_id, saved);
+  revalidatePath("/ifo-trip");
+  go("/ifo-trip", ok ? { ok: saved.length > 1 ? `${saved.length} more receipts added.` : "Receipt added." } : { error: "Receipts can be added only until you leave the hub." });
 }
 
 /** IFO, steps 2–5: a photo with the phone's location; works out how far off the place is and the next ETA. */
 export async function checkIn(fd: FormData) {
   const { user, trip } = await ownTrip(field(fd, "id"));
   const step = field(fd, "step") as PhotoStep;
-  if (!PHOTO_STEPS.includes(step) || nextStep(trip) !== step) go("/ifo-trip", { error: "Do the steps in order. Refresh the page." });
+  if (!photoStepsOf(trip).includes(step) || nextStep(trip) !== step) go("/ifo-trip", { error: "Do the steps in order. Refresh the page." });
   const lat = Number(field(fd, "lat"));
   const lng = Number(field(fd, "lng"));
   if (!field(fd, "lat") || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180)
@@ -150,8 +277,15 @@ export async function checkIn(fd: FormData) {
   if (step === "left_hub") {
     const hub = await hubPosition(trip.from_city);
     c.away = awayFrom(hub?.pos);
-    const ap = await airportPosition(trip.from_city);
-    await etaRoad(ap?.pos, `${ap?.code ?? trip.from_city} airport`);
+    if (modeOf(trip) === "cab") {
+      // By cab: straight to the other city's hub.
+      const to = await hubPosition(trip.to_city);
+      await etaRoad(to?.pos, `${trip.to_city} hub`);
+      if (to?.rough) c.note = `${trip.to_city} hub address not found; using the city centre.`;
+    } else {
+      const ap = await airportPosition(trip.from_city);
+      await etaRoad(ap?.pos, `${ap?.code ?? trip.from_city} airport`);
+    }
   } else if (step === "airport") {
     const [a, b] = await Promise.all([airportPosition(trip.from_city), airportPosition(trip.to_city)]);
     c.away = awayFrom(a?.pos);

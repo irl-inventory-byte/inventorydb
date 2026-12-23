@@ -1,9 +1,7 @@
 /*
- * THEME. The app's light/dark state is always decided by JS (see layout.tsx's inline script), which
- * sets data-theme="light" or data-theme="dark" on <html> before first paint — from the person's saved
- * choice (ThemeToggle, localStorage key "theme"), or their OS preference the first time they visit.
- * Every theme-aware rule below keys off that attribute alone, not @media (prefers-color-scheme), so an
- * explicit in-app choice always wins even when it disagrees with the OS.
+ * THEME. Decided by JS (layout.tsx's inline script) before first paint: the person's saved choice
+ * (ThemeToggle, localStorage "theme"), else the device's light/dark setting. Every theme-aware rule keys off
+ * data-theme on <html> alone, not @media (prefers-color-scheme), so an in-app choice always wins.
  */
 :root {
   --background: #ffffff;
@@ -419,6 +417,21 @@ html[data-theme="light"] {
   size: A4;
   margin: 8mm;
 }
+/* Phones: the floating Home button becomes a small round icon at the bottom-left so it never covers a page title. */
+@media (max-width: 640px) {
+  .home-button {
+    top: auto !important;
+    right: auto !important;
+    bottom: 14px !important;
+    left: 14px !important;
+    width: 44px !important;
+    height: 44px !important;
+    padding: 0 !important;
+    justify-content: center !important;
+    font-size: 0 !important;
+    gap: 0 !important;
+  }
+}
 /* Floating Home button (HomeButton.tsx): not on printed pages. */
 @media print {
   .home-button {
@@ -469,5 +482,23 @@ html[data-theme="light"] {
 @media (prefers-reduced-motion: reduce) {
   :where(button, [type="submit"], [type="button"], a[role="button"], tbody tr, input, select, textarea) {
     transition: none;
+  }
+}
+
+
+/*
+ * Side space (user 2026-12-22, reference: their 7 Dec screenshot): no body padding, because it showed white
+ * bands beside each page's own background. Each page keeps its original centred column; home/dashboard also
+ * cap it at 84vw so at least 8% of the screen stays empty on each side.
+ */
+/* Laptops (user 2026-12-22: "looks too zoomed"): show the app slightly smaller, the way a wider screen sees it. */
+@media (min-width: 1024px) and (max-width: 1599px) {
+  html {
+    zoom: 0.9;
+  }
+  /* 100vw is measured before the zoom, so it would leave a white strip on the right. */
+  html,
+  body {
+    max-width: none;
   }
 }

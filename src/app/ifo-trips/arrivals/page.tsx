@@ -1,6 +1,7 @@
+import Link from "next/link";
 import { sameCity } from "@/lib/booking-sheet";
 import { requireRole } from "@/lib/authz";
-import { TRIP_ITEMS, mismatches, totalOf, whereNow, type IfoTrip } from "@/lib/ifo-trip";
+import { MODE_LABEL, PHOTO_STEPS, STEP_LABEL, TRIP_ITEMS, isOtherKey, labelOf, mismatches, modeOf, receiptsOf, totalOf, whereNow, type IfoTrip, type TripItem } from "@/lib/ifo-trip";
 import { listTrips } from "@/lib/ifo-trip-store";
 import { one } from "@/lib/labels";
 import { formatIst, istTimestamp } from "@/lib/time";
@@ -10,6 +11,7 @@ import { Chip } from "../../demo-rigs/chips";
 import { confirmArrival } from "../actions";
 import { imCity } from "../city";
 import t from "../trip.module.css";
+import TripFiles from "../TripFiles";
 
 const clock = (ts?: string) =>
   ts ? new Date(Date.parse(ts)).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "";
@@ -19,6 +21,7 @@ function etaText(tr: IfoTrip): string {
   if (tr.checkins.arrived || tr.result || tr.cancel_at) return "—";
   if (tr.checkins.landed?.eta_at) return `~${clock(tr.checkins.landed.eta_at)}`;
   if (tr.checkins.airport?.eta_at) return `lands ~${clock(tr.checkins.airport.eta_at)}`;
+  if (modeOf(tr) === "cab" && tr.checkins.left_hub?.eta_at) return `~${clock(tr.checkins.left_hub.eta_at)}`;
   return "—";
 }
 
@@ -30,7 +33,20 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
   const user = await requireRole("im", "admin");
   const sp = await searchParams;
   const city = user.role === "im" ? await imCity(user.personId ?? "") : "";
-  const all = (await listTrips()).filter((tr) => !tr.cancel_at && (user.role === "admin" || (!!city && sameCity(city, tr.to_city))));
+  const mine = (await listTrips()).filter((tr) => !tr.cancel_at && (user.role === "admin" || (!!city && sameCity(city, tr.to_city))));
+  // Filters (user 2026-12-21): IFO, city (either end of the trip) and travel date, kept in the address.
+  const fIfo = one(sp.ifo) ?? "";
+  const fCity = one(sp.city) ?? "";
+  const fDate = one(sp.date) ?? "";
+  const showPhotos = one(sp.photos) === "1";
+  const ifoOptions = [...new Map(mine.map((tr) => [tr.ifo_id, tr.ifo_name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const cityOptions = [...new Set(mine.flatMap((tr) => [tr.from_city, tr.to_city]))].sort();
+  const all = mine.filter(
+    (tr) => (!fIfo || tr.ifo_id === fIfo) && (!fCity || tr.from_city === fCity || tr.to_city === fCity) && (!fDate || tr.travel_date === fDate),
+  );
+  const link = (q: Record<string, string>) => `/ifo-trips/arrivals?${new URLSearchParams(Object.entries({ city: fCity, ...q }).filter(([, v]) => v))}`;
+  // Clicking an IFO's name shows every photo of their trips on that day.
+  const gallery = showPhotos && fIfo && fDate ? all : [];
   const month = istTimestamp().slice(0, 7);
   const onWay = all.filter((tr) => !tr.checkins.arrived && !tr.result);
   const toCheck = all.filter((tr) => tr.checkins.arrived && !tr.result);
@@ -44,7 +60,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
         <p className={styles.back}>
           <BackLink />
         </p>
-        <h1>IFO arrivals{city ? `: ${city}` : ""}</h1>
+        <h1 id="top">IFO arrivals{city ? `: ${city}` : ""}</h1>
         <p className={styles.muted}>
           {user.role === "admin" ? "IFOs travelling to every city." : "IFOs coming to your hub city."} When one reaches the hub,
           count the items and confirm.
@@ -52,6 +68,107 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
         {user.role === "im" && !city && <p className={t.msgErr}>Your login isn&apos;t linked to an IM with a hub in Manage people, so no city is known.</p>}
         {ok && <p className={t.msgOk}>{ok}</p>}
         {error && <p className={t.msgErr}>{error}</p>}
+
+        <form method="get" className={`${styles.card} ${t.filterBar}`} style={{ marginTop: 8 }}>
+          <label className={t.label}>
+            IFO
+            <select className={t.input} name="ifo" defaultValue={fIfo}>
+              <option value="">All IFOs</option>
+              {ifoOptions.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={t.label}>
+            City
+            <select className={t.input} name="city" defaultValue={fCity}>
+              <option value="">All cities</option>
+              {cityOptions.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+          <label className={t.label}>
+            Date
+            <input className={t.input} type="date" name="date" defaultValue={fDate} />
+          </label>
+          <div className={t.filterButtons}>
+            <button className={t.primary} type="submit">
+              Show
+            </button>
+            {(fIfo || fCity || fDate) && (
+              <Link className={t.light} href="/ifo-trips/arrivals">
+                Clear
+              </Link>
+            )}
+          </div>
+        </form>
+
+        {gallery.length > 0 && (
+          <div className={styles.card} style={{ marginTop: 12 }}>
+            <div className={t.galleryHead}>
+              <h3 className={t.stepTitle}>
+                Photos: {gallery[0].ifo_name} · {fDate}
+              </h3>
+              <Link className={t.light} href={link({ ifo: fIfo, date: fDate })}>
+                Close
+              </Link>
+            </div>
+            {gallery.map((tr) => {
+              const shots: { key: string; label: string; url: string; at?: string }[] = [
+                ...Object.entries(tr.photos ?? {}).map(([k, p]) => ({
+                  key: k,
+                  label: isOtherKey(k) ? "Other items" : `${labelOf(k as TripItem)} (${tr.items[k as TripItem] ?? 0})`,
+                  url: p.url,
+                })),
+                ...PHOTO_STEPS.filter((s) => tr.checkins[s]?.photo).map((s) => ({
+                  key: s,
+                  label: STEP_LABEL[s],
+                  url: tr.checkins[s]!.photo,
+                  at: tr.checkins[s]!.at,
+                })),
+              ];
+              return (
+                <div key={tr.trip_id} style={{ marginTop: 10 }}>
+                  <b>
+                    {tr.from_city} → {tr.to_city}
+                  </b>
+                  <span className={styles.muted}>
+                    {" "}
+                    · {MODE_LABEL[modeOf(tr)]}
+                    {tr.return_of ? " · return" : ""}
+                    {receiptsOf(tr).map((r, i, all) => (
+                      <span key={r.url}>
+                        {" · "}
+                        <a href={r.url} target="_blank" rel="noreferrer">
+                          Items receipt PDF{all.length > 1 ? ` ${i + 1}` : ""}
+                        </a>
+                      </span>
+                    ))}
+                  </span>
+                  {shots.length === 0 ? (
+                    <p className={styles.muted}>No photos uploaded yet.</p>
+                  ) : (
+                    <div className={t.photoGrid}>
+                      {shots.map((x) => (
+                        <a key={x.key} href={x.url} target="_blank" rel="noreferrer" className={t.photoBoxOk}>
+                          <b>
+                            {x.label}
+                            {x.at ? ` · ${clock(x.at)}` : ""}
+                          </b>
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img className={t.bigPhoto} src={x.url} alt={x.label} loading="lazy" />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className={styles.tiles}>
           <div className={styles.tile}>
@@ -87,17 +204,28 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
               )}
               <span className={styles.muted}>
                 Reached {formatIst(tr.checkins.arrived!.at)}
-                {tr.receipt && (
-                  <>
+                {receiptsOf(tr).map((r, i, all) => (
+                  <span key={r.url}>
                     {" · "}
-                    <a href={tr.receipt} target="_blank" rel="noreferrer">
-                      receipt PDF
+                    <a href={r.url} target="_blank" rel="noreferrer">
+                      items receipt PDF{all.length > 1 ? ` ${i + 1}` : ""}
                     </a>
-                  </>
-                )}
+                  </span>
+                ))}
               </span>
             </div>
             {tr.checkins.arrived?.note && <p className={t.warnNote}>{tr.checkins.arrived.note}</p>}
+            {Object.keys(tr.photos ?? {}).length > 0 && (
+              <div className={t.photoGrid}>
+                {Object.entries(tr.photos).map(([k, p]) => (
+                  <a key={k} href={p.url} target="_blank" rel="noreferrer" className={t.photoBoxOk}>
+                    <b>{isOtherKey(k) ? "Other items" : `${labelOf(k as TripItem)} (${tr.items[k as TripItem] ?? 0})`}</b>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img className={t.photo} src={p.url} alt="Item photo from the IFO" />
+                  </a>
+                ))}
+              </div>
+            )}
             <table className={styles.table} style={{ marginTop: 10, maxWidth: 480 }}>
               <thead>
                 <tr>
@@ -133,7 +261,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
 
         <div className={styles.card} style={{ marginTop: 12 }}>
           {all.length === 0 ? (
-            <p className={styles.muted}>No IFO trips to this city yet.</p>
+            <p className={styles.muted}>{mine.length ? "No trips match these filters." : "No IFO trips to this city yet."}</p>
           ) : (
             <div className={styles.tableScroll}>
               <table className={styles.table}>
@@ -155,14 +283,22 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                     return (
                       <tr key={tr.trip_id}>
                         <td>
-                          <strong>{tr.ifo_name}</strong>
+                          <Link className={t.nameLink} href={`${link({ ifo: tr.ifo_id, date: tr.travel_date, photos: "1" })}#top`} title="See all photos of this IFO on this day">
+                            {tr.ifo_name}
+                          </Link>
                         </td>
                         <td>
                           {tr.from_city} → {tr.to_city}
+                          <span className={styles.muted}>
+                            {" "}
+                            · {MODE_LABEL[modeOf(tr)]}
+                            {tr.return_of ? " · return" : ""}
+                          </span>
                         </td>
                         <td>{tr.travel_date}</td>
                         <td>
                           <Chip tone={w.tone}>{w.text}</Chip>
+                          <TripFiles tr={tr} />
                         </td>
                         <td>{etaText(tr)}</td>
                         <td className={styles.num}>{totalOf(tr.items)}</td>

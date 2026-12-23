@@ -2,7 +2,7 @@ import { LATE_AFTER_HOURS, computeDashboard, lastMoveTimes, loadEventFacts, type
 import type { Store } from "./store";
 import { ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { Hub, Item, ItemEvent, Person, Status } from "./schema";
-import { formatIst } from "./time";
+import { formatIst, timeOf } from "./time";
 import { lastEventsFor } from "./event-lookup";
 import { LONG_HELD_DAYS } from "./rsm";
 
@@ -381,4 +381,26 @@ export function buildAttentionReport(items: Item[], facts: AttentionFacts, peopl
   for (const r of delayed) byType.set(r.type, (byType.get(r.type) ?? 0) + 1);
 
   return { attention, delayed, shownDelayed, byType };
+}
+/**
+ * The note to show beside each delayed item: its newest note, but only one written during the item's CURRENT hold
+ * (since its last send / receive). A note from an earlier hold (e.g. "On Field" from 1 Dec on an item sent again on
+ * 20 Dec) is history, not about this delay (user 2026-12-23: "in comment date and time coming wrong"). The full
+ * notes log still lists every note. `notes` must be newest first; `hours` is how long the item has been out.
+ */
+export function currentHoldNotes<N extends { item_id: string; recorded_at: string }>(
+  notes: readonly N[],
+  rows: readonly { id: string; hours: number }[],
+  now: Date,
+): Map<string, N> {
+  // A minute of slack: a note saved in the same minute as the move still counts.
+  const since = new Map(rows.map((r) => [r.id, now.getTime() - r.hours * 3_600_000 - 60_000] as const));
+  const out = new Map<string, N>();
+  for (const note of notes) {
+    const from = since.get(note.item_id);
+    if (from === undefined || out.has(note.item_id)) continue;
+    const at = timeOf(note.recorded_at);
+    if (Number.isFinite(at) && at >= from) out.set(note.item_id, note);
+  }
+  return out;
 }

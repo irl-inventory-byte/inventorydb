@@ -157,13 +157,17 @@ function eventWhere(f: EventFilter, params: unknown[], a: string): string[] {
   if (f.eventIds) add((p) => `${a}.event_id = any(${p})`, list(f.eventIds));
   if (f.actions) add((p) => `${a}.action = any(${p})`, list(f.actions));
   if (f.notActions?.length) add((p) => `not (${a}.action = any(${p}))`, list(f.notActions));
-  if (f.statuses) add((p) => `${a}.status_after = any(${p})`, list(f.statuses));
+  if (f.statuses) one(`${a}.status_after`, f.statuses);
   if (f.people) add((p) => `(${a}.from_id = any(${p}) or ${a}.to_id = any(${p}))`, list(f.people));
   if (f.alsoPeople) add((p) => `(${a}.from_id = any(${p}) or ${a}.to_id = any(${p}))`, list(f.alsoPeople));
   if (f.fromIds) add((p) => `${a}.from_id = any(${p})`, list(f.fromIds));
   if (f.toIds) add((p) => `${a}.to_id = any(${p})`, list(f.toIds));
   if (f.hubs) add((p) => `${a}.hub = any(${p})`, list(f.hubs));
-  if (f.anyHubs) add((p) => `(${a}.hub = any(${p}) or ${a}.from_hub = any(${p}))`, list(f.anyHubs));
+  if (f.anyHubs) {
+    const hubs = list(f.anyHubs);
+    if (hubs.length === 1) add((p) => `(${a}.hub = ${p} or ${a}.from_hub = ${p})`, hubs[0]);
+    else add((p) => `(${a}.hub = any(${p}) or ${a}.from_hub = any(${p}))`, hubs);
+  }
   if (f.recordedBy) one(`lower(${a}.recorded_by)`, f.recordedBy);
   if (f.since !== undefined) add((p) => `${a}.occurred_at >= ${p}`, f.since);
   if (f.until !== undefined) add((p) => `${a}.occurred_at < ${p}`, f.until);
@@ -172,7 +176,10 @@ function eventWhere(f: EventFilter, params: unknown[], a: string): string[] {
 }
 
 export function createPool(connectionString: string): Pool {
-  const pool = new Pool({ connectionString, max: 8, idleTimeoutMillis: 30_000 });
+  // Opening a connection to the database takes ~1 s (TLS), and with a 30 s idle timeout every connection was
+  // closed between the once-a-minute refreshes, so the first queries after any quiet half minute (a person's
+  // next click included) waited for new connections. Keep 2 open always and the rest for 5 minutes.
+  const pool = new Pool({ connectionString, max: 8, min: 2, idleTimeoutMillis: 5 * 60_000 });
   // A connection dropped by the server (restart, failover, idle-in-transaction timeout, pg_terminate_backend)
   // must not crash the process. node-postgres emits 'error' on the client itself, and pg-pool only listens
   // for it while the client is idle in the pool: a checked-out client (a rebuild, fill, repair or long read
@@ -193,7 +200,11 @@ export function createPool(connectionString: string): Pool {
       return await query(text, values);
     } finally {
       const ms = Math.round(performance.now() - started);
-      if (ms > 1000) console.warn(`[postgres] slow query ${ms} ms: ${String(text).replace(/\s+/g, " ").trim().slice(0, 200)}`);
+      if (ms > 1000) {
+        // The start and the end (where / order / limit), so the log shows which read it was.
+        const q = String(text).replace(/\s+/g, " ").trim();
+        console.warn(`[postgres] slow query ${ms} ms: ${q.length > 520 ? `${q.slice(0, 120)} … ${q.slice(-400)}` : q}`);
+      }
     }
   }) as typeof pool.query;
   return pool;
@@ -500,6 +511,20 @@ export class PostgresBackend implements TableBackend {
     return { rows, maxSeq };
   }
 
+  /**
+   * Postgres's own running insert/update/delete counts per table (pg_stat_user_tables): one tiny query for
+   * every table, so the kept copies are only downloaded again when their table really changed. The counts
+   * reach this view within a few seconds of a commit and start again from zero after a database restart
+   * (a changed number either way, so the copy is just read again).
+   */
+  async changeMarks(): Promise<Map<string, string>> {
+    const res = await this.pool.query<{ t: string; m: string }>(
+      "select relname as t, (n_tup_ins + n_tup_upd + n_tup_del)::text as m from pg_stat_user_tables where schemaname = 'public' and relname = any($1)",
+      [tabs],
+    );
+    return new Map(res.rows.map((r) => [r.t, r.m]));
+  }
+
   async readAll(tab: TabName): Promise<Row[]> {
     // The events table is far too big to read whole (5 lakh rows a day). Use queryEvents / countEvents /
     // latestPerItem instead; reading it all is a bug, so it fails loudly.
@@ -587,6 +612,32 @@ export class PostgresBackend implements TableBackend {
       : ` order by e._seq${q.newestFirst ? " desc" : ""}`;
     if (q.limit !== undefined) tail += ` limit ${Math.max(0, Math.floor(q.limit))}`;
     if (q.offset) tail += ` offset ${Math.max(0, Math.floor(q.offset))}`;
+    // A hub's newest movements ("to or from these hubs", newest first, one page): the OR hides the per-hub
+    // time indexes, so a quiet hub scanned the whole table backwards. Read the newest page of each side on its
+    // own index, then merge (user 2026-12-21: site slow).
+    if (q.anyHubs?.length && timeCol === "occurred_at" && q.newestFirst && q.limit !== undefined && !q.offset) {
+      const n = Math.max(0, Math.floor(q.limit));
+      const sides = ["hub", "from_hub"].map((col) => {
+        const p2: unknown[] = [];
+        const w = eventWhere({ ...q, anyHubs: undefined }, p2, "e");
+        const hubs = [...new Set(q.anyHubs!)];
+        p2.push(hubs.length === 1 ? hubs[0] : hubs);
+        w.push(hubs.length === 1 ? `e.${col} = $${p2.length}` : `e.${col} = any($${p2.length})`);
+        return { w, p2 };
+      });
+      // One parameter list: renumber the second side's placeholders after the first's.
+      const shift = sides[0].p2.length;
+      const second = sides[1].w.map((c) => c.replace(/\$(\d+)/g, (_, d) => `$${Number(d) + shift}`));
+      const page = (w: string[]) => `(select ${EVENT_COLS}, e._seq as _s from events e${whereSql(w)} order by e.occurred_at desc, e._seq limit ${n})`;
+      const sql =
+        `select distinct on (u.occurred_at, u._s) u.* from (${page(sides[0].w)} union all ${page(second)}) u ` +
+        `order by u.occurred_at desc, u._s limit ${n}`;
+      const res = await this.pool.query(sql, [...sides[0].p2, ...sides[1].p2]);
+      return res.rows.map((r: Record<string, unknown>) => {
+        delete r._s;
+        return this.toRow("events", r);
+      });
+    }
     const res = await this.pool.query(`select ${EVENT_COLS} from events e${whereSql(where)}${tail}`, params);
     return res.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
   }

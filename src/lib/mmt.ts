@@ -222,9 +222,39 @@ export function sectorOf(r: Pick<MmtRow, "from" | "to">): string {
   return `${shortCity(from)} - ${shortCity(to)} (Inter-City)`;
 }
 
-/** Bookings dated from..to (inclusive, YYYY-MM-DD), optionally for one booking-desk person. */
-export function filterMmt(rows: MmtRow[], from: string, to: string, by = "", role = ""): MmtRow[] {
-  return rows.filter((r) => r.date >= from && r.date <= to && (!by || r.by === by) && (!role || r.roles.includes(role)));
+/**
+ * Whether a City / Sector belongs in the City filter (user 2026-12-21: only active cities). A city counts
+ * when an active hub is in it; an inter-city sector when both its cities do. `same` compares city names.
+ */
+export function isActiveSector(sector: string, active: string[], same: (a: string, b: string) => boolean): boolean {
+  const names = sector.replace(/\s*\(Inter-City\)$/, "").split(" - ").map((x) => x.replace(/\s*\([^)]*\)$/, "").trim());
+  return names.every((n) => active.some((c) => same(c, n)));
+}
+
+/** Payment method filter on the report (user, 2026-12-21). */
+export const PAY_FILTERS: [PayKind, string][] = [
+  ["wallet", "MMT Wallet"],
+  ["card", "Card"],
+  ["other", "Other"],
+];
+export const isKind = (v: string): v is MmtKind => KINDS.some(([k]) => k === v);
+export const isPay = (v: string): v is PayKind => PAY_FILTERS.some(([k]) => k === v);
+
+/**
+ * Bookings dated from..to (inclusive, YYYY-MM-DD), optionally for one booking-desk person, one traveller role,
+ * one mode of transport (expense type), one payment method and one City / Sector (as sectorOf names it).
+ */
+export function filterMmt(rows: MmtRow[], from: string, to: string, by = "", role = "", mode = "", pay = "", city = ""): MmtRow[] {
+  return rows.filter(
+    (r) =>
+      r.date >= from &&
+      r.date <= to &&
+      (!by || r.by === by) &&
+      (!role || r.roles.includes(role)) &&
+      (!mode || kindOf(r) === mode) &&
+      (!pay || payOf(r.paid) === pay) &&
+      (!city || sectorOf(r) === city),
+  );
 }
 
 export const sumOf = (rows: MmtRow[]) => rows.reduce((s, r) => s + r.amount, 0);

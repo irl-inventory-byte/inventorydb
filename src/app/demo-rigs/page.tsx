@@ -4,7 +4,18 @@ import { requireRole } from "@/lib/authz";
 import { VIEW_ROLES, storeFor } from "@/lib/access";
 import { demoRigsExcelHref } from "@/lib/demo-rigs-excel";
 import { one } from "@/lib/labels";
-import { LONG_HELD_DAYS, canManageDemoRigs, cleanDemoRigFilters, filterDemoRigs, loadDemoRigRows } from "@/lib/rsm";
+import {
+  DEMO_RIG_QC_FILTERS,
+  DEMO_RIG_QC_LABELS,
+  DEMO_RIG_STATE_FILTERS,
+  DEMO_RIG_STATE_LABELS,
+  LONG_HELD_DAYS,
+  canManageDemoRigs,
+  cleanDemoRigFilters,
+  filterDemoRigs,
+  ignoredDemoRigFilterNote,
+  loadDemoRigRows,
+} from "@/lib/rsm";
 import { formatIst } from "@/lib/time";
 import styles from "../dashboard/dashboard.module.css";
 import BackLink from "../BackLink";
@@ -26,14 +37,18 @@ export default async function DemoRigsPage({
   if (!canManageDemoRigs(user, people)) redirect("/?denied=1");
 
   const sp = await searchParams;
-  // An unknown state or QC value (old or mistyped link) is ignored here and in the Excel, and named below.
-  const { filters, ignored } = cleanDemoRigFilters({
-    rsm: one(sp.rsm),
-    city: one(sp.city),
-    state: one(sp.state),
-    qc: one(sp.qc),
-    q: one(sp.q),
-  });
+  // An unknown state or QC value, or an RSM or city no demo rig has (old or mistyped link), is ignored here
+  // and in the Excel, and named below.
+  const { filters, ignored } = cleanDemoRigFilters(
+    {
+      rsm: one(sp.rsm),
+      city: one(sp.city),
+      state: one(sp.state),
+      qc: one(sp.qc),
+      q: one(sp.q),
+    },
+    all,
+  );
   const rows = filterDemoRigs(all, filters);
 
   const withRsm = all.filter((r) => r.state === "with").length;
@@ -93,16 +108,19 @@ export default async function DemoRigsPage({
           </select>
           <select name="state" defaultValue={filters.state} aria-label="State">
             <option value="">All states</option>
-            <option value="with">With RSM</option>
-            <option value="on_way">On the way</option>
-            <option value="long">Over {LONG_HELD_DAYS} days</option>
+            {DEMO_RIG_STATE_FILTERS.map((v) => (
+              <option key={v} value={v}>
+                {DEMO_RIG_STATE_LABELS[v]}
+              </option>
+            ))}
           </select>
           <select name="qc" defaultValue={filters.qc} aria-label="QC result">
             <option value="">All QC results</option>
-            <option value="pass">QC passed</option>
-            <option value="repaired">RTD</option>
-            <option value="fail">QC failed</option>
-            <option value="qc_pending">QC pending</option>
+            {DEMO_RIG_QC_FILTERS.map((v) => (
+              <option key={v} value={v}>
+                {DEMO_RIG_QC_LABELS[v]}
+              </option>
+            ))}
           </select>
           <input
             name="q"
@@ -124,8 +142,7 @@ export default async function DemoRigsPage({
           <p className={styles.muted} role="status" style={{ marginTop: 8 }}>
             {ignored.map(({ key, value }) => (
               <span key={key} style={{ display: "block" }}>
-                Ignored unknown {key === "qc" ? "QC result" : "state"} filter “{value}”: showing all{" "}
-                {key === "qc" ? "QC results" : "states"}.
+                {ignoredDemoRigFilterNote({ key, value })}
               </span>
             ))}
           </p>

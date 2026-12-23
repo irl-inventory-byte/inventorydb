@@ -10,6 +10,9 @@ import styles from "../dashboard.module.css";
 import BackLink from "../BackLink";
 import { n } from "../charts";
 import { lastEventsFor } from "@/lib/event-lookup";
+import Pager, { pageOf } from "../../Pager";
+
+type Params = Record<string, string | string[] | undefined>;
 
 const TYPE_LABELS: Record<string, string> = {
   sd_card: "SD cards",
@@ -360,17 +363,17 @@ export default async function EventsPage({
             <>
               {foIfoNotReceived.length > 0 && (
                 <>
-                  <h3 style={{ margin: "6px 0 0", fontSize: "0.95rem" }}>With FO / IFO ({foIfoNotReceived.length})</h3>
+                  <h3 id="fo-not-received" style={{ margin: "6px 0 0", fontSize: "0.95rem" }}>With FO / IFO ({foIfoNotReceived.length})</h3>
                   <p className={styles.muted} style={{ margin: "2px 0 0", fontSize: "0.82rem" }}>
                     Longest-out first — mobile number and base hub included so they're easy to chase.
                   </p>
-                  <NotReceivedTable rows={foIfoNotReceived} showContact personHref={personHref} />
+                  <NotReceivedTable rows={foIfoNotReceived} showContact personHref={personHref} sp={sp} param="fpage" anchor="fo-not-received" />
                 </>
               )}
               {otherNotReceived.length > 0 && (
                 <>
-                  <h3 style={{ margin: "14px 0 0", fontSize: "0.95rem" }}>Everyone else ({otherNotReceived.length})</h3>
-                  <NotReceivedTable rows={otherNotReceived} personHref={personHref} />
+                  <h3 id="other-not-received" style={{ margin: "14px 0 0", fontSize: "0.95rem" }}>Everyone else ({otherNotReceived.length})</h3>
+                  <NotReceivedTable rows={otherNotReceived} personHref={personHref} sp={sp} param="opage" anchor="other-not-received" />
                 </>
               )}
             </>
@@ -382,15 +385,26 @@ export default async function EventsPage({
 }
 
 function NotReceivedTable({
-  rows,
+  rows: allRows,
   showContact = false,
   personHref,
+  sp,
+  param,
+  anchor,
 }: {
   rows: NotReceivedRow[];
   showContact?: boolean;
   personHref?: (personId: string) => string;
+  sp: Params;
+  param: string;
+  anchor: string;
 }) {
+  // One page of rows at a time (the full list made this page ~2.6 MB).
+  const pg = pageOf(allRows, sp[param], 100);
+  const rows = pg.rows;
   return (
+    <>
+    <Pager path="/dashboard/events" params={sp} param={param} anchor={anchor} page={pg.page} pages={pg.pages} start={pg.start} shown={rows.length} total={pg.total} />
     <div className={styles.tableScroll} style={{ marginTop: 8 }}>
       <table className={styles.table}>
         <thead>
@@ -449,5 +463,6 @@ function NotReceivedTable({
         </tbody>
       </table>
     </div>
+    </>
   );
 }

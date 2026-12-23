@@ -14,7 +14,8 @@ const MAX_DEST_PER_CALL = 25;
 const TIMEOUT_MS = 15_000;
 
 export type Place = { latLng: [number, number] } | { address: string };
-export type RouteResult = { minutes: number; km: number } | { error: string };
+/** `rough`: the full address wasn't on the map, so the time is to its area / pin code / street instead. */
+export type RouteResult = { minutes: number; km: number; rough?: boolean } | { error: string };
 
 export function hasMapsKey() {
   return Boolean(process.env.GOOGLE_MAPS_API_KEY);
@@ -167,6 +168,20 @@ let lastLookup = 0;
 const PHOTON = "https://photon.komoot.io/api/";
 /** Photon refused or failed: skip it until then (ms), so each address goes straight to Nominatim. */
 let photonDownUntil = 0;
+let photonFails = 0;
+/** At most 2 Photon requests at a time, about 4 a second, so a big sheet doesn't get refused. */
+let photonBusy = 0;
+let photonLast = 0;
+async function photonTurn<T>(fn: () => Promise<T>): Promise<T> {
+  while (photonBusy >= 2 || Date.now() - photonLast < 250) await new Promise((r) => setTimeout(r, 60));
+  photonBusy++;
+  photonLast = Date.now();
+  try {
+    return await fn();
+  } finally {
+    photonBusy--;
+  }
+}
 
 /**
  * Address lookups are also kept in the database (table geo_cache), so a business address is looked up on
@@ -202,51 +217,79 @@ function remember(k: string, hit: [number, number] | null) {
   toDb(k, hit);
 }
 
+/** Straight-line km between two [lat, lng] points. */
+function kmApart(a: [number, number], b: [number, number]): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const h = Math.sin(rad(b[0] - a[0]) / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(rad(b[1] - a[1]) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+/** A business is never further than this from its city hub; a hit further away is another place with the same name. */
+export const NEAR_KM = 45;
+
 /**
  * A plain address → position. Photon (OpenStreetMap data, no strict rate limit) first, several at a time;
  * Nominatim (one a second) only when Photon fails. Results are kept, so a re-upload is instant.
+ * With `near` (the city hub, user 2026-12-21: too many "not found"), the search looks around the hub first,
+ * fuzzy names are allowed, and only a hit within NEAR_KM of it counts (no same-name place in another state).
  */
-async function geocode(address: string): Promise<[number, number] | null | "error"> {
-  const k = address.trim().toLowerCase();
+async function geocode(address: string, near?: [number, number]): Promise<[number, number] | null | "error"> {
+  const base = address.trim().toLowerCase();
+  const k = near ? `${base} @${near[0].toFixed(1)},${near[1].toFixed(1)}` : base;
   if (geocoded.has(k)) return geocoded.get(k)!;
   const kept = await fromDb(k);
   if (kept !== undefined) {
     geocoded.set(k, kept);
     return kept;
   }
-  if (Date.now() < photonDownUntil) return nominatim(address, k);
-  try {
-    // Biased towards India (lat/lon of its middle); India-only results kept.
-    const url = `${PHOTON}?${new URLSearchParams({ q: address, limit: "3", lang: "en", lat: "20.6", lon: "78.9" })}`;
-    const res = await fetch(url, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(8000) });
-    if (res.ok) {
-      const data = (await res.json()) as { features?: { geometry?: { coordinates?: [number, number] }; properties?: { countrycode?: string } }[] };
-      const f = (data.features ?? []).find((x) => (x.properties?.countrycode ?? "IN").toUpperCase() === "IN" && x.geometry?.coordinates);
-      const hit = f ? ([f.geometry!.coordinates![1], f.geometry!.coordinates![0]] as [number, number]) : null;
-      remember(k, hit);
-      return hit;
+  if (Date.now() < photonDownUntil) return nominatim(address, k, near);
+  // Biased towards the hub (else the middle of India); India-only results kept.
+  const url = `${PHOTON}?${new URLSearchParams({ q: address, limit: near ? "6" : "3", lat: String(near?.[0] ?? 20.6), lon: String(near?.[1] ?? 78.9) })}`;
+  // A busy moment (429, slow answer) is tried again once; Photon is skipped for 10 min only after 3 failures in a row.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await photonTurn(() => fetch(url, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(8000) }));
+      if (res.ok) {
+        photonFails = 0;
+        const data = (await res.json()) as { features?: { geometry?: { coordinates?: [number, number] }; properties?: { countrycode?: string } }[] };
+        const f = (data.features ?? []).find((x) => {
+          const c = x.geometry?.coordinates;
+          if (!c || (x.properties?.countrycode ?? "IN").toUpperCase() !== "IN") return false;
+          return !near || kmApart(near, [c[1], c[0]]) <= NEAR_KM;
+        });
+        const hit = f ? ([f.geometry!.coordinates![1], f.geometry!.coordinates![0]] as [number, number]) : null;
+        remember(k, hit);
+        return hit;
+      }
+      console.error("[route-time] photon", res.status);
+    } catch (e) {
+      console.error("[route-time] photon", (e as Error).name);
     }
-    photonDownUntil = Date.now() + 10 * 60_000;
-  } catch {
-    photonDownUntil = Date.now() + 10 * 60_000;
+    await new Promise((r) => setTimeout(r, 1500));
   }
-  return nominatim(address, k);
+  if (++photonFails >= 3) photonDownUntil = Date.now() + 10 * 60_000;
+  return nominatim(address, k, near);
 }
 
 /** A plain address → position, via Nominatim (India only, at most one lookup a second, results kept). */
 let nominatimQueue: Promise<unknown> = Promise.resolve();
-async function nominatim(address: string, k: string): Promise<[number, number] | null | "error"> {
+async function nominatim(address: string, k: string, near?: [number, number]): Promise<[number, number] | null | "error"> {
   // One at a time, even when called from several lookups at once.
-  const turn = nominatimQueue.then(() => nominatimNow(address, k));
+  const turn = nominatimQueue.then(() => nominatimNow(address, k, near));
   nominatimQueue = turn.catch(() => undefined);
   return turn;
 }
-async function nominatimNow(address: string, k: string): Promise<[number, number] | null | "error"> {
+async function nominatimNow(address: string, k: string, near?: [number, number]): Promise<[number, number] | null | "error"> {
   const wait = lastLookup + 1100 - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   lastLookup = Date.now();
   try {
-    const url = `${NOMINATIM}?${new URLSearchParams({ q: address, format: "json", limit: "1", countrycodes: "in" })}`;
+    const q: Record<string, string> = { q: address, format: "json", limit: "1", countrycodes: "in" };
+    if (near) {
+      // Only inside a box around the hub (about ±45 km).
+      q.viewbox = `${near[1] - 0.4},${near[0] + 0.4},${near[1] + 0.4},${near[0] - 0.4}`;
+      q.bounded = "1";
+    }
+    const url = `${NOMINATIM}?${new URLSearchParams(q)}`;
     const res = await fetch(url, { headers: { "User-Agent": USER_AGENT, "Accept-Language": "en" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (!res.ok) {
       console.error("[route-time] address lookup error", res.status);
@@ -262,46 +305,75 @@ async function nominatimNow(address: string, k: string): Promise<[number, number
 }
 
 /** A plain address → position (free lookup, kept in memory), or undefined when it can't be found. */
-export async function locate(address: string): Promise<[number, number] | undefined> {
-  const found = await geocodeLoose(address);
-  return found && found !== "error" ? found : undefined;
+export async function locate(address: string, near?: [number, number]): Promise<[number, number] | undefined> {
+  const found = await geocodeLoose(address, near);
+  return found && found !== "error" ? found.at : undefined;
 }
+
+/** Words that never help find a place (states, country, filler); a part made only of these is skipped. */
+const NOISE = /\b(india|karnataka|maharashtra|madhya pradesh|telangana|tamil nadu|kerala|post|taluk|district|dist|landmark|near|opp|opposite|behind|beside|next to|shop|no|plot|floor|flat|door|ground|first|second|1st|2nd|3rd|[0-9]+(st|nd|rd|th)?)\b/gi;
+const cleanPart = (p: string) => p.replace(/landmark\s*:/gi, " ").replace(/\b(near|opp\.?|opposite|behind|beside|next to)\b/gi, " ").replace(/\b(shop|plot|door|flat)\s*(no\.?)?\s*[a-z]?-?[0-9]+[a-z]?\b/gi, " ").replace(/\s+/g, " ").trim();
+const useful = (p: string) => p.replace(NOISE, " ").replace(/[^a-z]/gi, "").length >= 4;
 
 /**
  * Like geocode, but when the full address isn't on the free map (long shop/street lines often aren't),
- * tries what follows it: each comma-separated tail (area, landmark, pin code, city), then the 6-digit
- * pin code with the city. Only gives up when none of those is found.
+ * tries what follows it: the 6-digit pin code with the city, the last 2 and 3 comma parts, and then (with a
+ * hub to search around) each useful part on its own with the city ("Begur, Bangalore"), so a business is
+ * at least placed in its area. Only gives up when none of those is found.
  */
-async function geocodeLoose(address: string): Promise<[number, number] | null | "error"> {
-  const first = await geocode(address);
-  if (first && first !== "error") return first;
-  const parts = address.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean);
-  // At most three more lookups (the free map allows about one a second): the pin code with the city
-  // (shared by many rows, so usually already known), then the area + city, then the street + area + city.
+async function geocodeLoose(address: string, near?: [number, number]): Promise<{ at: [number, number]; rough: boolean } | null | "error"> {
+  const first = await geocode(address, near);
+  if (first && first !== "error") return { at: first, rough: false };
+  const parts = address.split(/[,\n]+/).map((x) => cleanPart(x.trim())).filter(Boolean);
   const tries: string[] = [];
   const pin = /\b([1-9][0-9]{2})\s?([0-9]{3})\b/.exec(address);
   const last = (parts[parts.length - 1] ?? "").replace(/\b[1-9][0-9]{2}\s?[0-9]{3}\b/, "").trim();
   if (pin) tries.push(`${pin[1]}${pin[2]}${last ? `, ${last}` : ""}`);
   for (const n of [2, 3]) if (parts.length > n) tries.push(parts.slice(-n).join(", "));
+  if (near) {
+    // Each part on its own, most specific first (the last part is the city). Fuzzy matching near the hub
+    // finds misspelt areas too ("kolchikamla mulki" → Kolachikambala).
+    for (const p of parts.slice(0, -1)) if (useful(p)) tries.push(p);
+    // A long part with no commas ("shop no a25 near sbi branch awadhpuri bhopal"): pairs of words from the
+    // end, without the city word, so the area name inside it is tried ("awadhpuri", "danish nagar").
+    const city = (parts.length > 1 ? parts[parts.length - 1] : "").toLowerCase();
+    for (const p of parts.length > 1 ? parts.slice(0, -1) : parts) {
+      const words = p.split(/\s+/).filter((w) => w.toLowerCase() !== city && !/^(bangalore|bengaluru|bhopal|pune|indore|mangalore|mangaluru|hyderabad|nagpur|kolhapur|india)$/i.test(w));
+      if (words.length < 3) continue;
+      for (let e = words.length; e >= 2; e--) {
+        const pair = words.slice(e - 2, e).join(" ");
+        if (useful(pair)) tries.push(pair);
+      }
+      if (useful(words[words.length - 1])) tries.push(words[words.length - 1]);
+    }
+  }
   let error = first === "error";
-  for (const t of [...new Set(tries)]) {
+  // At most 10 more lookups per address (Photon is quick; Nominatim, if Photon is down, takes a second each).
+  for (const t of [...new Set(tries)].slice(0, 10)) {
     if (t.replace(/[^a-z]/gi, "").length < 3 && !/[0-9]{6}/.test(t)) continue;
-    const found = await geocode(/india/i.test(t) ? t : `${t}, India`);
+    const found = await geocode(near || /india/i.test(t) ? t : `${t}, India`, near);
     if (found === "error") error = true;
-    else if (found) return found;
+    else if (found) return { at: found, rough: true };
   }
   return error ? "error" : null;
 }
 
+/** Shown when nothing of the address is on the map; the row can still be booked with a time typed by hand. */
+export const NOT_FOUND = "Address not on the map: type the FO reporting time, or put a lat, long or Maps link in the sheet.";
+
+export const LOOKUP_DOWN = "The free map didn't answer for this address: upload again in a minute, or type the FO reporting time.";
+
 async function freeRoadTimes(hub: [number, number], places: Place[]): Promise<RouteResult[]> {
   const out: RouteResult[] = places.map(() => ({ error: "No road route found." }));
   // Addresses are looked up several at a time; positions need no lookup.
+  const rough = new Set<number>();
   const points = await mapLimit(places, 6, async (p, i): Promise<[number, number] | undefined> => {
     if ("latLng" in p) return p.latLng;
-    const found = await geocodeLoose(p.address);
-    if (found === "error") out[i] = { error: "Could not look up this address right now. Try again, or use a lat, long or Maps link." };
-    else if (!found) out[i] = { error: "Could not find this address on the map. Use a lat, long or Maps link." };
-    return found && found !== "error" ? found : undefined;
+    const found = await geocodeLoose(p.address, hub);
+    if (found === "error") out[i] = { error: LOOKUP_DOWN };
+    else if (!found) out[i] = { error: NOT_FOUND };
+    if (found && found !== "error" && found.rough) rough.add(i);
+    return found && found !== "error" ? found.at : undefined;
   });
   const known = points.map((pt, i) => (pt ? i : -1)).filter((i) => i >= 0);
   for (let start = 0; start < known.length; start += OSRM_MAX_DEST) {
@@ -321,7 +393,7 @@ async function freeRoadTimes(hub: [number, number], places: Place[]): Promise<Ro
         const sec = data.durations![0][j + 1];
         const m = data.distances?.[0][j + 1];
         if (sec == null) return;
-        out[i] = { minutes: Math.ceil(sec / 60), km: Math.round((m ?? 0) / 100) / 10 };
+        out[i] = { minutes: Math.ceil(sec / 60), km: Math.round((m ?? 0) / 100) / 10, ...(rough.has(i) ? { rough: true } : {}) };
       });
     } catch (e) {
       const msg = e instanceof Error && e.name === "TimeoutError" ? "The free map service took too long to answer." : "Could not reach the free map service.";

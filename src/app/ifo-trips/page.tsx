@@ -1,7 +1,17 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/authz";
-import { TRIP_ITEMS, canManageIfoTrips, hoursText, ifoTurns, timeText, totalOf, whereNow } from "@/lib/ifo-trip";
+import {
+  MODE_LABEL,
+  TRIP_ITEMS,
+  canManageIfoTrips,
+  hoursText,
+  ifoTurns,
+  modeOf,
+  timeText,
+  totalOf,
+  whereNow,
+} from "@/lib/ifo-trip";
 import { activeTripsForTurns, listTrips } from "@/lib/ifo-trip-store";
 import { one } from "@/lib/labels";
 import { getStore } from "@/lib/store";
@@ -9,7 +19,10 @@ import { formatIst, istTimestamp } from "@/lib/time";
 import BackLink from "../BackLink";
 import styles from "../dashboard/dashboard.module.css";
 import { Chip } from "../demo-rigs/chips";
-import { cancelTrip, createTrip } from "./actions";
+import { addReturn, cancelTrip, createTrip } from "./actions";
+import TripFiles from "./TripFiles";
+import WhenInputs from "./WhenInputs";
+import ReturnMode from "./ReturnMode";
 import { hubCities } from "./city";
 import t from "./trip.module.css";
 
@@ -27,6 +40,8 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
   const picked = one(sp.ifo);
   const pickedId = ifos.some((p) => p.person_id === picked) ? picked! : "";
   const today = istTimestamp().slice(0, 10);
+  // Going trips that already have a (not cancelled) return: no "Add return" button.
+  const withReturn = new Set(trips.filter((x) => x.return_of && !x.cancel_at).map((x) => x.return_of));
   const ok = one(sp.ok);
   const error = one(sp.error);
 
@@ -136,13 +151,13 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                 ))}
               </select>
             </label>
+            <WhenInputs dateName="date" timeName="time" dateLabel="Travel date" timeLabel="Timing (leave the hub at)" required defaultDate={today} />
             <label className={t.label}>
-              Travel date
-              <input className={t.input} type="date" name="date" required defaultValue={today} />
-            </label>
-            <label className={t.label}>
-              Timing (leave the hub at)
-              <input className={t.input} type="time" name="time" required />
+              Travel by
+              <select className={t.input} name="mode" defaultValue="flight">
+                <option value="flight">Flight (cab to airport, flight, cab to hub)</option>
+                <option value="cab">Cab only (hub to hub by road)</option>
+              </select>
             </label>
           </div>
           {ifos.length === 0 && <p className={t.warnNote}>No active IFOs in Manage people yet.</p>}
@@ -164,6 +179,36 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
               ))}
             </tbody>
           </table>
+          <div className={t.returnBox}>
+            <label className={t.returnTick}>
+              <input type="checkbox" name="ret" /> Add the return trip (back to the starting city, usually Bangalore)
+            </label>
+            <p className={styles.muted}>Return ticket not booked yet? Leave this unticked and use &ldquo;Add return&rdquo; on the trip in the list below later.</p>
+            <p className={styles.muted}>Same steps as going: item photos, receipt, check-ins; the IM of the starting city counts the items.</p>
+            <div className={t.form}>
+              <WhenInputs dateName="ret_date" timeName="ret_time" dateLabel="Return date" timeLabel="Return timing (leave the hub at)" defaultDate={today} afterDate="date" afterTime="time" />
+              <ReturnMode />
+            </div>
+            <table className={styles.table} style={{ marginTop: 10, maxWidth: 420 }}>
+              <thead>
+                <tr>
+                  <th scope="col">Item coming back</th>
+                  <th scope="col">How many</th>
+                </tr>
+              </thead>
+              <tbody>
+                {TRIP_ITEMS.map(([k, l]) => (
+                  <tr key={k}>
+                    <td>{l}</td>
+                    <td>
+                      <input className={`${t.input} ${t.num}`} type="number" name={`r_${k}`} min={0} max={999} step={1} placeholder="0" aria-label={`${l} coming back`} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className={t.rule}>Leave all return counts empty to use the same items as going. Only saved when the box above is ticked.</p>
+          </div>
           <div style={{ marginTop: 12 }}>
             <button className={t.primary} type="submit">
               Create trip
@@ -184,6 +229,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                     <th scope="col">Route</th>
                     <th scope="col">Date</th>
                     <th scope="col">Timing</th>
+                    <th scope="col">By</th>
                     <th scope="col" className={styles.num}>Items</th>
                     <th scope="col">Where now</th>
                     <th scope="col">Created</th>
@@ -200,18 +246,58 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                         </td>
                         <td>
                           {tr.from_city} → {tr.to_city}
+                          {tr.return_of && <span className={styles.muted}> · return</span>}
                         </td>
                         <td>{tr.travel_date}</td>
                         <td>{timeText(tr.travel_time) || "—"}</td>
+                        <td>{MODE_LABEL[modeOf(tr)]}</td>
                         <td className={styles.num}>{totalOf(tr.items)}</td>
                         <td>
                           <Chip tone={w.tone}>{w.text}</Chip>
+                          <TripFiles tr={tr} />
                         </td>
                         <td>
                           {formatIst(tr.created_at)}
                           <span className={styles.muted}> · {tr.created_by}</span>
                         </td>
                         <td>
+                          {!tr.return_of && !tr.cancel_at && !withReturn.has(tr.trip_id) && (
+                            <details className={t.addReturn}>
+                              <summary className={t.light}>Add return</summary>
+                              <form action={addReturn} className={t.addReturnForm}>
+                                <input type="hidden" name="id" value={tr.trip_id} />
+                                <input type="hidden" name="going_date" value={tr.travel_date} />
+                                <input type="hidden" name="going_time" value={tr.travel_time} />
+                                <strong>
+                                  Return: {tr.to_city} → {tr.from_city}
+                                </strong>
+                                <WhenInputs dateName="ret_date" timeName="ret_time" dateLabel="Return date" timeLabel="Leave the hub at" required defaultDate={tr.travel_date > today ? tr.travel_date : today} afterDate="going_date" afterTime="going_time" />
+                                <label className={t.label}>
+                                  Return by
+                                  {modeOf(tr) === "cab" ? (
+                                    <select className={t.input} name="ret_mode" defaultValue="cab">
+                                      <option value="cab">Cab only (going by cab)</option>
+                                    </select>
+                                  ) : (
+                                    <select className={t.input} name="ret_mode" defaultValue="flight">
+                                      <option value="flight">Flight</option>
+                                      <option value="cab">Cab only</option>
+                                    </select>
+                                  )}
+                                </label>
+                                <span className={styles.muted}>Items coming back (blank = same as going)</span>
+                                {TRIP_ITEMS.map(([k, l]) => (
+                                  <label key={k} className={t.inlineCount}>
+                                    {l}
+                                    <input className={`${t.input} ${t.num}`} type="number" name={`r_${k}`} min={0} max={999} step={1} placeholder={String(tr.items?.[k as keyof typeof tr.items] ?? 0)} aria-label={`${l} coming back`} />
+                                  </label>
+                                ))}
+                                <button className={t.primary} type="submit">
+                                  Add return trip
+                                </button>
+                              </form>
+                            </details>
+                          )}
                           {!tr.cancel_at && !tr.result && (
                             <form action={cancelTrip}>
                               <input type="hidden" name="id" value={tr.trip_id} />

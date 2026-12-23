@@ -6,7 +6,7 @@ import type { DelayNote } from "@/lib/schema";
 import { storeForAll } from "@/lib/access";
 import { getStore } from "@/lib/store";
 import { formatIst } from "@/lib/time";
-import { loadAttentionFacts, buildAttentionReport, filterDelayed, filterOptions, howLong, TYPE_NAME, type AttentionFilters } from "@/lib/attention";
+import { currentHoldNotes, loadAttentionFacts, buildAttentionReport, filterDelayed, filterOptions, howLong, TYPE_NAME, type AttentionFilters } from "@/lib/attention";
 import { one } from "@/lib/labels";
 import Pager, { pageOf } from "../Pager";
 import { addDelayNote, deleteDelayNote } from "../dashboard/actions";
@@ -53,11 +53,11 @@ export default async function AttentionPage({
   // Latest note per item_id — delayNoteLog is already newest-first, so the first one seen per item wins.
   // Only one page of the notes log is sent to the browser (it had 1,000+ rows).
   const notesPage = pageOf(delayNoteLog, sp.dnpage, 50);
-  const latestNoteByItem = new Map<string, (typeof delayNoteLog)[number]>();
-  for (const note of delayNoteLog) if (!latestNoteByItem.has(note.item_id)) latestNoteByItem.set(note.item_id, note);
 
   const now = new Date();
   const { shownDelayed: allDelayed, byType: byTypeAll, delayed: allFlat } = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
+  // Only notes from each item's current hold (an older note belongs to an earlier send).
+  const latestNoteByItem = currentHoldNotes(delayNoteLog, allFlat, now);
 
   // Each shownDelayed row is several real items grouped together (same type/person/role/city/sentBy/
   // sentOn/issue, collapsed to one row with a Count) — g.key is exactly that grouping key, so this
@@ -78,6 +78,8 @@ export default async function AttentionPage({
     `/inventory/${encodeURIComponent(id)}${typeKey.has(type) ? `?type=${typeKey.get(type)}` : ""}`;
 
   const shownDelayed = filterDelayed(allDelayed, filters);
+  // Only one page of rows goes to the browser (the full table was ~3 MB); counts above still use every row.
+  const rowsPage = pageOf(shownDelayed, sp.apage, 100);
   const byType = new Map<string, number>();
   for (const g of shownDelayed) byType.set(g.type, (byType.get(g.type) ?? 0) + g.count);
   const total = [...byType.values()].reduce((sum, n) => sum + n, 0);
@@ -256,7 +258,7 @@ export default async function AttentionPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {shownDelayed.map((g) => {
+                  {rowsPage.rows.map((g) => {
                     // A grouped row can be several real items — each has its own note, so only offer
                     // the quick inline box when they all agree (or only one has a note so far). A row
                     // that disagrees links out to that group instead of showing just one note as if it
@@ -288,7 +290,8 @@ export default async function AttentionPage({
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {groupItems.map((it) => (
+                                  {/* At most 25 here; the inventory link below lists all of them. */}
+                                  {groupItems.slice(0, 25).map((it) => (
                                     <tr key={it.id}>
                                       <td style={{ padding: "2px 8px 2px 0" }}><Link href={itemHref(it.id, it.type)}>{it.id}</Link></td>
                                       <td style={{ padding: "2px 8px 2px 0" }}>{it.status}</td>
@@ -298,6 +301,9 @@ export default async function AttentionPage({
                                   ))}
                                 </tbody>
                               </table>
+                              {groupItems.length > 25 && (
+                                <p style={{ margin: "6px 0 0", fontSize: "0.78rem" }}>…and {groupItems.length - 25} more.</p>
+                              )}
                               <Link href={rowHref} style={{ display: "inline-block", marginTop: 6, fontSize: "0.78rem" }}>Open in inventory →</Link>
                             </div>
                           </details>

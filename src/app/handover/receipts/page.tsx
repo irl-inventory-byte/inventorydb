@@ -47,7 +47,7 @@ export default async function ReceiptsPage({
 }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>> | Record<string, string | string[] | undefined>;
 }) {
-  const user = await requireRole(...VIEW_ROLES);
+  const user = await requireRole(...VIEW_ROLES.filter((r) => r !== "rsm"));
   const isAdmin = user.role === "admin";
 
   const sp = (await searchParams) ?? {};

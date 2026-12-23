@@ -32,9 +32,16 @@ import { bumpDataVersion } from "./version";
  */
 const TTL_MS = 15_000; // a copy younger than this is used as is; older ones are refreshed in the background
 const MAX_STALE_MS = 10 * 60_000; // older than this (e.g. the warm-up timer failed): wait for a fresh copy
+// With change counters (Replit's database): a copy whose table hasn't changed is kept without downloading
+// it again, but is still downloaded in full at least this often, in case a counter was missed.
+const FULL_READ_MS = 5 * 60_000;
+const MARKS_MS = 3_000; // one counter query is shared by every check within this time
 
 export class CachedBackend implements TableBackend {
-  private cache = new Map<TabName, { at: number; rows: Row[] }>();
+  // at: when the copy was last known current; fullAt: when it was last downloaded; mark: the table's change
+  // counter read just before that download ("" when unknown).
+  private cache = new Map<TabName, { at: number; fullAt: number; mark: string; rows: Row[] }>();
+  private marks: { at: number; p: Promise<Map<string, string>> } | null = null;
   private inFlight = new Map<TabName, Promise<Row[]>>();
 
   constructor(private inner: TableBackend) {
@@ -136,8 +143,37 @@ export class CachedBackend implements TableBackend {
 
   /** Start a fresh download of a tab without waiting for it; a failure is logged and the old copy kept. */
   private refreshInBackground(tab: TabName) {
-    if (this.inFlight.has(tab)) return;
+    if (this.inFlight.has(tab) || this.checking.has(tab)) return;
+    const hit = this.cache.get(tab);
+    // Every kept table used to be downloaded again every minute (and after 15 s on any page view), all at
+    // once: ~20 full reads in the same second, the hub photos alone ~16 MB, which made every page opened in
+    // that second wait. Now a cheap counter check first; only a table that changed is downloaded.
+    if (this.inner.changeMarks && hit?.mark && Date.now() - hit.fullAt < FULL_READ_MS) {
+      this.checking.add(tab);
+      this.currentMarks()
+        .then((m) => {
+          const now = m.get(tab) ?? "";
+          if (now && now === hit.mark && this.cache.get(tab) === hit && !this.inFlight.has(tab)) hit.at = Date.now();
+          else return this.fetchTab(tab).then(() => undefined);
+        })
+        .catch((err) => console.error(`[cache] background refresh of ${tab} failed:`, err))
+        .finally(() => this.checking.delete(tab));
+      return;
+    }
     this.fetchTab(tab).catch((err) => console.error(`[cache] background refresh of ${tab} failed:`, err));
+  }
+  private checking = new Set<TabName>();
+
+  /** The change counters, shared by every check within MARKS_MS; empty when the backend has none or fails. */
+  private currentMarks(): Promise<Map<string, string>> {
+    if (!this.inner.changeMarks) return Promise.resolve(new Map());
+    if (this.marks && Date.now() - this.marks.at < MARKS_MS) return this.marks.p;
+    const p = this.inner.changeMarks().catch((err) => {
+      console.error("[cache] change check failed:", err);
+      return new Map<string, string>();
+    });
+    this.marks = { at: Date.now(), p };
+    return p;
   }
 
   /**
@@ -158,11 +194,17 @@ export class CachedBackend implements TableBackend {
   private fetchTab(tab: TabName): Promise<Row[]> {
     let pending = this.inFlight.get(tab);
     if (!pending) {
-      pending = this.inner.readAll(tab).then(
-        (rows) => {
+      // The counter is read BEFORE the download, so a change made during it shows as a newer counter later.
+      // A fresh counter query (not the shared one), so it can't predate a write that just happened.
+      const markP = this.inner.changeMarks
+        ? this.inner.changeMarks().then((m) => m.get(tab) ?? "", () => "")
+        : Promise.resolve("");
+      pending = markP.then((mark) => this.inner.readAll(tab).then((rows) => ({ rows, mark }))).then(
+        ({ rows, mark }) => {
           // Only keep it if no write cleared this read while it was running.
           if (this.inFlight.get(tab) === pending) {
-            this.cache.set(tab, { at: Date.now(), rows });
+            const now = Date.now();
+            this.cache.set(tab, { at: now, fullAt: now, mark, rows });
             this.inFlight.delete(tab);
           }
           return rows;

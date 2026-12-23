@@ -7,16 +7,22 @@ import {
   KINDS,
   addDays,
   daysIn,
+  PAY_FILTERS,
   ROLE_FILTERS,
   filterMmt,
+  isKind,
+  isPay,
   kindOf,
   priorWindow,
+  sectorOf,
+  isActiveSector,
   sectorTable,
   sumOf,
   type MmtKind,
   type MmtRow,
   type SectorLine,
 } from "@/lib/mmt";
+import { sameCity } from "@/lib/booking-sheet";
 import s from "./dashboard.module.css";
 
 const COLOR: Record<MmtKind, string> = { flight: "#1f3a8a", cab: "#16a3e0", stay: "#13b27a", airbnb: "#f59e0b", baggage: "#8b5cf6" };
@@ -26,6 +32,8 @@ const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
 const rs = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 const axis = (n: number) => (n >= 1e5 ? `₹${(n / 1e5).toFixed(1)}L` : `₹${Math.round(n / 1000)}k`);
+/** Short amount for a bar label: ₹1.2L / ₹12k / ₹4.5k / ₹850. */
+const tag = (n: number) => (n >= 1e5 ? `₹${(n / 1e5).toFixed(1)}L` : n >= 1e4 ? `₹${Math.round(n / 1000)}k` : n >= 1000 ? `₹${(n / 1000).toFixed(1)}k` : `₹${Math.round(n)}`);
 const long = (d: string) => `${Number(d.slice(8))} ${MONTH[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`;
 const short = (d: string) => `${Number(d.slice(8))} ${MON[Number(d.slice(5, 7)) - 1]}`;
 const weekday = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7; // Mon = 0
@@ -75,11 +83,17 @@ function Keys() {
   );
 }
 
+/** Bar area height in px (chart 240px less the total label above the bar). */
+const PLOT_PX = 222;
+
 function Stacked({ data }: { data: Col[] }) {
   if (!data.length) return <p className={s.empty}>No bookings in this range.</p>;
   const max = Math.max(1, ...data.map((d) => d.f + d.c + d.o));
-  const step = [1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7, 5e7].find((v) => v * 5 >= max) ?? 1e8;
+  // Smallest tidy step that fits the tallest bar, so the chart has no big empty band above the bars.
+  const step = [1e3, 1e4, 1e5, 1e6, 1e7].flatMap((m) => [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8].map((k) => k * m)).find((v) => v * 5 >= max * 1.1) ?? 1e8;
   const top = step * 5;
+  // Many days side by side (a whole month): label every other bar so the amounts and dates don't overlap.
+  const every = data.length > 20 ? 2 : 1;
   return (
     <>
       <div className={s.chart} role="img" aria-label="Spend chart">
@@ -92,12 +106,23 @@ function Stacked({ data }: { data: Col[] }) {
           {data.map((d, i) => {
             const t = d.f + d.c + d.o;
             return (
-              <div key={i} className={s.col} title={`${d.title}: ${rs(t)}`}>
-                <span className={s.barLabel}>{t ? axis(t) : ""}</span>
-                <div className={s.stack} style={{ height: `${(t / top) * 100}%` }}>
-                  <div style={{ height: `${t ? (d.f / t) * 100 : 0}%`, background: COLOR.flight }} />
-                  <div style={{ height: `${t ? (d.c / t) * 100 : 0}%`, background: COLOR.cab }} />
-                  <div style={{ height: `${t ? (d.o / t) * 100 : 0}%`, background: COLOR.stay }} />
+              <div
+                key={i}
+                className={s.col}
+                title={`${d.title}: ${rs(t)} (Flight ${rs(d.f)} · Cab ${rs(d.c)} · Stay / Other ${rs(d.o)})`}
+              >
+                <span className={s.barLabel}>{t > 0 && i % every === 0 ? tag(t) : ""}</span>
+                <div className={s.stack}>
+                  {/* Each part carries its own amount (user 2026-12-21), when the part is tall enough to hold it. */}
+                  {([["f", COLOR.flight], ["c", COLOR.cab], ["o", COLOR.stay]] as const).map(([k, bg]) => {
+                    const v = d[k];
+                    // Every part shows its amount (user 2026-12-21): a part too thin for text is drawn 13px tall.
+                    return (
+                      <div key={k} className={s.seg} style={{ height: v > 0 ? Math.max(13, (v / top) * PLOT_PX) : 0, background: bg }}>
+                        {v > 0 ? tag(v) : ""}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -107,7 +132,7 @@ function Stacked({ data }: { data: Col[] }) {
       <div className={s.xlabels}>
         {data.map((d, i) => (
           <span key={i} className={s.xlabel}>
-            {d.x}
+            {i % every === 0 ? d.x : ""}
           </span>
         ))}
       </div>
@@ -152,20 +177,29 @@ export default function TravelDashboard({
   undated,
   error,
   canSeeLog,
+  activeCities,
   initialFrom,
   initialTo,
   initialBy,
   initialRole,
+  initialMode,
+  initialPay,
+  initialCity,
 }: {
   rows: MmtRow[];
   readAt: number;
   undated: string[];
   error?: string;
   canSeeLog: boolean;
+  /** Cities with an active hub: only these are offered in the City filter (user 2026-12-21). */
+  activeCities: string[];
   initialFrom: string;
   initialTo: string;
   initialBy: string;
   initialRole: string;
+  initialMode: string;
+  initialPay: string;
+  initialCity: string;
 }) {
   const router = useRouter();
   const dates = useMemo(() => rows.map((r) => r.date).sort(), [rows]);
@@ -179,6 +213,9 @@ export default function TravelDashboard({
   const shotRef = useRef<HTMLDivElement>(null);
   const [shooting, setShooting] = useState(false);
   const [role, setRole] = useState(ROLE_FILTERS.some(([k]) => k === initialRole) ? initialRole : "");
+  const [mode, setMode] = useState(isKind(initialMode) ? initialMode : "");
+  const [pay, setPay] = useState(isPay(initialPay) ? initialPay : "");
+  const [city, setCity] = useState(initialCity);
   const [view1, setView1] = useState<"daily" | "weekly">("daily");
   const [view2, setView2] = useState<"week" | "month">("week");
 
@@ -195,12 +232,19 @@ export default function TravelDashboard({
   // Keep the address bar in step, so the view can be shared or reloaded.
   useEffect(() => {
     if (!f || !t) return;
-    const p = new URLSearchParams({ from: f, to: t, ...(by ? { by } : {}), ...(role ? { role } : {}) });
+    const p = new URLSearchParams({ from: f, to: t, ...(by ? { by } : {}), ...(role ? { role } : {}), ...(mode ? { mode } : {}), ...(pay ? { pay } : {}), ...(city ? { city } : {}) });
     window.history.replaceState(null, "", `/travel?${p}`);
-  }, [f, t, by, role]);
+  }, [f, t, by, role, mode, pay, city]);
 
   const bookers = useMemo(() => [...new Set(rows.map((r) => r.by))].sort(), [rows]);
-  const list = useMemo(() => (f && t ? filterMmt(rows, f, t, by, role) : []), [rows, f, t, by, role]);
+  // City / Sector names, busiest first.
+  const cities = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const r of rows) n.set(sectorOf(r), (n.get(sectorOf(r)) ?? 0) + 1);
+    return [...n.entries()]
+      .filter(([k]) => isActiveSector(k, activeCities, sameCity)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k]) => k);
+  }, [rows, activeCities]);
+  const list = useMemo(() => (f && t ? filterMmt(rows, f, t, by, role, mode, pay, city) : []), [rows, f, t, by, role, mode, pay, city]);
 
   if (!rows.length) {
     return (
@@ -224,7 +268,7 @@ export default function TravelDashboard({
 
   const days = daysIn(f, t);
   const pw = priorWindow(f, t);
-  const prior = sumOf(filterMmt(rows, pw.from, pw.to, by, role));
+  const prior = sumOf(filterMmt(rows, pw.from, pw.to, by, role, mode, pay, city));
   const total = sumOf(list);
   const table = sectorTable(list);
   const priorLabel = days === 1 ? short(pw.from) : `${short(pw.from)} – ${short(pw.to)}`;
@@ -273,7 +317,7 @@ export default function TravelDashboard({
           return { x: String(i + 1), title: `Day ${i + 1}, ${l.length} trips`, ...cols(l) };
         });
 
-  const pay = table.total.byPay;
+  const payTot = table.total.byPay;
   const desks = new Map<string, number>();
   for (const r of list) desks.set(r.by, (desks.get(r.by) ?? 0) + r.amount);
 
@@ -283,7 +327,7 @@ export default function TravelDashboard({
     setFrom(a);
     setTo(b);
   };
-  const excel = `/api/travel?${new URLSearchParams({ from: f, to: t, ...(by ? { by } : {}), ...(role ? { role } : {}) })}`;
+  const excel = `/api/travel?${new URLSearchParams({ from: f, to: t, ...(by ? { by } : {}), ...(role ? { role } : {}), ...(mode ? { mode } : {}), ...(pay ? { pay } : {}), ...(city ? { city } : {}) })}`;
   const QUICK: [Quick, string][] = [["day", "Latest day"], ["7", "Last 7 days"], ["month", "This month"], ["lastmonth", "Last month"], ["all", "All time"]];
 
   // The report as a JPG image, as it looks on screen (links and download buttons left out).
@@ -302,7 +346,7 @@ export default function TravelDashboard({
       });
       const a = document.createElement("a");
       a.href = url;
-      a.download = `travel-report-${f === t ? f : `${f}-to-${t}`}${role ? `-${role}` : ""}.jpg`;
+      a.download = `travel-report-${f === t ? f : `${f}-to-${t}`}${role ? `-${role}` : ""}${mode ? `-${mode}` : ""}${pay ? `-${pay}` : ""}${city ? `-${city.replace(/[^A-Za-z0-9]+/g, "-")}` : ""}.jpg`;
       a.click();
     } catch (e) {
       alert(`Could not make the image: ${(e as Error).message}`);
@@ -377,6 +421,39 @@ export default function TravelDashboard({
               ))}
             </select>
           </label>
+          <label className={s.field}>
+            City
+            <select className={s.input} style={{ maxWidth: 200 }} value={city} onChange={(e) => setCity(e.target.value)}>
+              <option value="">All</option>
+              {(city && !cities.includes(city) ? [city, ...cities] : cities).map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={s.field}>
+            Mode of transport
+            <select className={s.input} value={mode} onChange={(e) => setMode(isKind(e.target.value) ? e.target.value : "")}>
+              <option value="">All</option>
+              {KINDS.map(([k, l]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={s.field}>
+            Payment method
+            <select className={s.input} value={pay} onChange={(e) => setPay(isPay(e.target.value) ? e.target.value : "")}>
+              <option value="">All</option>
+              {PAY_FILTERS.map(([k, l]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
           <a className={s.download} href={excel} data-noshot>
             Download Excel
           </a>
@@ -432,20 +509,60 @@ export default function TravelDashboard({
                 {KINDS.map(([k, l]) => (
                   <div key={k} className={s.legendItem}>
                     <i className={s.swatch} style={{ background: COLOR[k] }} />
-                    {l} ({share(amt(k)).toFixed(1)}%)
+                    {l}: {tag(amt(k))} ({share(amt(k)).toFixed(1)}%)
                   </div>
                 ))}
               </div>
             </div>
           </div>
           <div className={s.card}>
-            <div className={s.head}>
-              <h2 className={s.h3}>Selected range — day-by-day spend</h2>
-              <Toggle value={view1} options={[["daily", "Daily Trend"], ["weekly", "Weekly Comparison"]]} onChange={setView1} />
-            </div>
-            <Keys />
-            <Stacked data={chart1} />
+            <h2 className={s.h3}>Expense breakdown</h2>
+            {([["Flight", amt("flight")], ["Cab", amt("cab")], ["Hotel / Stay", amt("stay") + amt("airbnb") + amt("baggage")]] as const).map(([l, v]) => (
+              <div key={l} className={s.deskLine}>
+                <strong>{l}</strong>
+                <span className={s.mono}>
+                  {rs(v)} ({share(v).toFixed(1)}%)
+                </span>
+              </div>
+            ))}
           </div>
+          <div className={s.card}>
+            <h2 className={s.h3}>Payment method split</h2>
+            {([["MMT Wallet", payTot.wallet], ["Card", payTot.card], ["Other", payTot.other]] as const).map(([l, v]) => (
+              <div key={l} className={s.deskLine}>
+                <strong>{l}</strong>
+                <span className={s.mono}>
+                  {rs(v)} ({share(v).toFixed(1)}%)
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className={s.card}>
+            <h2 className={s.h3}>Booking desk split</h2>
+            {desks.size ? (
+              [...desks.entries()]
+                .sort((a, b) => b[1] - a[1])
+                .map(([k, v]) => (
+                  <div key={k} className={s.deskLine}>
+                    <strong>{k}</strong>
+                    <span className={s.mono}>
+                      {rs(v)} ({share(v).toFixed(1)}%)
+                    </span>
+                  </div>
+                ))
+            ) : (
+              <p className={s.empty}>No bookings in this range.</p>
+            )}
+          </div>
+        </div>
+
+        <div className={`${s.card} ${s.full}`}>
+          <div className={s.head}>
+            <h2 className={s.h3}>Selected range — day-by-day spend</h2>
+            <Toggle value={view1} options={[["daily", "Daily Trend"], ["weekly", "Weekly Comparison"]]} onChange={setView1} />
+          </div>
+          <Keys />
+          <Stacked data={chart1} />
         </div>
 
         <div className={`${s.card} ${s.full}`}>
@@ -496,49 +613,6 @@ export default function TravelDashboard({
               <SectorRow line={table.total} total />
             </tfoot>
           </table>
-        </div>
-
-        <div className={s.row3}>
-          <div className={s.card}>
-            <h2 className={s.h3}>Expense breakdown</h2>
-            <div className={s.trio}>
-              {([["Flight", amt("flight")], ["Cab", amt("cab")], ["Hotel / Stay", amt("stay") + amt("airbnb") + amt("baggage")]] as const).map(([l, v]) => (
-                <div key={l}>
-                  <span className={s.small}>{l}</span>
-                  <span className={s.trioVal}>{rs(v)}</span>
-                  <span className={s.trioPct}>{share(v).toFixed(2)}%</span>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className={s.card}>
-            <h2 className={s.h3}>Payment method split</h2>
-            <div className={s.trio}>
-              {([["MMT Wallet", pay.wallet], ["Card", pay.card], ["Other", pay.other]] as const).map(([l, v]) => (
-                <div key={l}>
-                  <span className={s.small}>{l}</span>
-                  <span className={s.trioVal}>{rs(v)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className={s.card}>
-            <h2 className={s.h3}>Booking desk split</h2>
-            {desks.size ? (
-              [...desks.entries()]
-                .sort((a, b) => b[1] - a[1])
-                .map(([k, v]) => (
-                  <div key={k} className={s.deskLine}>
-                    <strong>{k}</strong>
-                    <span className={s.mono}>
-                      {rs(v)} ({share(v).toFixed(1)}%)
-                    </span>
-                  </div>
-                ))
-            ) : (
-              <p className={s.empty}>No bookings in this range.</p>
-            )}
-          </div>
         </div>
       </div>
     </div>

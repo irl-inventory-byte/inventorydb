@@ -62,6 +62,7 @@
 }
 
 .wrap {
+  width: 100%;
   max-width: 1120px;
   margin: 0 auto;
   display: grid;
@@ -552,9 +553,16 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+/* Phones (user 2026-12-21: fit the screen): two tiles per row instead of one long column. */
 @media (max-width: 480px) {
+  .kpiGrid,
   .kpiGridRig {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kpiGrid .kpi {
+    padding: 9px 10px;
+    gap: 8px;
   }
 }
 .kpi {
@@ -1271,4 +1279,11 @@
   white-space: nowrap;
   color: var(--text-secondary);
   pointer-events: none;
+}
+/* Side space (user 2026-12-22): the column never takes more than 84% of the screen, inside the page's own
+   background. Home tiles stay full-size, as many per row as fit (4 on a laptop, as in the 7 Dec look). */
+@media (min-width: 1024px) {
+  .wrap {
+    max-width: min(1120px, 84vw);
+  }
 }

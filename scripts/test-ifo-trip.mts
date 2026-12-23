@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ifoTurns, hoursText, cleanCounts, flightMinutes, kmBetween, mismatches, nextStep, totalOf, whereNow, airportOf, type IfoTrip } from "../src/lib/ifo-trip";
+import { photoKeys, photosDone, stepsOf, ifoTurns, hoursText, cleanCounts, flightMinutes, kmBetween, mismatches, nextStep, totalOf, whereNow, airportOf, type IfoTrip } from "../src/lib/ifo-trip";
 
 // Counts: blanks and zeros dropped, bad numbers refused.
 assert.deepEqual(cleanCounts((k) => ({ rigs: "4", sd_cards: "0", bags: " 2 " } as Record<string, string>)[k]), { rigs: 4, bags: 2 });
@@ -8,12 +8,23 @@ assert.throws(() => cleanCounts((k) => (k === "rigs" ? "-1" : "")));
 
 const base: IfoTrip = {
   trip_id: "t", ifo_id: "p", ifo_name: "A", from_city: "Pune", to_city: "Bangalore", travel_date: "2026-12-19", travel_time: "07:30",
-  items: { rigs: 4, sd_cards: 8 }, receipt: "", receipt_name: "", receipt_at: "", checkins: {}, received: {},
+  items: { rigs: 4, sd_cards: 8 }, mode: "flight", photos: {}, return_of: "", receipt: "", receipt_name: "", receipt_at: "", more_receipts: [], checkins: {}, received: {},
   received_at: "", received_by: "", received_note: "", result: "", created_at: "", created_by: "", cancel_at: "", cancel_by: "",
 };
 const ci = { at: "x", lat: 0, lng: 0, photo: "" };
 assert.equal(totalOf(base.items), 12);
-assert.equal(nextStep(base), "receipt");
+// Item photos first (one per item type on the trip; "other" photos optional), then the receipt.
+const ph = { url: "u", name: "n", at: "x" };
+assert.deepEqual(photoKeys(base), ["rigs", "sd_cards"]);
+assert.equal(nextStep(base), "photos");
+assert.equal(nextStep({ ...base, photos: { rigs: ph, other_1: ph } }), "photos");
+assert.equal(nextStep({ ...base, photos: { rigs: ph, sd_cards: ph } }), "receipt");
+assert.equal(photosDone({ ...base, receipt: "r" }), true); // older trips: receipt already in, no photos
+// By cab: no airport / landed steps.
+const cab: IfoTrip = { ...base, mode: "cab" };
+assert.deepEqual(stepsOf(cab), ["photos", "receipt", "left_hub", "arrived"]);
+assert.equal(nextStep({ ...cab, receipt: "r", checkins: { left_hub: ci } }), "arrived");
+assert.equal(nextStep({ ...cab, receipt: "r", checkins: { left_hub: ci, arrived: ci } }), "");
 assert.equal(nextStep({ ...base, receipt: "r" }), "left_hub");
 assert.equal(nextStep({ ...base, receipt: "r", checkins: { left_hub: ci, airport: ci } }), "landed");
 assert.equal(nextStep({ ...base, receipt: "r", checkins: { left_hub: ci, airport: ci, landed: ci, arrived: ci } }), "");

@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { checkIn } from "../ifo-trips/actions";
 import t from "../ifo-trips/trip.module.css";
+import { shrinkInputPhoto } from "../shrink-photo";
 
 /**
  * One photo check-in: the phone camera for the photo, and the browser's location added on its own before
@@ -45,7 +46,13 @@ export default function PhotoCheckIn({ tripId, step, button }: { tripId: string;
       <input ref={lng} type="hidden" name="lng" defaultValue="" />
       <label className={t.label}>
         Photo
-        <input className={t.input} type="file" name="photo" accept="image/*" capture="environment" required onChange={(e) => setHasPhoto(!!e.target.files?.length)} />
+        <input className={t.input} type="file" name="photo" accept="image/*" capture="environment" required onChange={async (e) => {
+          // Smaller photo first, so it uploads on weak mobile data.
+          const input = e.currentTarget;
+          setHasPhoto(false);
+          await shrinkInputPhoto(input);
+          setHasPhoto(!!input.files?.length);
+        }} />
       </label>
       <div style={{ marginTop: 10 }}>
         <button className={t.primary} type="button" disabled={!hasPhoto || busy} onClick={send}>

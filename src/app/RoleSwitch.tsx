@@ -12,11 +12,14 @@ export default function RoleSwitch({
   primaryRole,
   secondaryRole,
   back = "/",
+  festive = false,
 }: {
   role: Role;
   primaryRole: Role;
   secondaryRole?: Role;
   back?: string;
+  /** Christmas colours (home page theme): copper "on" pill on the green page. */
+  festive?: boolean;
 }) {
   if (!secondaryRole || secondaryRole === primaryRole) return null;
   const options: { value: Role; hint: string }[] = [
@@ -34,8 +37,8 @@ export default function RoleSwitch({
         gap: 0,
         padding: 3,
         borderRadius: 999,
-        border: "1px solid #2563eb",
-        background: "#ffffff",
+        border: festive ? "1px solid rgba(255,255,255,0.35)" : "1px solid #2563eb",
+        background: festive ? "transparent" : "#ffffff",
         boxShadow: "0 1px 2px rgba(15, 23, 42, 0.12)",
         fontSize: "0.85rem",
         whiteSpace: "nowrap",
@@ -57,8 +60,8 @@ export default function RoleSwitch({
               padding: "6px 14px",
               borderRadius: 999,
               border: "none",
-              background: on ? "#2563eb" : "#ffffff",
-              color: on ? "#ffffff" : "#1e3a8a",
+              background: on ? (festive ? "#c8734f" : "#2563eb") : festive ? "transparent" : "#ffffff",
+              color: on ? (festive ? "#fefefe" : "#ffffff") : festive ? "#cfe0d6" : "#1e3a8a",
               font: "inherit",
               fontWeight: on ? 700 : 600,
               cursor: on ? "default" : "pointer",

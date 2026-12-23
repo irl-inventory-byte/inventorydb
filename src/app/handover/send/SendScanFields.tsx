@@ -15,11 +15,13 @@ export default function SendScanFields({
   items,
   held,
   initialScan,
+  unknownHint,
 }: {
   hubs: { id: string; name: string }[];
   defaultHub: string;
   items: { id: string; status: Status; hub: string; type?: string; qc?: string; aliases?: string[] }[];
   initialScan?: string; // items filled in already (QC checkout handover)
+  unknownHint?: string; // replaces "not found in the inventory" (RSM: the rig isn't with them)
   held?: Status; // QC / hardware team: they send the rigs they hold, so there is no "Sending from" hub
 }) {
   const [hub, setHub] = useState(defaultHub);
@@ -33,7 +35,7 @@ export default function SendScanFields({
         </label>
         <div className={styles.control}>
           <input type="hidden" name="fromHub" value="" />
-          <ScanBox id="scanned" mode="send" allowed={[held]} hubNames={hubNames} items={items} />
+          <ScanBox id="scanned" mode="send" allowed={[held]} hubNames={hubNames} items={items} unknownHint={unknownHint} />
           <p className={styles.hint}>Scan the rigs that are with you.</p>
         </div>
       </div>

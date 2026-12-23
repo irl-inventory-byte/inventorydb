@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadIfOldPage } from "../old-page";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import CameraAddBox from "./CameraAddBox";
@@ -75,7 +76,8 @@ export default function RigBulkAddForm({ homeHubName }: { homeHubName?: string }
       if (ids.length > found.rows.length && !found.error) {
         setMessage(`Only the first ${found.rows.length} rig IDs were checked. Add the rest in another batch.`);
       }
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       if (current !== requestId.current) return;
       setMessage("Could not read the rig sheet. Try Fetch details again.");
     } finally {
@@ -120,7 +122,8 @@ export default function RigBulkAddForm({ homeHubName }: { homeHubName?: string }
         setText(left.map((r) => r.rigId).join("\n"));
         router.refresh();
       }
-    } catch {
+    } catch (e) {
+      if (reloadIfOldPage(e)) return;
       setMessage("Could not save. Nothing was added. Please try again.");
     } finally {
       setSaving(false);

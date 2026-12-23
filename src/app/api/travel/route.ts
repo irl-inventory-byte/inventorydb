@@ -1,5 +1,5 @@
 import { requireRole } from "@/lib/authz";
-import { KINDS, ROLE_FILTERS, filterMmt, withRoles, kindOf, payOf, sectorOf, sectorTable } from "@/lib/mmt";
+import { KINDS, ROLE_FILTERS, filterMmt, isKind, isPay, withRoles, kindOf, payOf, sectorOf, sectorTable } from "@/lib/mmt";
 import { readMmtSheet } from "@/lib/mmt-sheet";
 import { getStore } from "@/lib/store";
 import { canUseTravelDesk } from "@/lib/travel";
@@ -21,7 +21,9 @@ export async function GET(request: Request) {
   if (from > to) [from, to] = [to, from];
   const role = ROLE_FILTERS.some(([k]) => k === sp.get("role")) ? sp.get("role")! : "";
   const rows = withRoles(sheet.rows, await getStore().list("people"));
-  const list = filterMmt(rows, from, to, sp.get("by") ?? "", role);
+  const mode = isKind(sp.get("mode") ?? "") ? sp.get("mode")! : "";
+  const pay = isPay(sp.get("pay") ?? "") ? sp.get("pay")! : "";
+  const list = filterMmt(rows, from, to, sp.get("by") ?? "", role, mode, pay, sp.get("city") ?? "");
   const table = sectorTable(list);
   const line = (l: (typeof table.lines)[number]) => [
     l.sector,

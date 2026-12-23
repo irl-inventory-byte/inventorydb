@@ -48,6 +48,11 @@ create index if not exists events_batch_seq_idx on "events" (batch_id, _seq);
 create index if not exists events_occurred_at_idx on "events" (occurred_at);
 create index if not exists events_recorded_by_idx on "events" (lower(recorded_by), recorded_at);
 create index if not exists events_fo_checkout_idx on "events" (item_id, occurred_at) where action = 'check_out' and status_after = 'with_fo';
+-- A hub's newest movements (hub dashboard) and the newest "with internal" movements: without these a small hub
+-- or a rare status scanned the whole table (0.3-0.7 s at 5 lakh rows, growing every day; user 2026-12-21 "site slow").
+create index if not exists events_hub_time_idx on "events" (hub, occurred_at);
+create index if not exists events_from_hub_time_idx on "events" (from_hub, occurred_at);
+create index if not exists events_status_time_idx on "events" (status_after, occurred_at);
 -- Running totals of events per IST hour (hour = first 13 characters of occurred_at, YYYY-MM-DDTHH), kept by the
 -- app in the same transaction as every event write (src/lib/store/event-totals.ts), so pages can count months
 -- of movements without reading them (recorded_by in lower case). event_totals_hubs is the same without the people
@@ -822,6 +827,13 @@ create table if not exists ifo_trips (
 create index if not exists ifo_trips_ifo_idx on ifo_trips (ifo_id);
 -- Time the IFO leaves the hub ("HH:MM"), added 2026-12-19.
 alter table ifo_trips add column if not exists travel_time text not null default '';
+-- Trip by flight or cab, one photo per item type, and the going trip of a return trip (added 2026-12-21).
+alter table ifo_trips add column if not exists mode text not null default 'flight';
+alter table ifo_trips add column if not exists photos jsonb not null default '{}'::jsonb;
+alter table ifo_trips add column if not exists return_of text not null default '';
+-- More than one items receipt (user 2026-12-23): the first stays in receipt/receipt_name/receipt_at, the
+-- rest are [{ url, name, at }] here.
+alter table ifo_trips add column if not exists more_receipts jsonb not null default '[]'::jsonb;
 
 create unique index if not exists acknowledgments_token_idx on acknowledgments (token);
 create index if not exists acknowledgments_batch_id_idx on acknowledgments (batch_id);
@@ -835,6 +847,29 @@ create table if not exists store_switch (
   details text not null default ''
 );
 
+
+-- QC dashboard (user 2026-12-23): a copy of the "QUALITY CHECK TRACKER" Google Sheet's Entries tab, with operator
+-- and city names filled in, refreshed from the sheet at most once a minute (src/lib/qc-sheet.ts). The sheet is the
+-- source: every refresh replaces the whole copy. qc_sheet_info keeps the operator list, the fail reason list and
+-- the last refresh time / error.
+create table if not exists qc_sheet_entries (
+  id text primary key,
+  day text not null default '',
+  operator text not null default '',
+  city text not null default '',
+  ic text not null default '',
+  result text not null default '',
+  damaged boolean not null default false,
+  reasons text not null default '',
+  comment text not null default '',
+  created text not null default ''
+);
+create index if not exists qc_sheet_entries_day_idx on qc_sheet_entries (day);
+create table if not exists qc_sheet_info (
+  key text primary key,
+  value jsonb not null default 'null'::jsonb,
+  updated_at timestamptz not null default now()
+);
 
 -- Which versions of this file were applied to this database (one row per distinct file content; re-applying the
 -- same content only moves last_applied_at). Written by scripts/post-merge.sh (db/record-schema.sql, in the same

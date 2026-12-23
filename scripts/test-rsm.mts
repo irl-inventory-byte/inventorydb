@@ -1,7 +1,22 @@
 import assert from "node:assert/strict";
 import { planReceive, planReceiveHeld, planSend, type HandoverContext } from "../src/lib/handover";
-import { canManageDemoRigs, demoRigManagers, demoRigRows, filterDemoRigs, isDemoRigManager, isRsmFaultSend, rsmFaultyRows } from "../src/lib/rsm";
+import { readFileSync } from "node:fs";
+import {
+  DEMO_RIG_QC_FILTERS,
+  DEMO_RIG_QC_LABELS,
+  DEMO_RIG_STATE_FILTERS,
+  DEMO_RIG_STATE_LABELS,
+  canManageDemoRigs,
+  cleanDemoRigFilters,
+  demoRigManagers,
+  demoRigRows,
+  filterDemoRigs,
+  isDemoRigManager,
+  isRsmFaultSend,
+  rsmFaultyRows,
+} from "../src/lib/rsm";
 import { rigState } from "../src/lib/rig-state";
+import { planRsmReturn, planRsmTake, scannedId } from "../src/lib/rsm-scan";
 import type { Hub, Item, Person, Role } from "../src/lib/schema";
 
 // RSM demo rigs (lib/rsm.ts): who can send to an RSM, what can go, what an RSM can receive and send back.
@@ -69,6 +84,19 @@ assert.equal(byVarun.items[0].current_holder, "rsm-rahul");
 assert.equal(byVarun.items[0].current_hub, "hyderabad");
 const byAdmin = planSend([item("R1")], toRahul, ctx("admin@x.com", "admin", "admin", { R1: "pass" }));
 assert.deepEqual(byAdmin.errors, []);
+
+// Demo rigs (IC-D…) "With internal" (with Varun) go straight to an RSM, from any hub; other rigs with internal don't,
+// and an IC-D rig with internal still can't go to anyone else (user, 2026-12-21).
+const withVarun = (id: string) => item(id, { status: "with_internal", current_holder: "varun", current_hub: "Internal team" });
+const demoSend = planSend([withVarun("IC-D1")], toRahul, ctx("admin@x.com", "admin", "admin", { "IC-D1": "pass" }));
+assert.deepEqual(demoSend.errors, []);
+assert.equal(demoSend.items[0].status, "pending_rsm");
+assert.equal(demoSend.items[0].current_holder, "rsm-rahul");
+assert.match(planSend([withVarun("R9")], toRahul, ctx("admin@x.com", "admin", "admin", { R9: "pass" })).errors.join(" "), /demo rigs \(IC-D…\)/);
+assert.match(
+  planSend([withVarun("IC-D2")], { recipient: "im-blr", toHub: "bangalore", fromHub: "bangalore", note: "" }, ctx("admin@x.com", "admin", "admin", { "IC-D2": "pass" })).errors.join(" "),
+  /Only in-stock items/,
+);
 
 // Nobody else can send to an RSM, even an IM or another internal person.
 assert.match(planSend([item("R1")], toRahul, ctx("im-blr", "im", "im", { R1: "pass" })).errors.join(" "), /Only Admin or a demo rig manager/);
@@ -138,7 +166,9 @@ assert.deepEqual(home.errors, []);
 assert.equal(home.items[0].status, "in_stock");
 
 // Who may manage demo rigs; dashboard states.
-assert.ok(canManageDemoRigs({ role: "admin" }, people));
+assert.ok(!canManageDemoRigs({ role: "admin", email: "someadmin@ailabs.instawork.com" }, people), "other admins don't see demo rigs");
+assert.ok(canManageDemoRigs({ role: "admin", email: "MJoshi@ailabs.instawork.com" }, people));
+assert.ok(canManageDemoRigs({ role: "admin", email: "asaikia@ailabs.instawork.com" }, people));
 assert.ok(canManageDemoRigs({ role: "internal", personId: "varun" }, people));
 assert.ok(!canManageDemoRigs({ role: "internal", personId: "other-int" }, people));
 assert.ok(!canManageDemoRigs({ role: "rsm", personId: "rsm-rahul" }, people));
@@ -233,5 +263,58 @@ assert.equal(faultyRows[0].state, "on_way");
 const received = rsmFaultyRows(qcGot.items, new Map([["R1", faulty.events[0]]]), people);
 assert.equal(received[0].state, "with_qc");
 assert.equal(received[0].qcPerson, "Manju");
+
+// Demo rigs page filters: every state/QC value the page offers (dropdowns built from the label maps, and the
+// summary tiles' links) must be one cleanDemoRigFilters accepts, or picking it would be silently ignored.
+assert.deepEqual(Object.keys(DEMO_RIG_STATE_LABELS).sort(), [...DEMO_RIG_STATE_FILTERS].sort(), "a label for every state filter");
+assert.deepEqual(Object.keys(DEMO_RIG_QC_LABELS).sort(), [...DEMO_RIG_QC_FILTERS].sort(), "a label for every QC filter");
+const noFilters = { rsm: "", city: "", state: "", qc: "", q: "" };
+for (const state of Object.keys(DEMO_RIG_STATE_LABELS)) {
+  assert.deepEqual(cleanDemoRigFilters({ ...noFilters, state }).ignored, [], `state dropdown value ${state} is accepted`);
+}
+for (const qc of Object.keys(DEMO_RIG_QC_LABELS)) {
+  assert.deepEqual(cleanDemoRigFilters({ ...noFilters, qc }).ignored, [], `QC dropdown value ${qc} is accepted`);
+}
+const pageSource = readFileSync(new URL("../src/app/demo-rigs/page.tsx", import.meta.url), "utf8");
+assert.doesNotMatch(pageSource, /<option\s+value="[^"]+"/, "state/QC dropdown options come from the filter lists, not hard-coded values");
+const tileLinks = [...pageSource.matchAll(/["`](state|qc)=([a-z_]+)["`]/g)];
+assert.ok(tileLinks.length >= 5, "found the summary tiles' filter links");
+for (const [, key, value] of tileLinks) {
+  assert.deepEqual(cleanDemoRigFilters({ ...noFilters, [key]: value }).ignored, [], `tile link ${key}=${value} is accepted`);
+}
+
+// RSM phone scan (user, 2026-12-21): take is at once, return goes back where it came from.
+{
+  const sc = (actor: string) => ({ ...ctx(actor, "rsm", "rsm"), rsmHub: people.find((p) => p.person_id === actor)?.hub ?? "" });
+  const vr = item("IC-D3", { status: "with_internal", current_holder: "varun", current_hub: "bangalore" });
+  const take = planRsmTake(vr, sc("rsm-rahul"));
+  assert.deepEqual(take.errors, []);
+  assert.equal(take.items[0].status, "with_rsm");
+  assert.equal(take.items[0].current_holder, "rsm-rahul");
+  assert.equal(take.items[0].current_hub, "hyderabad");
+  assert.equal(take.events[0].from_id, "varun");
+  const mineNow = take.items[0];
+  assert.match(planRsmTake(mineNow, sc("rsm-rahul")).errors[0], /Already with you/);
+  assert.match(planRsmTake(mineNow, sc("rsm-priya")).errors[0], /With Rahul S/);
+  assert.match(planRsmTake(item("R9", { status: "with_internal", current_holder: "varun" }), sc("rsm-rahul")).errors[0], /Not a demo rig/);
+  assert.match(planRsmTake(item("IC-D4", { status: "with_fo", current_holder: "x" }), sc("rsm-rahul")).errors[0], /Not available/);
+  assert.match(planRsmTake(item("IC-D4"), sc("rsm-rahul"), "fail").errors[0], /QC failed/);
+  // Sent to Rahul by an admin: Rahul's scan receives it; Priya can't.
+  const sent = item("IC-D5", { status: "pending_rsm", current_holder: "rsm-rahul", current_hub: "hyderabad" });
+  assert.equal(planRsmTake(sent, sc("rsm-rahul")).events[0].action, "receive");
+  assert.match(planRsmTake(sent, sc("rsm-priya")).errors[0], /With Rahul S/);
+  assert.equal(take.events[0].from_person, "Varun Kamath", "Varun is the default sender");
+  // Taken from stock: still recorded as from Varun.
+  assert.equal(planRsmTake(item("IC-D6"), sc("rsm-rahul")).events[0].from_id, "varun");
+  // Return: always back to Varun.
+  const ret = planRsmReturn(mineNow, sc("rsm-rahul"));
+  assert.deepEqual(ret.errors, []);
+  assert.equal(ret.items[0].status, "with_internal");
+  assert.equal(ret.items[0].current_holder, "varun");
+  assert.equal(ret.items[0].current_hub, "bangalore");
+  assert.match(planRsmReturn(mineNow, sc("rsm-priya")).errors[0], /Not with you/);
+  assert.equal(scannedId("https://x.app/inventory/IC-D7"), "IC-D7");
+  assert.equal(scannedId(" IC-D7 "), "IC-D7");
+}
 
 console.log("RSM demo rig rules: all checks passed");

@@ -5,6 +5,7 @@ import { getStore } from "@/lib/store";
 import { istDay } from "@/lib/time";
 import { KIT, MODES, PAID_FROM, TRAVEL_DESK_EMAILS, TRAVEL_STAY, canEditTravelDesk, canImportTravelSheet, canUseTravelDesk, rupees, tidy } from "@/lib/travel";
 import BackLink from "../../BackLink";
+import Pager, { pageOf } from "../../Pager";
 import { addBooking, addExpense, deleteTravelRow, importTravelSheet } from "../actions";
 import styles from "../travel.module.css";
 
@@ -87,6 +88,13 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
   const total = [...byPaid.values()].reduce((a, b) => a + b, 0);
   const todays = bookings.filter((b) => b.booking_date === today);
   const kitTotals = KIT.map(([k, label]) => [label, shownBookings.reduce((a, b) => a + num(b[k]), 0)] as const);
+  // One page of each table goes to the browser (every row, each with a Delete form, made this page ~2.4 MB).
+  // Totals above still count every row.
+  const bookingsPage = pageOf(shownBookings, sp.bpage, 100);
+  const expensesPage = pageOf(shownExpenses, sp.xpage, 100);
+  const pageParams = Object.fromEntries(
+    Object.entries(sp).filter(([k]) => !["saved", "error", "added", "updated", "same"].includes(k)),
+  );
   const canEdit = canEditTravelDesk(user);
   const canDelete = () => canEdit;
 
@@ -297,7 +305,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       </details>
       </>)}
 
-      <h2>Bookings ({shownBookings.length})</h2>
+      <h2 id="bookings">Bookings ({shownBookings.length})</h2>
+      <Pager path="/travel/log" params={pageParams} param="bpage" anchor="bookings" page={bookingsPage.page} pages={bookingsPage.pages} start={bookingsPage.start} shown={bookingsPage.rows.length} total={bookingsPage.total} />
       <div className={styles.scroll}>
         <table className={styles.table}>
           <thead>
@@ -324,9 +333,9 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
                 <td colSpan={19} className={styles.muted}>No bookings for these filters.</td>
               </tr>
             )}
-            {shownBookings.map((b, i) => (
+            {bookingsPage.rows.map((b, i) => (
               <tr key={b.booking_id}>
-                <td>{i + 1}</td>
+                <td>{bookingsPage.start + i + 1}</td>
                 <td>{b.booking_date || "—"}</td>
                 <td>{b.booked_by.includes("@") ? nameOfEmail(b.booked_by) : b.booked_by || "—"}</td>
                 <td>{b.from_place}</td>
@@ -354,7 +363,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
         </table>
       </div>
 
-      <h2>Other expenses ({shownExpenses.length})</h2>
+      <h2 id="expenses">Other expenses ({shownExpenses.length})</h2>
+      <Pager path="/travel/log" params={pageParams} param="xpage" anchor="expenses" page={expensesPage.page} pages={expensesPage.pages} start={expensesPage.start} shown={expensesPage.rows.length} total={expensesPage.total} />
       <div className={styles.scroll}>
         <table className={styles.table}>
           <thead>
@@ -375,9 +385,9 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
                 <td colSpan={8} className={styles.muted}>No other expenses for these filters.</td>
               </tr>
             )}
-            {shownExpenses.map((e, i) => (
+            {expensesPage.rows.map((e, i) => (
               <tr key={e.expense_id}>
-                <td>{i + 1}</td>
+                <td>{expensesPage.start + i + 1}</td>
                 <td>{e.expense_date}</td>
                 <td>{e.sent_through}</td>
                 <td className={styles.num}>{rupees(e.amount)}</td>

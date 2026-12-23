@@ -5,7 +5,7 @@ import { requireRole } from "@/lib/authz";
 import { LATE_AFTER_HOURS } from "@/lib/dashboard";
 import { QC_LABELS, ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { STATUSES, type QcCheck } from "@/lib/schema";
-import { ADD_ROLES, MOBILE_ADD_ROLES, POWER_BANK_ADD_ROLES, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
+import { ADD_ROLES, MOBILE_ADD_ROLES, NOT_RSM, POWER_BANK_ADD_ROLES, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
 import { formatIst, istDate, eventTime } from "@/lib/time";
 import styles from "../admin/admin.module.css";
 import { TypeBadge, rowTint } from "../ItemTypeBadge";
@@ -155,7 +155,7 @@ export default async function InventoryPage({
     | { [key: string]: string | string[] | undefined }
     | Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  const user = await requireRole();
+  const user = await requireRole(...NOT_RSM);
 
   // Corrections and Delete links remain Admin-only.
   const isAdmin = user.role === "admin";

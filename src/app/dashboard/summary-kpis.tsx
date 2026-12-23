@@ -7,9 +7,7 @@ import styles from "./dashboard.module.css";
 import { Icon, type IconName } from "./icons";
 
 const howLong = (hours: number) =>
-  hours < 48
-    ? `${Math.floor(hours)} hours`
-    : `${Math.floor(hours / 24)} days`;
+  hours < 48 ? `${Math.floor(hours)} hours` : `${Math.floor(hours / 24)} days`;
 
 const dayText = (days: number | null) =>
   days === null
@@ -30,7 +28,11 @@ interface FleetCounts {
   newCards: number; // "New" in the SD card sheet's New/Old column
   oldCards: number; // "Old"
   ageUnknown: number; // not in the sheet, or New/Old blank
+  ageUnknownIds: string[]; // SD cards with no New/Old saved: decided by the date they were added (see below)
 }
+
+// SD cards with no New/Old saved (user 2026-12-22): added before this moment = Old, otherwise New.
+const NEW_CARDS_FROM = "2026-10-26T00:00:00+05:30";
 
 // New / Old for SD cards used to be read here from the SD card sheet on every dashboard load (a
 // separate Google Sheet, read live via the Sheets API, with its own multi-second worst case) — that
@@ -142,6 +144,7 @@ function countFleet(items: readonly Item[]): FleetCounts {
     newCards: 0,
     oldCards: 0,
     ageUnknown: 0,
+    ageUnknownIds: [],
   };
 
   for (const item of items) {
@@ -154,10 +157,14 @@ function countFleet(items: readonly Item[]): FleetCounts {
 
     const attributes = readAttributes(item.attributes);
 
-    const age = attributeText(attributes.age).toLowerCase();
-    if (age === "new") counts.newCards++;
-    else if (age === "old") counts.oldCards++;
-    else counts.ageUnknown++;
+    // "age" saved at Add item; most older cards carry the sheet's New/Old value as "condition" instead.
+    const age = (attributeText(attributes.age) || attributeText(attributes.condition)).trim().toLowerCase();
+    if (age.startsWith("new")) counts.newCards++;
+    else if (age.startsWith("old")) counts.oldCards++;
+    else {
+      counts.ageUnknown++;
+      counts.ageUnknownIds.push(item.item_id);
+    }
 
     const capacity = attributeText(attributes.capacity)
       .replace(/\s+/g, "")
@@ -171,9 +178,7 @@ function countFleet(items: readonly Item[]): FleetCounts {
       counts.storageUnknown++;
     }
 
-    const colour = attributeText(
-      attributes.card_type
-    ).toLowerCase();
+    const colour = attributeText(attributes.card_type).toLowerCase();
 
     if (colour === "black") {
       counts.black++;
@@ -213,34 +218,45 @@ export async function SummaryKpis({
   // NEW: load inventory here when the parent did not pass items.
   // This allows the existing <SummaryKpis d={d} /> call to work.
   const sourceItems =
-    items !== undefined
-      ? items
-      : await getStore().list("items");
+    items !== undefined ? items : await getStore().list("items");
 
   // Scope the breakdown to the hub IDs supplied by a hub page.
   const hubIds = new Set(
     (hubParam ?? "")
       .split(",")
       .map((id) => id.trim())
-      .filter(Boolean)
+      .filter(Boolean),
   );
 
   const fleetItems =
     hubIds.size > 0
-      ? sourceItems.filter((item) =>
-          hubIds.has(item.current_hub)
-        )
+      ? sourceItems.filter((item) => hubIds.has(item.current_hub))
       : sourceItems;
 
   // New / Old is read straight from each item's own saved attributes now (see countFleet) — no live
   // sheet read here.
   const fleet = countFleet(fleetItems);
+  // Cards with no New/Old saved: any event before 26 Oct 2026 means the card was added before then
+  // (Old); otherwise New. One indexed count over just these cards' events, not the whole table.
+  if (fleet.ageUnknownIds.length > 0) {
+    const before = await getStore().countEvents(
+      { itemIds: fleet.ageUnknownIds, until: NEW_CARDS_FROM },
+      ["item_id"],
+    );
+    const oldIds = new Set(before.filter((r) => r.n > 0).map((r) => r.item_id));
+    fleet.oldCards += oldIds.size;
+    fleet.newCards += fleet.ageUnknownIds.length - oldIds.size;
+    fleet.ageUnknown = 0;
+  }
   // Fold the admin's "already broken before tracking" baseline into the storage breakdown too, so
   // the 512/256 GB tiles and the Total agree with each other and with the Broken tile's own number.
   if (baselineStorage) {
     fleet.storage512 += baselineStorage.gb512;
     fleet.storage256 += baselineStorage.gb256;
     fleet.sdCards += baselineTotal;
+    // Those starting-count cards were broken before tracking began, so they count as Old: New + Old then
+    // adds up to the Fleet total (user 2026-12-22).
+    fleet.oldCards += baselineTotal;
   }
   // Fixed manual correction, folded straight into the counts with no separate UI or note anywhere —
   // cards whose colour was never recorded. SD cards only.
@@ -257,14 +273,12 @@ export async function SummaryKpis({
 
   const total = d.total + baselineTotal;
   const unusable = total - d.usable;
-  const pct =
-    d.utilization === null
-      ? null
-      : Math.round(d.utilization);
+  const pct = d.utilization === null ? null : Math.round(d.utilization);
 
   // Share of the SD card total, e.g. 903 of 1479 = 61%. Shown next to each tile's count so the two
   // sides of a split (512 vs 256, Black vs Green, New vs Old) are easy to compare at a glance.
-  const share = (count: number) => (fleet.sdCards > 0 ? `${Math.round((count / fleet.sdCards) * 100)}%` : "");
+  const share = (count: number) =>
+    fleet.sdCards > 0 ? `${Math.round((count / fleet.sdCards) * 100)}%` : "";
 
   // Each tile has its own colour so the four are easy to tell apart:
   // storage in blues, card colour in the card's real colour.
@@ -301,14 +315,30 @@ export async function SummaryKpis({
       border: "#16a34a",
       text: "#14532d",
     },
-    // New / Old card-age tiles removed per request — age is still tracked on each item
-    // (see countFleet / fleet.newCards / fleet.oldCards), just no longer surfaced as its own tile here.
+    // New / Old split (user asked for it back, 2026-12-22).
+    {
+      label: "New cards",
+      count: fleet.newCards,
+      pct: share(fleet.newCards),
+      bg: "#fef3c7",
+      border: "#d97706",
+      text: "#78350f",
+    },
+    {
+      label: "Old cards",
+      count: fleet.oldCards,
+      pct: share(fleet.oldCards),
+      bg: "#fef3c7",
+      border: "#d97706",
+      text: "#78350f",
+    },
   ];
 
   // Broken and Retired's own percentage is of the two combined (how the unusable pile splits between
   // them), not of the whole fleet — e.g. Broken 89 of 94 unusable = 95%, not 89 of 1,653 total = 5%.
   const unusableTotal = brokenCount + retiredCount;
-  const unusableShare = (count: number) => (unusableTotal > 0 ? `${Math.round((count / unusableTotal) * 100)}%` : "");
+  const unusableShare = (count: number) =>
+    unusableTotal > 0 ? `${Math.round((count / unusableTotal) * 100)}%` : "";
 
   // Order: SD card total, storage (512/256), colour (Black/Green), age (New/Old) — all from sdDetails —
   // then Broken, then Retired, then Rigs last. (No separate "Unusable" tile — the top note line above
@@ -353,7 +383,11 @@ export async function SummaryKpis({
       key: "fleet",
       icon: "layers",
       // Rig view says "Rigs"; SD cards keep "Fleet".
-      label: rigView ? "Rigs" : fleet.sdCards > 0 ? "Fleet — storage update" : "Fleet",
+      label: rigView
+        ? "Rigs"
+        : fleet.sdCards > 0
+          ? "Fleet — storage update"
+          : "Fleet",
       value: n(total),
       note:
         unusable > 0
@@ -366,9 +400,7 @@ export async function SummaryKpis({
       icon: "activity",
       label: "Utilization",
       value: pct === null ? "—" : `${pct}%`,
-      note: `${n(d.outCount)} out of ${n(
-        d.usable
-      )} usable items`,
+      note: `${n(d.outCount)} out of ${n(d.usable)} usable items`,
       href: list({
         status: rigView
           ? "pending,traveling,with_fo,with_qc,with_hardware,with_internal"
@@ -383,9 +415,7 @@ export async function SummaryKpis({
       value: n(d.waiting),
       note:
         d.waiting > 0
-          ? `Sent or traveling · oldest ${dayText(
-              d.oldestWaitingDays
-            )}`
+          ? `Sent or traveling · oldest ${dayText(d.oldestWaitingDays)}`
           : "Nothing waiting",
       // Always opens the filtered list of items actually waiting to be received (same list a hub page
       // already opened here) — this used to go to the Receive page instead on the main dashboard, which
@@ -400,7 +430,7 @@ export async function SummaryKpis({
       note:
         d.lateCards > 0
           ? `Over ${LATE_AFTER_HOURS} hours · oldest ${howLong(
-              d.oldestLateHours ?? 0
+              d.oldestLateHours ?? 0,
             )}`
           : `Nothing over ${LATE_AFTER_HOURS} hours`,
       // Opens the dashboard's own Needs attention table (every delayed card, unfiltered) when given one;
@@ -414,20 +444,29 @@ export async function SummaryKpis({
       warn: d.lateCards > 0,
     },
   ];
-  const byKey = Object.fromEntries(cards.map((c) => [c.key, c])) as Record<string, SummaryCard>;
+  const byKey = Object.fromEntries(cards.map((c) => [c.key, c])) as Record<
+    string,
+    SummaryCard
+  >;
 
   // The title/icon/value/meter/note content shared by every card.
   const cardInner = (card: SummaryCard) => (
     <>
       <span className={styles.summaryTop}>
         <span className={styles.summaryLabel}>{card.label}</span>
-        <span className={`${styles.summaryIcon} ${card.warn ? styles.summaryIconWarn : ""}`}>
+        <span
+          className={`${styles.summaryIcon} ${card.warn ? styles.summaryIconWarn : ""}`}
+        >
           <Icon name={card.icon} size={18} />
         </span>
       </span>
       <span className={styles.summaryValue}>{card.value}</span>
       {card.meter !== undefined && (
-        <span className={styles.meter} role="img" aria-label={`${card.meter}% utilization`}>
+        <span
+          className={styles.meter}
+          role="img"
+          aria-label={`${card.meter}% utilization`}
+        >
           <i style={{ width: `${Math.max(0, Math.min(100, card.meter))}%` }} />
         </span>
       )}
@@ -444,6 +483,24 @@ export async function SummaryKpis({
     </Link>
   );
 
+  const waitLate = (
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+        gap: 14,
+        flex: "1 1 auto",
+      }}
+    >
+      <Link href={byKey.waiting.href} className={styles.summary}>
+        {cardInner(byKey.waiting)}
+      </Link>
+      <Link href={byKey.late.href} className={styles.summary}>
+        {cardInner(byKey.late)}
+      </Link>
+    </div>
+  );
+
   return (
     <section
       className={styles.summaryGrid}
@@ -456,101 +513,163 @@ export async function SummaryKpis({
       style={{
         display: "flex",
         flexWrap: "wrap",
-        alignItems: "flex-start",
+        // Columns stretch to the same height (user 2026-12-21: no white space beside a short card).
+        alignItems: "stretch",
         gap: 14,
         height: "auto",
         maxHeight: "none",
         overflow: "visible",
       }}
     >
-      {/* Fleet — storage update, on its own (left on desktop). */}
+      {/* Fleet — storage update (left on desktop). With no breakdown (e.g. Rigs) the Fleet card is short, so
+          Waiting + Late sit under it in the left column and the two columns end level. */}
       <div
-        className={styles.summary}
         style={{
           display: "flex",
           flexDirection: "column",
           flex: "1 1 320px",
-          alignSelf: "flex-start",
-          height: "auto",
-          maxHeight: "none",
+          gap: 14,
           minWidth: 0,
-          overflow: "visible",
         }}
       >
-        {cardTop(byKey.fleet)}
-
-        {fleetDetails.length > 0 && (
-          <span
-            style={{
-              display: "block",
-              flexShrink: 0,
-              width: "100%",
-              marginTop: 12,
-              paddingTop: 12,
-              borderTop: "1px solid #cbd5e1",
-              whiteSpace: "normal",
-            }}
-          >
-            <span
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                gap: 8,
-              }}
-            >
-              {fleetDetails.map((detail) => (
-                <span
-                  key={detail.label}
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                    padding: "8px 10px",
-                    minWidth: 0,
-                    border: `1px solid ${detail.border}`,
-                    borderLeft: `5px solid ${detail.border}`,
-                    borderRadius: 8,
-                    backgroundColor: detail.bg,
-                    color: detail.text,
-                  }}
-                >
-                  <span style={{ fontSize: 12, fontWeight: 600, whiteSpace: "normal" }}>{detail.label}</span>
-                  <strong style={{ fontSize: 20, lineHeight: 1.3, display: "flex", alignItems: "baseline", gap: 6 }}>
-                    {n(detail.count)}
-                    {detail.pct && <span style={{ fontSize: 12, fontWeight: 600, opacity: 0.75 }}>{detail.pct}</span>}
-                  </strong>
-                </span>
-              ))}
-            </span>
-
-            {/* Never silently ignore missing attributes. */}
-            {fleet.storageUnknown > 0 && (
-              <span style={{ display: "block", marginTop: 8, fontSize: 12 }}>
-                Unknown / other storage: {n(fleet.storageUnknown)}
-              </span>
-            )}
-
-            {/* New / Old tiles removed from the dashboard on purpose (see note above) — not a sheet
-                failure, so no "could not be read" message here either. */}
-
-            {/* "Unknown / other colour" line removed per request. */}
-
-            {/* Flag differing scopes or concurrent data changes. */}
-            {scopeMismatch && (
-              <span style={{ display: "block", marginTop: 8, fontSize: 12, fontWeight: 600 }}>
-                Breakdown covers {n(fleetItems.length)} items; Fleet shows {n(d.total)}. Refresh the page. If this
-                persists, check the hub scope.
-              </span>
-            )}
-          </span>
-        )}
-      </div>
-
-      {/* Right column: Utilization on top, Waiting to be received + Late items below it. */}
-      <div style={{ display: "flex", flexDirection: "column", flex: "1 1 320px", alignSelf: "flex-start", gap: 14, minWidth: 0 }}>
         <div
           className={styles.summary}
-          style={{ display: "flex", flexDirection: "column", height: "auto", maxHeight: "none", minWidth: 0, overflow: "visible" }}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            flex: fleetDetails.length > 0 ? "1 1 auto" : "0 0 auto",
+            height: "auto",
+            maxHeight: "none",
+            minWidth: 0,
+            overflow: "visible",
+          }}
+        >
+          {cardTop(byKey.fleet)}
+
+          {fleetDetails.length > 0 && (
+            <span
+              style={{
+                display: "block",
+                flexShrink: 0,
+                width: "100%",
+                marginTop: 12,
+                paddingTop: 12,
+                borderTop: "1px solid #cbd5e1",
+                whiteSpace: "normal",
+              }}
+            >
+              <span
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                  gap: 8,
+                }}
+              >
+                {fleetDetails.map((detail) => (
+                  <span
+                    key={detail.label}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      padding: "8px 10px",
+                      minWidth: 0,
+                      border: `1px solid ${detail.border}`,
+                      borderLeft: `5px solid ${detail.border}`,
+                      borderRadius: 8,
+                      backgroundColor: detail.bg,
+                      color: detail.text,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 600,
+                        whiteSpace: "normal",
+                      }}
+                    >
+                      {detail.label}
+                    </span>
+                    <strong
+                      style={{
+                        fontSize: 20,
+                        lineHeight: 1.3,
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 6,
+                      }}
+                    >
+                      {n(detail.count)}
+                      {detail.pct && (
+                        <span
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 600,
+                            opacity: 0.75,
+                          }}
+                        >
+                          {detail.pct}
+                        </span>
+                      )}
+                    </strong>
+                  </span>
+                ))}
+              </span>
+
+              {/* Never silently ignore missing attributes. */}
+              {fleet.storageUnknown > 0 && (
+                <span style={{ display: "block", marginTop: 8, fontSize: 12 }}>
+                  Unknown / other storage: {n(fleet.storageUnknown)}
+                </span>
+              )}
+
+              {/* New / Old tiles removed from the dashboard on purpose (see note above) — not a sheet
+                failure, so no "could not be read" message here either. */}
+
+              {/* "Unknown / other colour" line removed per request. */}
+
+              {/* Flag differing scopes or concurrent data changes. */}
+              {scopeMismatch && (
+                <span
+                  style={{
+                    display: "block",
+                    marginTop: 8,
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  Breakdown covers {n(fleetItems.length)} items; Fleet shows{" "}
+                  {n(d.total)}. Refresh the page. If this persists, check the
+                  hub scope.
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+        {fleetDetails.length === 0 && waitLate}
+      </div>
+
+      {/* Right column: Utilization on top, Waiting to be received + Late items below it (when Fleet has a breakdown). */}
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          flex: "1 1 320px",
+          gap: 14,
+          minWidth: 0,
+        }}
+      >
+        <div
+          className={styles.summary}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            flex: "1 1 auto",
+            height: "auto",
+            maxHeight: "none",
+            minWidth: 0,
+            overflow: "visible",
+          }}
         >
           {cardTop(byKey.utilization)}
           <span
@@ -568,21 +687,15 @@ export async function SummaryKpis({
           >
             <strong>Utilization</strong> = items in use ÷ usable items.
             <br />
-            <strong>In use</strong> = out of the hub: with an FO, IFO, rig team or internal person, or sent and not
-            received yet.
+            <strong>In use</strong> = out of the hub: with an FO, IFO, rig team
+            or internal person, or sent and not received yet.
             <br />
-            <strong>Usable</strong> = every item except lost, damaged and retired.
+            <strong>Usable</strong> = every item except lost, damaged and
+            retired.
           </span>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 14 }}>
-          <Link href={byKey.waiting.href} className={styles.summary}>
-            {cardInner(byKey.waiting)}
-          </Link>
-          <Link href={byKey.late.href} className={styles.summary}>
-            {cardInner(byKey.late)}
-          </Link>
-        </div>
+        {fleetDetails.length > 0 && waitLate}
       </div>
     </section>
   );

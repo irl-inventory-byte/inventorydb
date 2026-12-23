@@ -9,6 +9,7 @@ import { addPerson } from "./actions";
 import ImportForm from "./ImportForm";
 import PersonRow from "./PersonRow";
 import BackLink from "../../BackLink";
+import Pager, { pageOf } from "../../Pager";
 
 const ROLE_LABELS = {
   im: "IM",
@@ -104,7 +105,10 @@ export default async function PeoplePage({
     : "";
 
   const selectedCity = normalize(one(sp.city));
-  const hasFilters = Boolean(selectedRole || selectedCity);
+  // Name / email / mobile search, so a person is easy to find now that the list shows 100 at a time.
+  const search = normalize(one(sp.q));
+  const searchDigits = search.replace(/[^0-9]/g, "");
+  const hasFilters = Boolean(selectedRole || selectedCity || search);
 
   // City comes from the assigned hub.
   // Fall back to the hub's name if its city is blank.
@@ -145,8 +149,16 @@ export default async function PeoplePage({
       !selectedCity ||
       normalize(cityForHub(person.hub)) === selectedCity;
 
-    return matchesRole && matchesCity;
+    const matchesSearch =
+      !search ||
+      person.name.toLowerCase().includes(search) ||
+      (person.linked_user ?? "").toLowerCase().includes(search) ||
+      (searchDigits.length >= 3 && (person.mobile ?? "").includes(searchDigits));
+
+    return matchesRole && matchesCity && matchesSearch;
   });
+  // Only 100 rows go to the browser at a time (all of them, each with its hub list, made this page ~1.8 MB).
+  const peoplePage = pageOf(filteredPeople, sp.page, 100);
 
   const bangaloreHub =
     activeHubs.find(
@@ -211,10 +223,10 @@ export default async function PeoplePage({
         <p className={styles.muted}>
           Paste cells copied from Excel or Google Sheets,
           or upload a CSV. Columns: Name, Role (IM, IFO,
-          FO, Rig, Hardware, QC), Hub, Email, Mobile, with the header in the first row.
+          FO, IC, Rig, Hardware, QC), Hub, Email, Mobile, with the header in the first row.
         </p>
 
-        <ImportForm />
+        <ImportForm canAddLogins={me.role === "admin"} />
       </details>
       )}
 
@@ -239,7 +251,7 @@ export default async function PeoplePage({
         <form
           action="/admin/people"
           method="get"
-          key={`${selectedRole}:${selectedCity}`}
+          key={`${selectedRole}:${selectedCity}:${search}`}
           style={{
             display: "flex",
             flexWrap: "wrap",
@@ -247,6 +259,16 @@ export default async function PeoplePage({
             gap: 14,
           }}
         >
+          <label style={filterLabelStyle}>
+            <span style={{ fontWeight: 600 }}>Search</span>
+            <input
+              name="q"
+              defaultValue={one(sp.q)}
+              placeholder="Name, email or mobile"
+              style={filterInputStyle}
+            />
+          </label>
+
           {!icOnly && (
           <label style={filterLabelStyle}>
             <span style={{ fontWeight: 600 }}>Role</span>
@@ -264,6 +286,7 @@ export default async function PeoplePage({
               <option value="hardware">Hardware team</option>
               <option value="qc">QC team</option>
               <option value="internal">Internal</option>
+              <option value="ic">IC</option>
               <option value="rsm">RSM (demo rigs)</option>
             </select>
           </label>
@@ -420,15 +443,17 @@ export default async function PeoplePage({
         </p>
       )}
 
-      <div className={styles.list}>
+      <Pager path="/admin/people" params={sp} param="page" anchor="people-list" page={peoplePage.page} pages={peoplePage.pages} start={peoplePage.start} shown={peoplePage.rows.length} total={peoplePage.total} />
+
+      <div className={styles.list} id="people-list">
         {filteredPeople.length === 0 ? (
           <p className={styles.muted}>
             {hasFilters
-              ? "No people match the selected role and city."
+              ? "No people match these filters."
               : "No people have been added yet."}
           </p>
         ) : (
-          filteredPeople.map((person) => {
+          peoplePage.rows.map((person) => {
             const assignedHub = hubById.get(person.hub);
 
             // Retain an existing inactive hub in the edit dropdown.

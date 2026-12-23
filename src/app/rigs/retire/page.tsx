@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { storeFor } from "@/lib/access";
 import { requireRole } from "@/lib/authz";
-import { one, STATUS_LABELS } from "@/lib/labels";
+import { one } from "@/lib/labels";
 import styles from "../../admin/admin.module.css";
 import BackLink from "../../BackLink";
 import RetireRigsScan from "./RetireRigsScan";
+import { formatIst, timeOf } from "@/lib/time";
 
 /**
  * DEAD RIGS: bulk version of the "Declare dead / Retire" button on a single rig's own page
@@ -38,6 +39,26 @@ export default async function RetireRigsPage({
       ? rigs.filter((r) => r.status === "with_hardware" && (!user.personId || r.current_holder === user.personId))
       : rigs.filter((r) => r.status !== "retired");
 
+  // Every rig already retired (user 2026-12-23: the dashboard's "Dead / Retired" tile must show them), newest
+  // first, with when, who and why from each rig's retire event.
+  const retiredRigs = rigs.filter((r) => r.status === "retired");
+  const retiredIds = retiredRigs.map((r) => r.item_id);
+  const retireEvent = retiredIds.length
+    ? await store.latestPerItem({ itemIds: retiredIds, statuses: ["retired"] }, { by: "seq", itemIds: retiredIds })
+    : new Map();
+  const retiredRows = retiredRigs
+    .map((r) => {
+      const e = retireEvent.get(r.item_id);
+      return {
+        id: r.item_id,
+        at: String(e?.occurred_at ?? ""),
+        by: String(e?.recorded_by ?? ""),
+        why: String(e?.note ?? "").replace(/^Declared dead:\s*/, ""),
+        hub: hubName.get(r.current_hub) ?? r.current_hub,
+      };
+    })
+    .sort((a, b) => (timeOf(b.at) || 0) - (timeOf(a.at) || 0));
+
   return (
     <main className={styles.page}>
       <p className={styles.back}>
@@ -62,35 +83,40 @@ export default async function RetireRigsPage({
 
       <RetireRigsScan rigs={eligible.map((r) => ({ id: r.item_id, hub: hubName.get(r.current_hub) ?? r.current_hub }))} />
 
-      <h2 style={{ marginTop: 28 }}>
-        Rigs you can retire right now ({eligible.length})
+      <h2 id="retired" style={{ marginTop: 28, scrollMarginTop: 16 }}>
+        Retired rigs ({retiredRows.length})
       </h2>
-      {eligible.length === 0 ? (
-        <p className={styles.muted}>
-          {user.role === "hardware" ? "No rig is currently with the hardware team under your name." : "Every rig is already retired."}
-        </p>
+      {retiredRows.length === 0 ? (
+        <p className={styles.muted}>No rig has been retired yet.</p>
       ) : (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>Rig</th>
-              <th>Status</th>
-              <th>Hub</th>
-            </tr>
-          </thead>
-          <tbody>
-            {eligible.map((r) => (
-              <tr key={r.item_id}>
-                <td>
-                  <Link href={`/inventory/${encodeURIComponent(r.item_id)}?type=rig`}>{r.item_id}</Link>
-                </td>
-                <td>{STATUS_LABELS[r.status] ?? r.status}</td>
-                <td>{hubName.get(r.current_hub) ?? r.current_hub}</td>
+        <div style={{ maxHeight: 520, overflow: "auto" }}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>Rig</th>
+                <th>Retired on</th>
+                <th>Retired by</th>
+                <th>Reason</th>
+                <th>Last hub</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {retiredRows.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <Link href={`/inventory/${encodeURIComponent(r.id)}?type=rig`}>{r.id}</Link>
+                  </td>
+                  <td style={{ whiteSpace: "nowrap" }}>{r.at ? formatIst(r.at) : "–"}</td>
+                  <td>{r.by || "–"}</td>
+                  <td>{r.why || "–"}</td>
+                  <td>{r.hub || "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
+
     </main>
   );
 }

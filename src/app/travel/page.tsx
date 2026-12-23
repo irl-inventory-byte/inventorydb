@@ -16,7 +16,8 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
   const user = await requireRole();
   if (!canUseTravelDesk(user)) redirect("/?denied=1");
   const sp = await searchParams;
-  const [sheet, people] = await Promise.all([readMmtSheet(), getStore().list("people")]);
+  const [sheet, people, hubs] = await Promise.all([readMmtSheet(), getStore().list("people"), getStore().list("hubs")]);
+  const activeCities = [...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city || h.name).trim()).filter(Boolean))];
   return (
     <TravelDashboard
       rows={withRoles(sheet.rows, people)}
@@ -24,10 +25,14 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       undated={sheet.undated}
       error={sheet.error}
       canSeeLog
+      activeCities={activeCities}
       initialFrom={one(sp.from) ?? ""}
       initialTo={one(sp.to) ?? ""}
       initialBy={one(sp.by) ?? ""}
       initialRole={one(sp.role) ?? ""}
+      initialMode={one(sp.mode) ?? ""}
+      initialPay={one(sp.pay) ?? ""}
+      initialCity={one(sp.city) ?? ""}
     />
   );
 }

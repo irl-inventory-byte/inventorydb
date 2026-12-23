@@ -13,6 +13,12 @@ import { n } from "../charts";
 import styles from "../dashboard.module.css";
 import s from "./hub-overview.module.css";
 
+/** "2026-12-18T…" → "18 Dec 2026". */
+const formatDay = (ts: string) => {
+  const d = new Date(`${ts.slice(0, 10)}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? ts.slice(0, 10) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+};
+
 
 
 /**
@@ -141,7 +147,10 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
   const canEdit = canUploadTo(rights, city);
   const roomPhotos = HUB_ROOMS.map((room) => ({
     room,
-    photos: hubPhotos.filter((p) => p.city.toLowerCase() === city.toLowerCase() && p.room === room),
+    // Oldest first, so "Kitchen 1" stays the same photo when more are added.
+    photos: hubPhotos
+      .filter((p) => p.city.toLowerCase() === city.toLowerCase() && p.room === room)
+      .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at) || a.photo_id.localeCompare(b.photo_id)),
   })).filter((r) => r.photos.length);
   const flash = one(sp.error) ? { bad: true, text: one(sp.error) } : one(sp.added) ? { bad: false, text: `Added ${one(sp.added)} photo(s).` } : one(sp.removed) ? { bad: false, text: "Photo removed." } : undefined;
 
@@ -480,14 +489,23 @@ export default async function HubOverviewPage({ searchParams }: PageProps<"/dash
                     {r.room} <span className={styles.muted}>({r.photos.length})</span>
                   </h3>
                   <div className={s.gallery}>
-                    {r.photos.map((p) => (
+                    {r.photos.map((p, i) => (
                       <figure key={p.photo_id} className={s.shot}>
-                        <a href={`/api/hub-photo/${encodeURIComponent(p.photo_id)}`} target="_blank" rel="noreferrer">
+                        <a
+                          href={`/api/hub-photo/${encodeURIComponent(p.photo_id)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Added by ${p.recorded_by_name || p.recorded_by}`}
+                        >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={`/api/hub-photo/${encodeURIComponent(p.photo_id)}`} alt={`${r.room}, ${city} hub`} loading="lazy" />
                         </a>
                         <figcaption className={styles.muted}>
-                          {p.recorded_by_name || p.recorded_by} · {p.recorded_at.slice(0, 10)}
+                          {/* Photo name = room + number (user 2026-12-21); the uploader shows on hover. */}
+                          <b style={{ display: "block", color: "var(--text-primary, #0b0b0b)" }}>
+                            {r.room} {i + 1}
+                          </b>
+                          {formatDay(p.recorded_at)}
                           {canEdit && (
                             <form action={deleteHubPhoto} style={{ display: "inline" }}>
                               <input type="hidden" name="id" value={p.photo_id} />

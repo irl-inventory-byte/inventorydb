@@ -1,12 +1,37 @@
 import { requireRole } from "@/lib/authz";
-import { STEPS, STEP_LABEL, TRIP_ITEMS, isDone, nextStep, timeText, totalOf, whereNow, type CheckIn, type IfoTrip, type PhotoStep } from "@/lib/ifo-trip";
+import {
+  MODE_LABEL,
+  OTHER_PHOTOS,
+  STEP_LABEL,
+  TRIP_ITEMS,
+  isDone,
+  labelOf,
+  modeOf,
+  nextStep,
+  otherKey,
+  photoKeys,
+  photoStepsOf,
+  receiptsOf,
+  MAX_RECEIPTS,
+  stepsOf,
+  timeText,
+  totalOf,
+  whereNow,
+  type CheckIn,
+  type IfoTrip,
+  type ItemPhoto,
+  type PhotoStep,
+  type Step,
+} from "@/lib/ifo-trip";
 import { listTrips } from "@/lib/ifo-trip-store";
 import { one } from "@/lib/labels";
 import { formatIst } from "@/lib/time";
 import BackLink from "../BackLink";
 import styles from "../dashboard/dashboard.module.css";
 import { Chip } from "../demo-rigs/chips";
-import { uploadReceipt } from "../ifo-trips/actions";
+import { addReceipts, uploadReceipt } from "../ifo-trips/actions";
+import SubmitButton from "./SubmitButton";
+import ItemPhotoForm from "./ItemPhotoForm";
 import t from "../ifo-trips/trip.module.css";
 import PhotoCheckIn from "./PhotoCheckIn";
 
@@ -46,9 +71,12 @@ function Done({ c, target }: { c: CheckIn; target?: string }) {
 const PHOTO: Record<PhotoStep, { title: (tr: IfoTrip) => string; help: (tr: IfoTrip) => string; button: string; target: (tr: IfoTrip) => string }> = {
   left_hub: {
     title: () => "Leaving the hub",
-    help: (tr) => `Take a photo at the ${tr.from_city} hub. You'll see the road time to the airport.`,
+    help: (tr) =>
+      modeOf(tr) === "cab"
+        ? `Take a photo at the ${tr.from_city} hub. You'll see the road time to the ${tr.to_city} hub.`
+        : `Take a photo at the ${tr.from_city} hub. You'll see the road time to the airport.`,
     button: "Save: leaving the hub",
-    target: (tr) => `${tr.from_city} airport`,
+    target: (tr) => (modeOf(tr) === "cab" ? `the ${tr.to_city} hub` : `${tr.from_city} airport`),
   },
   airport: {
     title: () => "At the airport",
@@ -78,9 +106,19 @@ export default async function MyTripPage({ searchParams }: { searchParams: Promi
   const user = await requireRole("ifo");
   const sp = await searchParams;
   const trips = user.personId ? await listTrips({ ifoId: user.personId }) : [];
-  const open = trips.filter((x) => !x.cancel_at && !x.result);
-  // The oldest open trip first (do one trip at a time); else the latest finished one.
-  const trip = open.sort((a, b) => a.travel_date.localeCompare(b.travel_date) || a.created_at.localeCompare(b.created_at))[0] ?? trips.find((x) => !x.cancel_at);
+  // Open = the IFO still has steps to do. A return trip opens once its going trip reached the hub.
+  const byId = new Map(trips.map((x) => [x.trip_id, x]));
+  const goingDone = (x: IfoTrip) => {
+    const g = x.return_of ? byId.get(x.return_of) : undefined;
+    return !g || !!g.checkins.arrived || !!g.result || !!g.cancel_at;
+  };
+  const open = trips.filter((x) => !x.cancel_at && !x.result && !x.checkins.arrived && goingDone(x));
+  // The oldest open trip first (do one trip at a time); else the latest one.
+  const sorted = open.sort(
+    (a, b) => a.travel_date.localeCompare(b.travel_date) || a.travel_time.localeCompare(b.travel_time) || a.created_at.localeCompare(b.created_at),
+  );
+  const trip = sorted[0] ?? trips.find((x) => !x.cancel_at);
+  const going = trip?.return_of ? byId.get(trip.return_of) : undefined;
   const ok = one(sp.ok);
   const error = one(sp.error);
 
@@ -103,38 +141,70 @@ export default async function MyTripPage({ searchParams }: { searchParams: Promi
             <p>No trip for you yet. Admin creates your trip with the items you carry.</p>
           </div>
         ) : (
-          <TripView trip={trip} more={open.length - 1} />
+          <TripView trip={trip} more={open.length - 1} going={going} />
         )}
       </main>
     </div>
   );
 }
 
-function TripView({ trip, more }: { trip: IfoTrip; more: number }) {
+function PhotoBox({ trip, k, label, photo, now }: { trip: IfoTrip; k: string; label: string; photo?: ItemPhoto; now: boolean }) {
+  const locked = !!trip.receipt;
+  return (
+    <div className={photo ? t.photoBoxOk : t.photoBox}>
+      <b>{label}</b>
+      {photo && (
+        <a href={photo.url} target="_blank" rel="noreferrer" className={t.shot}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className={t.photo} src={photo.url} alt={`${label} photo`} />
+          <span className={styles.muted}>{formatIst(photo.at)}</span>
+        </a>
+      )}
+      {!locked && now && (
+        <ItemPhotoForm tripId={trip.trip_id} k={k} replace={!!photo} />
+      )}
+    </div>
+  );
+}
+
+function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: IfoTrip }) {
   const now = nextStep(trip);
   const w = whereNow(trip);
-  const cls = (s: (typeof STEPS)[number]) => (isDone(trip, s) ? t.stepDone : s === now ? t.stepNow : t.stepLater);
+  const steps = stepsOf(trip);
+  const cls = (s: Step) => (isDone(trip, s) ? t.stepDone : s === now ? t.stepNow : t.stepLater);
+  const need = photoKeys(trip);
+  const photos = trip.photos ?? {};
+  // Photos can be added or replaced from the start until the receipt is uploaded.
+  const photoOpen = !trip.receipt && !trip.cancel_at;
+  const others = Array.from({ length: OTHER_PHOTOS }, (_, i) => otherKey(i + 1));
+  const shownOthers = others.filter((k, i) => photos[k] || i === others.findIndex((x) => !photos[x]));
   return (
     <>
       <h1>
-        My trip: {trip.from_city} → {trip.to_city}
+        {trip.return_of ? "Return trip" : "My trip"}: {trip.from_city} → {trip.to_city}
       </h1>
       <p className={styles.muted}>
-        {totalOf(trip.items)} items · {trip.travel_date}
+        {MODE_LABEL[modeOf(trip)]} · {totalOf(trip.items)} items · {trip.travel_date}
         {trip.travel_time ? ` at ${timeText(trip.travel_time)}` : ""} · <Chip tone={w.tone}>{w.text}</Chip>
         {more > 0 && <> · {more} more trip{more === 1 ? "" : "s"} after this one</>}
       </p>
+      {going && (
+        <p className={t.rule}>
+          Going trip {going.from_city} → {going.to_city} ({going.travel_date}):{" "}
+          {going.result ? (going.result === "ok" ? "checked, all items correct" : "checked, items short") : going.checkins.arrived ? "reached, IM to check" : "cancelled"}.
+        </p>
+      )}
       <div className={t.steps}>
-        <span className={t.pillDone}>1 Items</span>
-        {STEPS.map((s, i) => (
+        <span className={t.pillDone}>Items</span>
+        {steps.map((s, i) => (
           <span key={s} className={isDone(trip, s) ? t.pillDone : s === now ? t.pillNow : t.pill}>
-            {i + 2} {STEP_LABEL[s]}
+            {i + 1} {STEP_LABEL[s]}
           </span>
         ))}
       </div>
 
       <div className={`${styles.card} ${t.stepDone}`}>
-        <h3 className={t.stepTitle}>1. Items I&apos;m carrying</h3>
+        <h3 className={t.stepTitle}>Items I&apos;m carrying</h3>
         <table className={styles.table} style={{ maxWidth: 380 }}>
           <tbody>
             {TRIP_ITEMS.filter(([k]) => trip.items[k]).map(([k, l]) => (
@@ -156,30 +226,56 @@ function TripView({ trip, more }: { trip: IfoTrip; more: number }) {
         <p className={t.rule}>Something wrong in this list? Tell Admin. Only Admin can change it.</p>
       </div>
 
+      <div className={`${styles.card} ${cls("photos")}`}>
+        <h3 className={t.stepTitle}>
+          1. Photo of each item {isDone(trip, "photos") && <Chip tone="green">Done</Chip>}
+        </h3>
+        <p className={styles.muted}>One photo per item, each uploaded on its own. Other items: add a photo if you carry any (not required).</p>
+        <div className={t.photoGrid}>
+          {need.map((k) => (
+            <PhotoBox key={k} trip={trip} k={k} label={`${labelOf(k)} (${trip.items[k]})`} photo={photos[k]} now={photoOpen} />
+          ))}
+          {(photoOpen ? shownOthers : others.filter((k) => photos[k])).map((k) => (
+            <PhotoBox key={k} trip={trip} k={k} label="Other items (optional)" photo={photos[k]} now={photoOpen} />
+          ))}
+        </div>
+      </div>
+
       <div className={`${styles.card} ${cls("receipt")}`}>
-        <h3 className={t.stepTitle}>2. Upload flight receipt {trip.receipt && <Chip tone="green">Done</Chip>}</h3>
-        <p className={styles.muted}>PDF only.</p>
+        <h3 className={t.stepTitle}>2. Upload items receipt {trip.receipt && <Chip tone="green">Done</Chip>}</h3>
+        <p className={styles.muted}>PDF only. More than one? Pick them all at once, or add more until you leave the hub. Opens after every item photo is in; the photos are locked after this.</p>
         {trip.receipt ? (
-          <p>
-            <a href={trip.receipt} target="_blank" rel="noreferrer">
-              📄 {trip.receipt_name}
-            </a>{" "}
-            <span className={styles.muted}>uploaded {formatIst(trip.receipt_at)}</span>
-          </p>
+          <>
+            {receiptsOf(trip).map((r, i) => (
+              <p key={r.url} style={{ margin: "4px 0" }}>
+                <a href={r.url} target="_blank" rel="noreferrer">
+                  📄 {r.name || `Receipt ${i + 1}`}
+                </a>{" "}
+                <span className={styles.muted}>uploaded {formatIst(r.at)}</span>
+              </p>
+            ))}
+            {!trip.checkins.left_hub && !trip.cancel_at && receiptsOf(trip).length < MAX_RECEIPTS && (
+              <form action={addReceipts} style={{ marginTop: 8 }}>
+                <input type="hidden" name="id" value={trip.trip_id} />
+                <input className={t.input} type="file" name="file" accept="application/pdf,.pdf" multiple required />
+                <div style={{ marginTop: 10 }}>
+                  <SubmitButton className={t.light} label="Add more receipts" />
+                </div>
+              </form>
+            )}
+          </>
         ) : now === "receipt" ? (
           <form action={uploadReceipt}>
             <input type="hidden" name="id" value={trip.trip_id} />
-            <input className={t.input} type="file" name="file" accept="application/pdf,.pdf" required />
+            <input className={t.input} type="file" name="file" accept="application/pdf,.pdf" multiple required />
             <div style={{ marginTop: 10 }}>
-              <button className={t.primary} type="submit">
-                Upload receipt
-              </button>
+              <SubmitButton className={t.primary} label="Upload items receipt" />
             </div>
           </form>
         ) : null}
       </div>
 
-      {(["left_hub", "airport", "landed", "arrived"] as const).map((s, i) => {
+      {photoStepsOf(trip).map((s, i) => {
         const c = trip.checkins[s];
         const info = PHOTO[s];
         return (

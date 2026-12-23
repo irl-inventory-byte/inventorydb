@@ -33,6 +33,15 @@ assert.equal(t.total.total, sumOf(day));
 assert.equal(t.lines.reduce((s, l) => s + l.total, 0), t.total.total);
 assert.equal(t.total.byPay.wallet + t.total.byPay.card + t.total.byPay.other, t.total.total);
 assert.equal(filterMmt(sample, "2026-12-16", "2026-12-17", "Akshay").length, 3);
+// Mode of transport and payment method filters (user 2026-12-21).
+assert.ok(filterMmt(sample, "2000-01-01", "2100-01-01", "", "", "", "", "Pune (PUN)").every((r) => sectorOf(r) === "Pune (PUN)"));
+assert.ok(filterMmt(sample, "2000-01-01", "2100-01-01", "", "", "", "", "Pune (PUN)").length > 0);
+assert.deepEqual(filterMmt(day, "2026-12-17", "2026-12-17", "", "", "cab").map(kindOf), day.filter((r) => kindOf(r) === "cab").map(kindOf));
+assert.ok(filterMmt(day, "2026-12-17", "2026-12-17", "", "", "", "wallet").every((r) => payOf(r.paid) === "wallet"));
+assert.equal(
+  filterMmt(sample, "2000-01-01", "2100-01-01", "", "", "flight", "wallet").length,
+  sample.filter((r) => kindOf(r) === "flight" && payOf(r.paid) === "wallet").length,
+);
 
 // Role filter: names matched to Manage people; a role in brackets wins; unknown or mixed-role names add nothing.
 {
@@ -70,4 +79,17 @@ if (process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL) {
   console.log(`live: ${sheet.rows.length} bookings`, Object.fromEntries(months));
   const d17 = filterMmt(sheet.rows, "2026-12-17", "2026-12-17");
   console.log("17 Dec:", d17.length, "trips", sumOf(d17));
+}
+
+// City filter: only cities with an active hub (user 2026-12-21).
+{
+  const { isActiveSector } = await import("../src/lib/mmt");
+  const { sameCity } = await import("../src/lib/booking-sheet");
+  const active = ["Bangalore", "Pune", "Bhopal"];
+  if (!isActiveSector("Pune (PUN)", active, sameCity)) throw new Error("Pune should be active");
+  if (isActiveSector("Guntur", active, sameCity)) throw new Error("Guntur should not be active");
+  if (!isActiveSector("Pune - Bhopal (Inter-City)", active, sameCity)) throw new Error("inter-city both active");
+  if (isActiveSector("Pune - Guntur (Inter-City)", active, sameCity)) throw new Error("inter-city one inactive");
+  if (isActiveSector("Unknown", active, sameCity)) throw new Error("Unknown is not a city");
+  console.log("city filter: ok");
 }

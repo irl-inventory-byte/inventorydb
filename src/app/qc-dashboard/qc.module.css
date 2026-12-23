@@ -1,0 +1,427 @@
+/* QC dashboard. Colours come from the dashboard palette variables (dashboard.module.css .root), so light and
+   dark mode both work. */
+.muted {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+.card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+.card h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.card h2 small {
+  font-weight: 400;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+.card h3 {
+  margin: 4px 0 0;
+  font-size: 0.95rem;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: end;
+}
+.filters label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.filters select,
+.filters input,
+.filters button,
+.sortBy select {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.9rem;
+}
+.filters button {
+  cursor: pointer;
+  border-color: var(--text-primary);
+}
+.sortBy {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+.kpi,
+.kpiStatic {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font: inherit;
+  color: inherit;
+}
+.kpi {
+  cursor: pointer;
+}
+.kpi:hover,
+.kpi:focus-visible {
+  border-color: var(--text-primary);
+}
+.kpiLabel {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.kpiValue {
+  font-size: 1.7rem;
+  font-weight: 700;
+}
+.kpiHint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.good {
+  color: var(--good);
+}
+.bad {
+  color: var(--critical);
+}
+.warn {
+  color: var(--series-4, #c98500);
+}
+.two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+@media (max-width: 800px) {
+  .two {
+    grid-template-columns: 1fr;
+  }
+}
+.scroll {
+  overflow-x: auto;
+}
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+.table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  padding: 8px;
+  border-bottom: 1px solid var(--grid);
+}
+.table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--grid);
+}
+.table tfoot td {
+  font-weight: 700;
+}
+.barCell {
+  width: 170px;
+}
+.bar {
+  height: 8px;
+  min-width: 110px;
+  border-radius: 4px;
+  background: var(--grid);
+  overflow: hidden;
+}
+.bar i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+}
+.barGood {
+  background: var(--good);
+}
+.barBad {
+  background: var(--critical);
+}
+.warnNote {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(250, 178, 25, 0.6);
+  background: rgba(250, 178, 25, 0.12);
+  font-size: 0.88rem;
+}
+.top3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.top3 > div {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+}
+.top3 b {
+  color: var(--critical);
+  font-size: 1.05rem;
+}
+.top3 small {
+  color: var(--text-muted);
+}
+.chip {
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.foot {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+.dialog {
+  border: none;
+  border-radius: 14px;
+  padding: 0;
+  width: 94vw;
+  max-width: 780px;
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.dialogIn {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  max-height: 80vh;
+  overflow: auto;
+}
+.dialogIn header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.dialogIn h3 {
+  margin: 0;
+}
+
+/* Two parts: 1 Dashboard, 2 QC Record. */
+.tabs {
+  display: flex;
+  gap: 8px;
+}
+.tab,
+.tabOn {
+  font: inherit;
+  font-weight: 600;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.tabOn {
+  background: var(--text-primary);
+  color: var(--surface-1);
+  border-color: var(--text-primary);
+}
+.grow {
+  flex: 1 1 240px;
+}
+.filters button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.pillPass,
+.pillFail {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.pillPass {
+  color: var(--good);
+  background: rgba(12, 163, 12, 0.12);
+}
+.pillFail {
+  color: var(--critical);
+  background: rgba(208, 59, 59, 0.12);
+}
+.comment {
+  color: var(--text-muted);
+}
+
+/* Report look, like the Travel Desk report (user 2026-12-23, replacing navy and purple): light blue-grey page,
+   white cards, navy buttons, small uppercase headings, numbers in a fixed-width font. Always light, whatever the
+   light/dark setting. The colour variables are set inline on the page root (REPORT_VARS in page.tsx). */
+.report {
+  --navy: #1e2a5e;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  background: #e9eef8;
+  color: #111827;
+}
+.report .card,
+.report .kpi,
+.report .kpiStatic {
+  border: none;
+  box-shadow: 0 1px 2px rgba(30, 42, 94, 0.06);
+}
+.report .card h2,
+.report .card h3 {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: #1f2937;
+}
+.report .card h2 small {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.report .kpiLabel {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: #374151;
+}
+.report .kpiValue {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+.report .table td {
+  font-variant-numeric: tabular-nums;
+}
+.report .kpi:hover,
+.report .kpi:focus-visible {
+  outline: 2px solid var(--navy);
+}
+.report .filters label {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: #374151;
+}
+.report .filters select,
+.report .filters input,
+.report .sortBy select {
+  border-color: #cfd6e4;
+  background: #ffffff;
+}
+.report .filters button {
+  border-color: #cfd6e4;
+  background: #ffffff;
+  font-weight: 600;
+}
+.report .filters .primary {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #ffffff;
+}
+.report .chip:hover {
+  border-color: var(--navy);
+}
+.report .table tbody tr:hover td {
+  background: #f4f6fb;
+}
+.report .warnNote {
+  border-color: #f4c7c3;
+  background: #fdeeee;
+  color: #b42318;
+}
+
+/* The two parts as tiles at the top of the page (user 2026-12-23). */
+.parts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 600px) {
+  .parts {
+    grid-template-columns: 1fr;
+  }
+}
+.part,
+.partOn {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  text-align: left;
+  font: inherit;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(30, 42, 94, 0.06);
+}
+.part:hover {
+  border-color: var(--navy, var(--text-primary));
+}
+.partOn {
+  background: var(--navy, var(--text-primary));
+  color: #ffffff;
+  cursor: default;
+}
+.partIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: #e9eef8;
+  color: var(--navy, var(--text-primary));
+}
+.partOn .partIcon {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+.part b,
+.partOn b {
+  display: block;
+  font-size: 1rem;
+}
+.part small {
+  color: var(--text-secondary);
+}
+.partOn small {
+  color: rgba(255, 255, 255, 0.8);
+}
+.primary {
+  font-weight: 600;
+}

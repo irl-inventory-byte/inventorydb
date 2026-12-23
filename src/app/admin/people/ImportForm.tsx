@@ -4,7 +4,7 @@ import { useActionState, useState } from "react";
 import styles from "../admin.module.css";
 import { runImport, type ImportState } from "./import-actions";
 
-export default function ImportForm() {
+export default function ImportForm({ canAddLogins }: { canAddLogins: boolean }) {
   const [state, action, pending] = useActionState<ImportState, FormData>(runImport, { stage: "idle" });
   const [text, setText] = useState("");
 
@@ -27,6 +27,13 @@ export default function ImportForm() {
         className={styles.textarea}
       />
 
+      {canAddLogins && (
+        <label>
+          <input type="checkbox" name="logins" defaultChecked /> Also give each person a login (Manage users) with the
+          same role, using their email
+        </label>
+      )}
+
       <div className={styles.row}>
         <button type="submit" name="intent" value="preview" disabled={pending || !text.trim()}>
           Preview
@@ -41,7 +48,8 @@ export default function ImportForm() {
       {state.stage === "done" && (
         <p>
           Imported {state.added} {state.added === 1 ? "person" : "people"}
-          {state.skipped > 0 && `, skipped ${state.skipped} that already existed`}.
+          {state.skipped > 0 && `, skipped ${state.skipped} that already existed`}
+          {state.logins > 0 && `, added ${state.logins} ${state.logins === 1 ? "login" : "logins"}`}.
         </p>
       )}
 
@@ -64,6 +72,7 @@ export default function ImportForm() {
                 {state.adds.map((p, i) => (
                   <li key={i}>
                     {p.name} · {p.role.toUpperCase()} · {p.hub}
+                    {p.login && ` · ${p.login}`}
                   </li>
                 ))}
               </ul>

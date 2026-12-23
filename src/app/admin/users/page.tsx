@@ -7,6 +7,7 @@ import styles from "../admin.module.css";
 import { addUser } from "./actions";
 import UserRow from "./UserRow";
 import BackLink from "../../BackLink";
+import Pager, { pageOf } from "../../Pager";
 
 const ERRORS: Record<string, string> = {
   invalid: "Please enter a valid email and role.",
@@ -27,10 +28,12 @@ export default async function UsersPage({
     frole?: string | string[];
     fstatus?: string | string[];
     saved?: string | string[];
+    page?: string | string[];
   }>;
 }) {
   const me = await requireRole("admin");
-  const { error, q, frole, fstatus, saved } = await searchParams;
+  const sp = await searchParams;
+  const { error, q, frole, fstatus, saved } = sp;
   const text = typeof q === "string" ? q.trim().toLowerCase() : "";
   const roleFilter = typeof frole === "string" ? frole : "";
   const statusFilter = typeof fstatus === "string" ? fstatus : "";
@@ -54,6 +57,9 @@ export default async function UsersPage({
     return true;
   });
   const filtered = !!(text || roleFilter || statusFilter);
+  // 100 rows at a time: every user row carries a full people dropdown, so all rows made the page ~700 KB.
+  const usersPage = pageOf(shown, sp.page, 100);
+  const pageParams = { ...(text && { q: text }), ...(roleFilter && { frole: roleFilter }), ...(statusFilter && { fstatus: statusFilter }) };
   // Kept after each save, so the list stays filtered.
   const back = new URLSearchParams({
     ...(text && { q: text }),
@@ -175,9 +181,10 @@ export default async function UsersPage({
         Showing {shown.length} of {users.length} users. A role matches the primary or the secondary role.
       </p>
 
-      <div className={styles.list}>
+      <Pager path="/admin/users" params={pageParams} param="page" anchor="users-list" page={usersPage.page} pages={usersPage.pages} start={usersPage.start} shown={usersPage.rows.length} total={usersPage.total} />
+      <div className={styles.list} id="users-list">
         {shown.length === 0 && <p className={styles.muted}>No users match this filter.</p>}
-        {shown.map((u) => (
+        {usersPage.rows.map((u) => (
           <UserRow
             // A new key after each save, so the row always shows what is really saved.
             key={`${u.email}|${u.role}|${u.secondary_role}|${u.person_id}|${u.active}`}

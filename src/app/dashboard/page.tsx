@@ -7,7 +7,7 @@ import { buildHubTree, type HubNode } from "@/lib/hub-tree";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { STATUSES } from "@/lib/schema";
 import type { Acknowledgment, AppUser, DelayNote, HardwareUpdate, QcCheck, Status } from "@/lib/schema";
-import { HANDLER_ROLES, INVENTORY_ROLES, allowedTypes, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
+import { HANDLER_ROLES, INVENTORY_ROLES, NOT_RSM, allowedTypes, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
 import TypeSwitch from "../TypeSwitch";
 import RoleSwitch from "../RoleSwitch";
 import { BarList, n, type BarRow } from "./charts";
@@ -16,6 +16,7 @@ import { FieldUsageCard } from "./field-usage";
 import { fieldUsage, usageFilterOptions } from "@/lib/field-usage";
 import { dailyMoves, hourlyMoves, manyValues, moveFilterOptions, pickRange } from "@/lib/daily-moves";
 import { formatIst, istDate } from "@/lib/time";
+import { currentHoldNotes } from "@/lib/attention";
 import styles from "./dashboard.module.css";
 import { HubOrgChart, countHidden } from "./hub-tree-view";
 import AttentionFilter from "./attentionfilter";
@@ -273,7 +274,7 @@ const NOTES_PAGE_SIZE = 50;
 const USAGE_PAGE_SIZE = 100;
 
 export default async function DashboardPage({ searchParams }: { searchParams: DashboardSearchParams | Promise<DashboardSearchParams> }) {
-  const user = await requireRole();
+  const user = await requireRole(...NOT_RSM);
   const sp = await searchParams;
   // Everything the page depends on: who is looking (and in which role) and every filter in the URL.
   const key = JSON.stringify([
@@ -400,6 +401,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   );
   const unknownCity = one(sp.ucity);
   const unknownShown = unknownRows.filter((r) => !unknownCity || r.city === unknownCity);
+  // Big tables send one page of rows at a time (all rows made the dashboard 1.5–2.5 MB); totals use every row.
+  const unknownPage = pageOf(unknownShown, sp.upage, 100);
   const unknownHref = (city: string) => {
     const q = new URLSearchParams({ type: "rig" });
     if (city) q.set("ucity", city);
@@ -489,6 +492,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
       href: string;
       cities: { city: string; count: number; pct: number; href: string }[]; // this team's items, by city of current_hub
       cardColor: { color: string; count: number; pct: number; href: string }[]; // this team's SD cards, by Green/Black
+      cardStorage: { storage: string; count: number; pct: number; href: string }[]; // this team's SD cards, by 256/512 GB
     }[]; // Rig team / Productivity team breakdown, each split by city and by SD card colour, opened from the tile
     defn?: string; // one-line definition shown under the tile (e.g. what "Lost" vs "Broken" means)
     storageOverrideKey?: string; // settings key for an admin-editable manual override of `storage` (see dashboard/actions.ts)
@@ -718,9 +722,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
           : rigCount[k]
             ? rigShare(rigCount[k])
             : (RIG_TILE[k].hint ?? ""),
-    // "Dead / Retired" opens the Dead rigs scan-to-retire page instead of the filtered Rig checks
-    // list — that's the page meant for working with dead rigs, not a read-only list of them.
-    href: k === "dead" ? "/rigs/retire" : `/rigs?state=${k}`,
+    // "Dead / Retired" opens the Dead rigs page at its list of every retired rig (user 2026-12-23).
+    href: k === "dead" ? "/rigs/retire#retired" : `/rigs?state=${k}`,
     icon: RIG_TILE[k].icon,
     color: RIG_TILE[k].color,
     // Rigs with field officers: city-wise list too, like SD cards and mobiles.
@@ -881,6 +884,23 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
       // team's own total (100%) — drop it rather than show the same number twice.
       cities: cities.length === 1 && cities[0].pct === 100 ? [] : cities,
       cardColor: cardColorFor(list, href),
+      // 256 / 512 GB split of the same SD cards (user, 2026-12-20).
+      cardStorage: (() => {
+        const count = new Map<string, number>();
+        for (const i of list) if (i.item_type === "sd_card") count.set(cardStorage(i.attributes), (count.get(cardStorage(i.attributes)) ?? 0) + 1);
+        const total = [...count.values()].reduce((t, v) => t + v, 0);
+        const rank = (x: string) => (x === "256 GB" ? 0 : x === "512 GB" ? 1 : 2);
+        return [...count.entries()]
+          .sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]))
+          .map(([storage, c]) => ({
+            storage,
+            count: c,
+            pct: total ? Math.round((c / total) * 100) : 0,
+            href: hubIdList
+              ? inventory({ status: "with_rig,in_stock", hub: hubIdList, type: "sd_card", ...(storage !== "Unknown" && { storage }) })
+              : inventory({ status: "with_rig", type: "sd_card", ...(storage !== "Unknown" && { storage }) }),
+          }));
+      })(),
     };
   });
 
@@ -1381,6 +1401,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // Click a row: only that row's delayed items, with their details (?adetail=<row>), shown under the table.
   const detailKey = one(sp.adetail);
   const detailRow = shownDelayed.find((g) => g.key === detailKey);
+  const delayedPage = pageOf(shownDelayed, sp.apage, 100);
   const attentionKeep: Record<string, string> = {};
   for (const k of ["type", "empty", "acity", "arole", ...MOVE_KEYS, ...EXTRA_KEYS]) if (val(k)) attentionKeep[k] = val(k);
   const detailHref = (key: string) => `/dashboard?${new URLSearchParams({ ...attentionKeep, adetail: key })}#delayed-items`;
@@ -1390,8 +1411,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   const delayNoteLog = delayNotes.slice().sort((a, b) => Date.parse(b.recorded_at || "0") - Date.parse(a.recorded_at || "0"));
   // Latest note per item_id, for the inline "Note" column on the Needs attention table below —
   // delayNoteLog is already newest-first, so the first one seen per item wins.
-  const latestNoteByItem = new Map<string, (typeof delayNoteLog)[number]>();
-  for (const note of delayNoteLog) if (!latestNoteByItem.has(note.item_id)) latestNoteByItem.set(note.item_id, note);
+  // Only notes from each item's current hold (an older note belongs to an earlier send).
+  const latestNoteByItem = currentHoldNotes(delayNoteLog, shownDelayed.flatMap((g) => g.items), now);
   // Only one page of the notes log is sent to the browser (it had 1,000+ rows).
   const notesPage = pageOf(delayNoteLog, sp.dnpage, NOTES_PAGE_SIZE);
   // "Moved per day" and "Moved per hour of day": each has its own Items, Person, City and Role filters, and
@@ -1956,6 +1977,19 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                                 </span>
                               </Link>
                             ))}
+                            {t.cardStorage.map((cs, idx) => (
+                              <Link
+                                key={cs.storage}
+                                href={cs.href}
+                                style={{ paddingLeft: 24, color: "#64748b", ...(idx === 0 && { borderTop: "1px solid #e2e8f0", marginTop: 4, paddingTop: 6 }) }}
+                              >
+                                <span>{cs.storage === "Unknown" ? "Size not set" : cs.storage}</span>
+                                <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
+                                  <b style={{ fontWeight: 500 }}>{n(cs.count)}</b>
+                                  <span style={{ minWidth: 38, textAlign: "right", color: "#94a3b8", fontSize: "0.78rem" }}>{cs.pct}%</span>
+                                </span>
+                              </Link>
+                            ))}
                           </div>
                         ))}
                       </div>
@@ -2029,6 +2063,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                     );
                   })}
                 </nav>
+                <Pager path="/dashboard" params={sp} param="upage" anchor="unknown" page={unknownPage.page} pages={unknownPage.pages} start={unknownPage.start} shown={unknownPage.rows.length} total={unknownPage.total} />
                 <div
                   className={styles.tableScroll}
                   role="region"
@@ -2047,7 +2082,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                       </tr>
                     </thead>
                     <tbody>
-                      {unknownShown.map((r) => (
+                      {unknownPage.rows.map((r) => (
                         <tr key={r.item_id}>
                           <td>
                             <Link href={`/rigs/unknown?${new URLSearchParams({ rig: r.item_id })}#report`} className={styles.link}>
@@ -2347,6 +2382,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                 No delayed {rigView ? "rigs" : mobileView ? "mobiles" : powerBankView ? "power banks" : "cards"} right now.
               </p>
             ) : (
+              <>
+              <Pager path="/dashboard" params={sp} param="apage" anchor="attention" page={delayedPage.page} pages={delayedPage.pages} start={delayedPage.start} shown={delayedPage.rows.length} total={delayedPage.total} />
               <div
                 className={styles.tableScroll}
                 role="region"
@@ -2365,7 +2402,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                     </tr>
                   </thead>
                   <tbody>
-                    {shownDelayed.map((r) => {
+                    {delayedPage.rows.map((r) => {
                       // This row can be several items (same type/person/role/city/sender/send-date)
                       // grouped into one Count. Each item has its OWN note (saved per item_id below in
                       // the drill-down table), so collect every one of them here instead of picking just
@@ -2472,6 +2509,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                   </tfoot>
                 </table>
               </div>
+              </>
             )}
 
             {detailRow && (

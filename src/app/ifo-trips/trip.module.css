@@ -145,3 +145,110 @@
   min-height: 70px;
   width: 100%;
 }
+/* IFO item photos: one box per item type (user 2026-12-21). */
+.photoGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.photoBox {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  border: 1px dashed #bbb;
+  border-radius: 10px;
+  padding: 10px;
+}
+.photoBoxOk {
+  composes: photoBox;
+  border: 1px solid #9bd3a9;
+  background: #f2fbf4;
+}
+.photoForm {
+  display: grid;
+  gap: 6px;
+}
+.photoForm .input {
+  min-width: 0;
+  width: 100%;
+}
+.returnBox {
+  margin-top: 12px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.returnTick {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+/* "Add return" on a trip row (return ticket booked later). */
+.addReturn {
+  position: relative;
+  display: inline-block;
+  margin-bottom: 6px;
+}
+.addReturn > summary {
+  list-style: none;
+  display: inline-block;
+}
+.addReturn > summary::-webkit-details-marker {
+  display: none;
+}
+.addReturnForm {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: 280px;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: #fff;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  text-align: left;
+}
+.inlineCount {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+/* IFO arrivals: filters and the "all photos of this IFO on this day" panel. */
+.filterBar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+.filterButtons {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.galleryHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.bigPhoto {
+  width: 100%;
+  height: 180px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e5e5e5);
+}
+.nameLink {
+  font-weight: 700;
+  color: #1d4ed8;
+  text-decoration: underline;
+}
