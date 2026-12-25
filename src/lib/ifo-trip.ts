@@ -68,7 +68,15 @@ export const OTHER_PHOTOS = 5;
 export const otherKey = (n: number) => `other_${n}`;
 export const isOtherKey = (k: string) => /^other_[1-5]$/.test(k);
 
+export interface PhotoLocation { lat: number; lng: number }
+export function parsePhotoLocation(latitude: string, longitude: string): PhotoLocation | null {
+  if (![latitude, longitude].every(v => /^-?\d{1,3}(?:\.\d+)?$/.test(v))) return null;
+  const lat = Number(latitude), lng = Number(longitude);
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+
 export interface ItemPhoto {
+  location?: PhotoLocation | null;
   url: string;
   name: string;
   at: string;

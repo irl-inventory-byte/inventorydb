@@ -23,6 +23,7 @@ import BulkAddForm from "./BulkAddForm";
 import { applyCorrection } from "./actions";
 import CorrectionPanel from "./CorrectionPanel";
 import DeleteItemPopup from "./DeleteItemPopup";
+import { inventoryQuery, searchInventory } from "@/lib/inventory-search";
 import SearchBox from "./SearchBox";
 
 const PAGE_SIZE = 100;
@@ -184,29 +185,11 @@ export default async function InventoryPage({
   const canAddPowerBank =
     (powerBankView || type === "") && POWER_BANK_ADD_ROLES.includes(user.role) && canSeeType(user.role, "power_bank");
 
-  const q = one(sp.q).trim().toLowerCase();
-  // Several searches at once: separate them with commas, semicolons or new lines, e.g. "IC-6, IC-7, 3566…".
-  // A part with spaces made of several codes (each with a digit, 4+ characters) is split into those codes.
-  // Each search as typed (for the "Not found" list), keyed by its lower-case form.
-  const typed = new Map<string, string>();
-  const terms = [
-    ...new Set(
-      one(sp.q)
-        .trim()
-        .split(/[,;\n]+/)
-        .map((t) => t.trim())
-        .filter(Boolean)
-        .flatMap((t) => {
-          const words = t.split(/\s+/);
-          const parts = words.length > 1 && words.every((w) => w.length >= 4 && /\d/.test(w)) ? words : [t];
-          return parts.map((x) => {
-            if (!typed.has(x.toLowerCase())) typed.set(x.toLowerCase(), x);
-            return x.toLowerCase();
-          });
-        }),
-    ),
-  ];
-  const plainQ = (v: string) => v.toLowerCase().replace(/\s+/g, "");
+  const q = one(sp.q).trim();
+  const choice = one(sp.match);
+  const match = choice === "exact" || choice === "partial" ? choice : "";
+  const query = inventoryQuery(q, match);
+  const { terms, typed, mode } = query;
 
   // Filters can hold several values: ?status=a&status=b or ?status=a,b
   const many = (v: string | string[] | undefined) =>
@@ -314,7 +297,7 @@ export default async function InventoryPage({
     return Number.isNaN(t) ? "" : istDate(new Date(t));
   };
 
-  const matches = items.filter(
+  const filteredItems = items.filter(
     (item) =>
       (!from || (lastDay(item) !== "" && lastDay(item) >= from)) &&
       (!to || (lastDay(item) !== "" && lastDay(item) <= to)) &&
@@ -324,29 +307,9 @@ export default async function InventoryPage({
       (!hubIds.length || hubIds.includes(item.current_hub)) &&
       (!cities.length || cities.includes(hubCity.get(item.current_hub) ?? "")) &&
       (!holder || item.current_holder === holder) &&
-      (holder || !foRole || personRole.get(item.current_holder) === foRole) &&
-      (!terms.length ||
-        terms.some(
-          (t) =>
-            (item.item_id ?? "").toLowerCase().includes(t) ||
-            (item.prism_no ?? "").toLowerCase().includes(t) ||
-            (item.brand ?? "").toLowerCase().includes(t) ||
-            (item.model ?? "").toLowerCase().includes(t) ||
-            (item.attributes ?? "").toLowerCase().includes(t) ||
-            // Asset Tags typed without the spaces still match ("androidphone-0221").
-            plainQ(item.attributes ?? "").includes(plainQ(t)),
-        ))
+      (holder || !foRole || personRole.get(item.current_holder) === foRole)
   );
-
-  // Several items searched: which of them matched nothing (with the other filters applied).
-  const termMatches = (item: (typeof items)[number], t: string) =>
-    (item.item_id ?? "").toLowerCase().includes(t) ||
-    (item.prism_no ?? "").toLowerCase().includes(t) ||
-    (item.brand ?? "").toLowerCase().includes(t) ||
-    (item.model ?? "").toLowerCase().includes(t) ||
-    (item.attributes ?? "").toLowerCase().includes(t) ||
-    plainQ(item.attributes ?? "").includes(plainQ(t));
-  const notFound = terms.length > 1 ? terms.filter((t) => !matches.some((item) => termMatches(item, t))) : [];
+  const { matches, notFound } = searchInventory(filteredItems, query);
 
   const pages = Math.max(
     1,
@@ -371,6 +334,7 @@ export default async function InventoryPage({
   const pageLink = (p: number) => {
     const params = new URLSearchParams({
       ...(q && { q }),
+      ...(match && { match }),
       ...(status && { status }),
       ...(storage && { storage }),
       ...(hub && { hub }),
@@ -805,7 +769,7 @@ export default async function InventoryPage({
         role={user.role}
         current={type}
         path="/inventory"
-        params={{ q: one(sp.q), status, hub, city, from, to, holder, late: lateOnly ? "1" : "" }}
+        params={{ q: one(sp.q), match, status, hub, city, from, to, holder, late: lateOnly ? "1" : "" }}
       />
 
       {one(sp.done) && (
@@ -1010,7 +974,7 @@ export default async function InventoryPage({
       {/* Search in the background: the page stays on screen until the results are ready. */}
       <Form action="/inventory" className={styles.row} scroll={false} data-progress="1">
         {type && <input type="hidden" name="type" value={type} />}
-        <SearchBox defaultValue={one(sp.q)} />
+        <SearchBox key={JSON.stringify([one(sp.q), match])} defaultValue={one(sp.q)} initialMode={match || undefined} />
 
         <MultiSelect
           name="status"
@@ -1141,7 +1105,8 @@ export default async function InventoryPage({
       </Form>
 
       <p className={styles.muted}>
-        {terms.length > 1 && `${terms.length} searches · `}
+        {terms.length > 0 && <strong>{mode === "exact" ? "Exact match" : "Partial match"} · </strong>}
+        {terms.length > 1 && `${terms.length - notFound.length} of ${terms.length} searches matched · `}
         {matches.length} of {items.length} items. Showing{" "}
         {shown.length ? (page - 1) * PAGE_SIZE + 1 : 0}–
         {(page - 1) * PAGE_SIZE + shown.length}.

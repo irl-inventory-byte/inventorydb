@@ -5,12 +5,18 @@ import { requireRole } from "@/lib/authz";
 import { ROLE_LABELS } from "@/lib/labels";
 import { getStore } from "@/lib/store";
 import styles from "../admin.module.css";
-import { addUser } from "./actions";
+import { AddUser, CreateIfo } from "./IfoFields";
+import { Fragment } from "react";
 import UserRow from "./UserRow";
 import BackLink from "../../BackLink";
 import Pager, { pageOf } from "../../Pager";
 
 const ERRORS: Record<string, string> = {
+  ifoInput: "Enter the IFO’s name, a valid 10-digit mobile number and an active hub.",
+  ifoConflict: "That email or mobile is already in Manage People. Check the existing profile and select the correct IFO instead.",
+  ifoTaken: "This IFO is already linked to another login. Check Manage Users before linking.",
+  ifoChanged: "This login has changed. Refresh and check its role and linked person.",
+  ifoWrite: "Could not finish linking. Check Manage People for the profile before retrying.",
   invalid: "Please enter a valid email and role.",
   exists: "That email already has access.",
   person: "The linked person must be an active person of the same role as the login (e.g. an IM login → an IM). Or leave Linked person as none.",
@@ -39,7 +45,8 @@ export default async function UsersPage({
   const roleFilter = typeof frole === "string" ? frole : "";
   const statusFilter = typeof fstatus === "string" ? fstatus : "";
   const store = getStore();
-  const [users, people] = await Promise.all([store.list("users"), store.list("people")]);
+  const [users, people, allHubs] = await Promise.all([store.list("users"), store.list("people"), store.list("hubs")]);
+  const hubs = allHubs.filter(h => h.active !== "false").map(({ hub_id, name }) => ({ hub_id, name }));
   users.sort((a, b) => a.email.localeCompare(b.email));
   // Logins link to an IM or a rig team member; the server checks the role matches the login's role.
   const linkable = people
@@ -70,47 +77,6 @@ export default async function UsersPage({
   const savedUser = typeof saved === "string" ? users.find((u) => u.email.toLowerCase() === saved.toLowerCase()) : undefined;
   const banner: CSSProperties = { position: "sticky", top: 8, zIndex: 5, boxShadow: "0 2px 8px rgba(0,0,0,.12)" };
 
-  const roleSelect = (value?: string) => (
-    <select name="role" defaultValue={value ?? "im"}>
-      <option value="im">IM</option>
-      <option value="rig">Rig</option>
-      <option value="fo">FO</option>
-      <option value="ifo">IFO</option>
-      <option value="hardware">Hardware team</option>
-      <option value="qc">QC team</option>
-      <option value="internal">Internal team</option>
-      <option value="ic">IC</option>
-      <option value="rsm">RSM (demo rigs)</option>
-      <option value="admin">Admin</option>
-      <option value="viewer">Viewer (view only)</option>
-    </select>
-  );
-  const secondarySelect = () => (
-    <select name="secondary" defaultValue="" aria-label="Secondary role">
-      <option value="">Secondary role: none</option>
-      <option value="im">Secondary: IM</option>
-      <option value="rig">Secondary: Rig</option>
-      <option value="fo">Secondary: FO</option>
-      <option value="ifo">Secondary: IFO</option>
-      <option value="hardware">Secondary: Hardware team</option>
-      <option value="qc">Secondary: QC team</option>
-      <option value="internal">Secondary: Internal team</option>
-      <option value="ic">Secondary: IC</option>
-      <option value="rsm">Secondary: RSM</option>
-      <option value="admin">Secondary: Admin</option>
-    </select>
-  );
-  const personSelect = (value?: string) => (
-    <select name="person" defaultValue={value ?? ""}>
-      <option value="">Linked person: none</option>
-      {linkable.map((p) => (
-        <option key={p.person_id} value={p.person_id}>
-          {p.name} ({ROLE_LABELS[p.role]})
-        </option>
-      ))}
-    </select>
-  );
-
   return (
     <main className={styles.page}>
       <p className={styles.back}>
@@ -139,18 +105,12 @@ export default async function UsersPage({
         <p className={styles.ok} role="status" style={banner}>
           Saved {savedUser.email}: {ROLE_LABELS[savedUser.role] ?? savedUser.role}
           {savedUser.secondary_role ? ` + ${ROLE_LABELS[savedUser.secondary_role as keyof typeof ROLE_LABELS] ?? savedUser.secondary_role}` : ""}
+          {savedUser.role === "ifo" && savedUser.person_id && ` · Linked to ${nameOf.get(savedUser.person_id) ?? "IFO"}`}
           {savedUser.active === "false" ? " (inactive)" : ""}. It applies straight away.
         </p>
       )}
 
-      <form action={addUser} className={styles.row}>
-        <input type="hidden" name="back" value={back} />
-        <input name="email" type="email" placeholder="Google email" required />
-        {roleSelect()}
-        {secondarySelect()}
-        {personSelect()}
-        <button type="submit">Add user</button>
-      </form>
+      <AddUser key={typeof saved === "string" ? saved : "new"} back={back} hubs={hubs} people={linkable.map(({ name, role, person_id }) => ({ name, role, person_id }))} />
 
       <h2 style={{ marginTop: 24 }}>Find a user</h2>
       <FilterForm action="/admin/users" className={styles.row}>
@@ -186,14 +146,17 @@ export default async function UsersPage({
       <div className={styles.list} id="users-list">
         {shown.length === 0 && <p className={styles.muted}>No users match this filter.</p>}
         {usersPage.rows.map((u) => (
+          <Fragment key={`${u.email}|${u.role}|${u.secondary_role}|${u.person_id}|${u.active}`}>
           <UserRow
-            // A new key after each save, so the row always shows what is really saved.
-            key={`${u.email}|${u.role}|${u.secondary_role}|${u.person_id}|${u.active}`}
             user={u}
             linkable={linkable}
             isMe={u.email.toLowerCase() === me.email?.toLowerCase()}
             back={back}
           />
+          {u.role === "ifo" && !u.person_id && u.active !== "false" && (
+            <CreateIfo email={u.email} back={back} hubs={hubs} />
+          )}
+          </Fragment>
         ))}
       </div>
     </main>

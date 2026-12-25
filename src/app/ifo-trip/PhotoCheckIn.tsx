@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { phoneLocation } from "./photo-location";
 import { checkIn } from "../ifo-trips/actions";
 import t from "../ifo-trips/trip.module.css";
 import { shrinkInputPhoto } from "../shrink-photo";
@@ -17,25 +18,18 @@ export default function PhotoCheckIn({ tripId, step, button }: { tripId: string;
   const [busy, setBusy] = useState(false);
   const [hasPhoto, setHasPhoto] = useState(false);
 
-  const send = () => {
+  const send = async () => {
     setMsg("");
-    if (!("geolocation" in navigator)) {
-      setMsg("This browser can't share your location. Use your phone's browser.");
-      return;
-    }
     setBusy(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        if (lat.current) lat.current.value = String(pos.coords.latitude);
-        if (lng.current) lng.current.value = String(pos.coords.longitude);
-        form.current?.requestSubmit();
-      },
-      () => {
-        setBusy(false);
-        setMsg("Location is off or blocked. Allow location for this site in your browser settings, then try again.");
-      },
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 },
-    );
+    try {
+      const coords = await phoneLocation();
+      if (lat.current) lat.current.value = String(coords.latitude);
+      if (lng.current) lng.current.value = String(coords.longitude);
+      form.current?.requestSubmit();
+    } catch (error) {
+      setBusy(false);
+      setMsg((error as Error).message);
+    }
   };
 
   return (

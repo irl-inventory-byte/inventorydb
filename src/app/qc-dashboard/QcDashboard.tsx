@@ -2,9 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { QcCheck, QcSheetData } from "@/lib/qc-sheet";
+import { Icon, type IconName } from "../dashboard/icons";
+import QcTrend from "./QcTrend";
 import s from "./qc.module.css";
 
 type Period = "today" | "yesterday" | "7" | "30" | "month" | "all";
+const FEED = 60;
 type Tally = { t: number; p: number; f: number };
 
 const pct = (a: number, b: number) => (b ? `${Math.round((a * 100) / b)}%` : "–");
@@ -30,6 +33,7 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
   const [city, setCity] = useState("");
   const [sort, setSort] = useState<"rate" | "total" | "fail">("rate");
   const [shown, setShown] = useState<{ title: string; list: QcCheck[] } | null>(null);
+  const [find, setFind] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -92,26 +96,35 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
     [v.ops, sort],
   );
 
+  // Newest first: the server already sorts by day, then by entry time.
+  const recent = useMemo(() => {
+    const words = find.trim().toLowerCase();
+    return words ? v.rows.filter((r) => `${r[3]} ${r[1]} ${r[2]} ${r[4]} ${r[6]} ${r[7]}`.toLowerCase().includes(words)) : v.rows;
+  }, [v.rows, find]);
+  const pickPeriod = (p: Period) => { setPeriod(p); setFrom(""); setTo(""); };
+  const timeOf = (r: QcCheck) => (r[0] === today && r[8].length >= 16 ? r[8].slice(11, 16) : `${r[0].slice(8, 10)}/${r[0].slice(5, 7)}`);
+
   const citiesText = (m: Map<string, number>) =>
     [...m.entries()].sort((x, y) => y[1] - x[1]).map(([c, n]) => `${c} (${n})`).join(", ");
   const show = (title: string, list: QcCheck[]) => setShown({ title, list });
   const maxReason = v.reasons[0]?.[1].n ?? 1;
 
-  const kpi = (label: string, value: string | number, list: QcCheck[], tone = "") => (
+  const kpi = (label: string, value: string | number, list: QcCheck[], icon: IconName, tone = "") => (
     <button key={label} type="button" className={s.kpi} onClick={() => show(label, list)}>
-      <span className={s.kpiLabel}>{label}</span>
+      <span className={s.kpiLabel}>{label}<Icon name={icon} size={15} /></span>
       <span className={`${s.kpiValue} ${tone}`}>{value}</span>
-      <span className={s.kpiHint}>Click to view</span>
+      <span className={s.kpiHint}>View checks</span>
     </button>
   );
 
   return (
     <>
-      <section className={s.card}>
+      <div className={s.overview}>
+        <section className={`${s.card} ${s.filterCard}`} aria-label="Filters">
         <div className={s.filters}>
           <label>
             Period
-            <select value={period} onChange={(e) => { setPeriod(e.target.value as Period); setFrom(""); setTo(""); }}>
+            <select value={period} onChange={(e) => pickPeriod(e.target.value as Period)}>
               <option value="today">Today</option>
               <option value="yesterday">Yesterday</option>
               <option value="7">Last 7 days</option>
@@ -137,21 +150,71 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
               ))}
             </select>
           </label>
-          <button type="button" onClick={() => { setFrom(""); setTo(""); }}>Clear dates</button>
+          <button type="button" className={s.button} onClick={() => { setFrom(""); setTo(""); }}>Clear dates</button>
         </div>
-      </section>
+        </section>
 
-      <div className={s.kpis}>
-        {kpi("Total QC", v.rows.length, v.rows)}
-        {kpi("Pass", v.pass.length, v.pass, s.good)}
-        {kpi("Fail", v.fail.length, v.fail, s.bad)}
-        {kpi("Damaged", v.damaged.length, v.damaged, s.warn)}
-        {kpi("Pass rate", pct(v.pass.length, v.rows.length), v.pass)}
-        {kpi("Fail rate", pct(v.fail.length, v.rows.length), v.fail, s.bad)}
+        <div className={s.main}>
+          <div className={s.kpis}>
+            {kpi("Total QC", v.rows.length, v.rows, "layers")}
+            {kpi("Pass", v.pass.length, v.pass, "check", s.good)}
+            {kpi("Fail", v.fail.length, v.fail, "alert", s.bad)}
+            {kpi("Damaged", v.damaged.length, v.damaged, "wrench", s.warn)}
+            {kpi("Pass rate", pct(v.pass.length, v.rows.length), v.pass, "shield")}
+            {kpi("Fail rate", pct(v.fail.length, v.rows.length), v.fail, "activity", s.bad)}
+          </div>
+          <section className={s.trend}>
+            <QcTrend rows={v.rows} />
+          </section>
+        </div>
+
+        <div className={s.activity}>
+          <section className={s.activityIn}>
+            <h2>Latest checks</h2>
+            <div className={s.periods} role="group" aria-label="Period">
+              {([["today", "Today"], ["yesterday", "Yesterday"], ["7", "7 days"]] as const).map(([p, label]) => {
+                const on = period === p && !from && !to;
+                return (
+                  <button key={p} type="button" aria-pressed={on} className={on ? s.periodOn : s.period} onClick={() => pickPeriod(p)}>{label}</button>
+                );
+              })}
+            </div>
+            <label className={s.search}>
+              <Icon name="search" size={16} />
+              <input type="search" aria-label="Search latest checks" placeholder="IC, operator or reason" value={find} onChange={(e) => setFind(e.target.value)} />
+            </label>
+            <p className={s.count}><b>{recent.length}</b> {recent.length === 1 ? "check" : "checks"}{find.trim() ? " found" : " in this period"}</p>
+            {recent.length === 0 ? (
+              <p className={s.empty}>{find.trim() ? "No checks match this search." : "No QC checks in this period."}</p>
+            ) : (
+              <ul className={s.feed}>
+                {recent.slice(0, FEED).map((r, i) => (
+                  <li key={i}>
+                    <button type="button" className={s.feedRow} onClick={() => show(r[3] || "QC check", [r])}>
+                      <span className={r[4] === "Pass" ? s.markPass : r[4] === "Fail" ? s.markFail : s.mark}>
+                        <Icon name={r[4] === "Pass" ? "check" : r[4] === "Fail" ? "alert" : "clock"} size={17} />
+                      </span>
+                      <span>
+                        <b>{r[3] || "No IC number"} {r[4] === "Pass" ? "passed" : r[4] === "Fail" ? "failed" : r[4]}</b>
+                        <small>{r[4] === "Fail" && r[6] ? r[6] : r[1]}</small>
+                        <small>{r[4] === "Fail" && r[6] ? `${r[1]}, ${r[2]}` : r[2]}</small>
+                      </span>
+                      <time>{timeOf(r)}</time>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {recent.length > FEED && (
+              <button type="button" className={s.chip} onClick={() => show("Latest checks", recent)}>View all {recent.length}</button>
+            )}
+          </section>
+        </div>
       </div>
 
+      <div className={s.lower}>
       <div className={s.two}>
-        <section className={s.card}>
+        <section id="qc-cities" className={s.card}>
           <h2>City breakdown</h2>
           <div className={s.scroll}>
             <table className={s.table}>
@@ -159,14 +222,15 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
               <tbody>
                 {v.cities.length === 0 && <tr><td colSpan={6}>No QC checks in this period.</td></tr>}
                 {v.cities.map(([c, o]) => (
-                  <tr key={c}><td>{c}</td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td><td>{pct(o.p, o.t)}</td><td className={o.f ? s.bad : undefined}>{pct(o.f, o.t)}</td></tr>
+                  <tr key={c}><td><button type="button" className={s.name} onClick={() => show(c, v.rows.filter((r) => r[2] === c))}>{c}</button></td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td><td>{pct(o.p, o.t)}</td><td className={o.f ? s.bad : undefined}>{pct(o.f, o.t)}</td></tr>
                 ))}
               </tbody>
             </table>
           </div>
         </section>
 
-        <section className={s.card}>
+        <section id="qc-operators" className={s.card}>
+          <div className={s.cardHead}>
           <h2>Operator leaderboard</h2>
           <label className={s.sortBy}>
             Sort by{" "}
@@ -176,13 +240,14 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
               <option value="fail">Most fails</option>
             </select>
           </label>
+          </div>
           <div className={s.scroll}>
             <table className={s.table}>
               <thead><tr><th>#</th><th>Operator</th><th>Total</th><th>Pass</th><th>Fail</th><th>Pass %</th><th>Fail %</th></tr></thead>
               <tbody>
                 {board.length === 0 && <tr><td colSpan={7}>No QC checks in this period.</td></tr>}
                 {board.map(([n, o], i) => (
-                  <tr key={n}><td>{i + 1}</td><td>{n}</td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td><td>{pct(o.p, o.t)}</td><td className={o.f ? s.bad : undefined}>{pct(o.f, o.t)}</td></tr>
+                  <tr key={n}><td>{i + 1}</td><td><button type="button" className={s.name} onClick={() => show(n, v.rows.filter((r) => r[1] === n))}>{n}</button></td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td><td>{pct(o.p, o.t)}</td><td className={o.f ? s.bad : undefined}>{pct(o.f, o.t)}</td></tr>
                 ))}
               </tbody>
             </table>
@@ -190,7 +255,7 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
         </section>
       </div>
 
-      <section className={s.card}>
+      <section id="qc-reasons" className={s.card}>
         <h2>
           Fail reason analysis <small>({v.fail.length} failed units)</small>
         </h2>
@@ -204,17 +269,17 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
             <h3>Top 3 fail reasons</h3>
             <div className={s.top3}>
               {v.reasons.slice(0, 3).map(([x, o], i) => (
-                <div key={x}>
+                <button key={x} type="button" onClick={() => show(x, o.list)}>
                   <small>#{i + 1}</small>
                   <b>{x}</b>
                   <small>{o.n} {o.n === 1 ? "time" : "times"} · {pct1(o.n, v.fail.length)} · {citiesText(o.cities)}</small>
-                </div>
+                </button>
               ))}
             </div>
             <h3>Full breakdown</h3>
             <div className={s.scroll}>
               <table className={s.table}>
-                <thead><tr><th>Reason</th><th>Count</th><th>% of failed units</th><th>City</th><th>IC numbers</th><th /></tr></thead>
+                <thead><tr><th>Reason</th><th>Count</th><th>% of failed units</th><th>City</th><th>IC numbers</th><th>Share</th></tr></thead>
                 <tbody>
                   {v.reasons.map(([x, o]) => (
                     <tr key={x}>
@@ -240,7 +305,7 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
         )}
       </section>
 
-      <section className={s.card}>
+      <section id="qc-progress" className={s.card}>
         <h2>Operator progress</h2>
         <p className={s.foot}>Follows the date filter above.</p>
         <div className={s.kpis}>
@@ -256,7 +321,7 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
                 <tr key={n}>
                   <td>{n}</td><td>{o.t}</td><td>{o.p}</td><td>{o.f}</td>
                   <td className={s.barCell}>
-                    <div className={s.bar} title={pct(o.p, o.t)}><i style={{ width: `${o.t ? (o.p * 100) / o.t : 0}%` }} className={s.barGood} /></div>
+                    <div className={s.barRow}><div className={s.bar}><i style={{ width: `${o.t ? (o.p * 100) / o.t : 0}%` }} className={s.barGood} /></div><span>{pct(o.p, o.t)}</span></div>
                   </td>
                 </tr>
               ))}
@@ -265,6 +330,8 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
           </table>
         </div>
       </section>
+
+      </div>
 
       <dialog ref={dialog} className={s.dialog} onClose={() => setShown(null)}>
         {shown && (
@@ -279,8 +346,8 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
                 <tbody>
                   {shown.list.map((r, i) => (
                     <tr key={i}>
-                      <td>{r[0]}</td><td>{r[3]}</td><td>{r[1]}</td><td>{r[2]}</td>
-                      <td className={r[4] === "Pass" ? s.good : s.bad}>{r[4]}</td>
+                      <td className={s.nowrap}>{r[0]}</td><td className={s.nowrap}>{r[3]}</td><td>{r[1]}</td><td>{r[2]}</td>
+                      <td className={s.nowrap}><span className={r[4] === "Pass" ? s.pillPass : s.pillFail}>{r[4]}</span></td>
                       <td>{r[5] ? "Yes" : ""}</td><td>{r[6]}</td>
                     </tr>
                   ))}

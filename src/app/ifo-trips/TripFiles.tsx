@@ -1,3 +1,4 @@
+import PhotoLocationLink from "./PhotoLocationLink";
 import { isOtherKey, labelOf, receiptsOf, type IfoTrip, type TripItem } from "@/lib/ifo-trip";
 import styles from "../dashboard/dashboard.module.css";
 
@@ -13,6 +14,7 @@ export default function TripFiles({ tr }: { tr: IfoTrip }) {
           <a href={p.url} target="_blank" rel="noreferrer">
             {isOtherKey(k) ? "Other" : labelOf(k as TripItem)}
           </a>
+          {p.location !== undefined && <> · <PhotoLocationLink location={p.location} /></>}
         </span>
       ))}
       {receiptsOf(tr).map((r, i, all) => (

@@ -88,7 +88,9 @@ export default function QcEntries({ data, today }: { data: QcSheetData; today: s
   const pass = rows.filter((r) => r[4] === "Pass").length;
 
   return (
-    <section className={s.card}>
+    <>
+    <div className={s.overview}>
+    <section className={`${s.card} ${s.filterCard}`} aria-label="Filters">
       <div className={s.filters}>
         <label className={s.grow}>
           Search IC / operator / city / reason
@@ -158,10 +160,16 @@ export default function QcEntries({ data, today }: { data: QcSheetData; today: s
             ))}
           </select>
         </label>
-        <button type="button" onClick={reset}>Clear filters</button>
-        <button type="button" className={s.primary} onClick={download} disabled={rows.length === 0}>Download (CSV)</button>
+        <button type="button" className={s.button} onClick={reset}>Clear filters</button>
       </div>
+    </section>
+    </div>
 
+    <section className={`${s.card} ${s.lower}`}>
+      <div className={s.cardHead}>
+      <h2>QC Record</h2>
+      <button type="button" className={s.primary} onClick={download} disabled={rows.length === 0}>Download (CSV)</button>
+      </div>
       <p className={s.muted}>
         {rows.length} {rows.length === 1 ? "entry" : "entries"} found · <span className={s.good}>{pass} pass</span> ·{" "}
         <span className={s.bad}>{rows.length - pass} fail</span>
@@ -193,10 +201,11 @@ export default function QcEntries({ data, today }: { data: QcSheetData; today: s
         </table>
       </div>
       {rows.length > limit && (
-        <button type="button" className={s.chip} onClick={() => setLimit(limit + PAGE)}>
+        <button type="button" className={`${s.chip} ${s.more}`} onClick={() => setLimit(limit + PAGE)}>
           Show {Math.min(PAGE, rows.length - limit)} more ({rows.length - limit} not shown)
         </button>
       )}
     </section>
+    </>
   );
 }

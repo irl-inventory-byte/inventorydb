@@ -1,0 +1,117 @@
+.chart {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  height: 100%;
+  container-type: inline-size;
+}
+.heading,
+.key {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.heading {
+  justify-content: space-between;
+}
+.heading h2 {
+  font-size: 1.05rem;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+.heading span,
+.key,
+.chart small {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+.plot {
+  margin: 12px 4px 19px 32px;
+  position: relative;
+  flex: 1;
+  min-height: 160px;
+  cursor: crosshair;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+.plot svg,
+.guide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.grid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed color-mix(in srgb, currentColor 17%, transparent);
+}
+.grid span {
+  position: absolute;
+  right: calc(100% + 9px);
+  transform: translateY(-50%);
+}
+.tick {
+  position: absolute;
+  top: calc(100% + 9px);
+  white-space: nowrap;
+}
+.pass {
+  color: #5581dc;
+}
+.fail {
+  color: #e77e91;
+}
+:global([data-theme="dark"]) .pass {
+  color: #8ab3ff;
+}
+:global([data-theme="dark"]) .fail {
+  color: #ff9da7;
+}
+.key {
+  justify-content: center;
+  margin-top: 4px;
+}
+.key span {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.key span + span {
+  margin-left: 12px;
+}
+.guide {
+  width: 0;
+  border-left: 1px dashed currentColor;
+}
+.tooltip {
+  position: absolute;
+  top: 2px;
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  padding: 7px;
+  box-shadow: 0 4px 20px #162a512b;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  text-align: center;
+  width: 144px;
+  pointer-events: none;
+}
+.empty {
+  margin: auto;
+  padding: 42px 0;
+  color: var(--text-secondary);
+  text-align: center;
+}
+@container (max-width:370px) {
+  .tick:not(:first-of-type):not(:last-of-type) {
+    display: none;
+  }
+}

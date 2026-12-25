@@ -31,6 +31,7 @@ import styles from "../dashboard/dashboard.module.css";
 import { Chip } from "../demo-rigs/chips";
 import { addReceipts, uploadReceipt } from "../ifo-trips/actions";
 import SubmitButton from "./SubmitButton";
+import PhotoLocationLink from "../ifo-trips/PhotoLocationLink";
 import ItemPhotoForm from "./ItemPhotoForm";
 import t from "../ifo-trips/trip.module.css";
 import PhotoCheckIn from "./PhotoCheckIn";
@@ -160,6 +161,7 @@ function PhotoBox({ trip, k, label, photo, now }: { trip: IfoTrip; k: string; la
           <span className={styles.muted}>{formatIst(photo.at)}</span>
         </a>
       )}
+      <PhotoLocationLink location={photo?.location} />
       {!locked && now && (
         <ItemPhotoForm tripId={trip.trip_id} k={k} replace={!!photo} />
       )}
@@ -230,7 +232,7 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
         <h3 className={t.stepTitle}>
           1. Photo of each item {isDone(trip, "photos") && <Chip tone="green">Done</Chip>}
         </h3>
-        <p className={styles.muted}>One photo per item, each uploaded on its own. Other items: add a photo if you carry any (not required).</p>
+        <p className={styles.muted}>Upload one photo per item. Your phone will ask for location permission so the trip team can see where you uploaded each photo. Other items are optional.</p>
         <div className={t.photoGrid}>
           {need.map((k) => (
             <PhotoBox key={k} trip={trip} k={k} label={`${labelOf(k)} (${trip.items[k]})`} photo={photos[k]} now={photoOpen} />

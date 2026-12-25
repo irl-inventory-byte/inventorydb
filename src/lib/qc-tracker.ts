@@ -5,7 +5,7 @@ import { formatIst } from "./time";
 /**
  * QC CHECKER TRACKER: one booking per FO and business visit.
  *
- *   Ops (IC login) books   →  QC enters rig IDs and marks ready  →  IM: FO reported → handover → issued
+ *   Ops (IC login) books   →  QC prepares rigs and IM records arrival in either order → handover → issued
  *   (issuing records the rigs as sent to the FO, the normal way)  →  IM: FO clear out (cycle closed)
  *
  * Ops can edit (with a reason) or cancel until the FO reports. The IM can also mark "FO on leave".
@@ -139,6 +139,17 @@ export function stageOf(b: QcBooking, now = Date.now()): Stage {
 /** Still in progress (rigs not yet with the FO, nothing closed it). */
 export function isOpen(b: QcBooking): boolean {
   return !b.cancel_at && !b.exit_at && !b.leave_at && !b.issued_at;
+}
+
+/** Prioritize physical arrivals before scheduled visits, longest wait first. */
+export function awaitingRigs(b: QcBooking) {
+  return isOpen(b) && needsQc(b) && !!b.reported_at && !b.ready_at && !b.hand_at;
+}
+
+export function preparationOrder(a: QcBooking, b: QcBooking) {
+  const first = awaitingRigs(a), second = awaitingRigs(b);
+  return Number(second) - Number(first) ||
+    (first && second ? t(a.reported_at) - t(b.reported_at) : 0) || t(a.report_at) - t(b.report_at);
 }
 
 export const STAGE_LABEL: Record<Stage, string> = {

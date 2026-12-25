@@ -28,7 +28,7 @@ export default function UserRow({
     if (!showAll) flushSync(() => setShowAll(true));
   };
   const current = linkable.find((p) => p.person_id === user.person_id);
-  const options = showAll ? linkable : current ? [current] : [];
+  const options = (showAll ? linkable : current ? [current] : []).filter(p => user.role !== "ifo" || p.role === "ifo");
 
   return (
     <form ref={formRef} action={saveUser} className={styles.row}>
@@ -81,6 +81,7 @@ export default function UserRow({
         {!isMe && <option value="admin">Secondary: Admin</option>}
       </select>
       <select
+        aria-label="Linked person"
         name="person"
         defaultValue={current ? user.person_id : ""}
         onChange={submit}

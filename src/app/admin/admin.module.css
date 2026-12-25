@@ -330,3 +330,14 @@
     grid-template-columns: 100px 1fr;
   }
 }
+
+.ifoForm > *, .ifoFields > label, .ifoFields input, .ifoFields select { min-width: 0; max-width: 100%; }
+.ifoFields { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; padding: 12px; border: 1px solid var(--edge); border-radius: 10px; }
+.ifoFields legend { padding-inline: 5px; font-weight: 600; }
+.row .ifoFields label { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.ifoFields input, .ifoFields select { width: 100%; min-height: 40px; }
+@media (max-width: 540px) {
+  .ifoForm > :is(input, select, button), .ifoFields input, .ifoFields select { width: 100%; min-height: 44px; }
+  .row > span { overflow-wrap: anywhere; }
+  .row > select { max-width: 100%; }
+}

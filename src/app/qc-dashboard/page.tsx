@@ -1,3 +1,4 @@
+import { Albert_Sans } from "next/font/google";
 import { requireRole } from "@/lib/authz";
 import { readQcSheet } from "@/lib/qc-sheet";
 import { istDate } from "@/lib/time";
@@ -6,6 +7,8 @@ import styles from "../dashboard/dashboard.module.css";
 import { one } from "@/lib/labels";
 import QcPage from "./QcPage";
 import qc from "./qc.module.css";
+
+const font = Albert_Sans({ subsets: ["latin"], variable: "--font-qc" });
 
 /**
  * QC DASHBOARD (user 2026-12-23, layout = the approved sample): every QC check from the QC team's Google Sheet
@@ -18,7 +21,7 @@ export default async function QcDashboardPage({ searchParams }: PageProps<"/qc-d
   const today = istDate(new Date());
   const view = one((await searchParams).view) === "entries" ? "entries" : "dashboard";
   return (
-    <div className={`${styles.root} ${qc.report}`}>
+    <div className={`${styles.root} ${qc.report} ${font.variable}`}>
       <main className={styles.wrap}>
         <p className={styles.back}>
           <BackLink />

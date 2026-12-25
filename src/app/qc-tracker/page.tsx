@@ -17,6 +17,7 @@ import {
   LATE_FO_GRACE_MIN,
   minutesBetween,
   isOpen,
+  awaitingRigs, preparationOrder,
   kitCounts,
   needsQc,
   rigList,
@@ -187,7 +188,7 @@ export default async function QcTrackerPage({ searchParams }: PageProps<"/qc-tra
       .filter((b) => isOpen(b) && needsQc(b) && !byIm(b) && !b.ready_at && istDay(t(b.report_at)) <= today)
       .reduce((n, b) => n + (Number(b.rigs) || 0), 0);
     const waiting = rows.filter((b) => !b.cancel_at && b.reported_at && !b.issued_at && !b.leave_at).length;
-    const notReady = rows.filter((b) => isOpen(b) && needsQc(b) && !byIm(b) && b.reported_at && !b.ready_at).length;
+    const notReady = rows.filter((b) => awaitingRigs(b) && !byIm(b)).length;
     return (
       <TeamChooser
         now={now}
@@ -210,7 +211,7 @@ export default async function QcTrackerPage({ searchParams }: PageProps<"/qc-tra
             {user.role === "admin" ? <Link href="/qc-tracker">← Teams</Link> : <Link href="/">← Home</Link>}
             <span className={s.row}>
               <span className={s.bandClock}>{formatIst(new Date(now).toISOString())}</span>
-              <RefreshButton />
+              <RefreshButton liveQc={view === "qc"} />
             </span>
           </div>
           <div className={s.bandHead}>
@@ -333,7 +334,7 @@ function TeamChooser({ now, free, avgWait, late, counts, notReady }: {
                   <span><b className={s.teamNum} style={{ color: t.tone }}>{t.n}</b><span className={s.teamSub}>{t.l}</span></span>
                   <span className={s.teamGo} style={{ background: t.tone, color: "var(--background)" }} aria-hidden>→</span>
                 </span>
-                {t.key === "im" && notReady > 0 && <span className={s.teamAlert}>{notReady} FO{notReady === 1 ? "" : "s"} waiting, rigs not ready</span>}
+                {(t.key === "qc" || t.key === "im") && notReady > 0 && <span className={s.teamAlert}>{notReady} FO{notReady === 1 ? "" : "s"} waiting, rigs not ready</span>}
               </Link>
             ))}
           </div>
@@ -1024,6 +1025,7 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
   const cityOf = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name).trim()]));
   const cityNames = [...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city || h.name).trim()).filter(Boolean))].sort((a, c) => a.localeCompare(c));
   const byIm = imPreparesFor(hubs);
+  const priority = all.filter(b => awaitingRigs(b) && !byIm(b)).sort(preparationOrder);
   const base = all
     .filter((b) => needsQc(b) && !b.cancel_at && !byIm(b))
     .filter((b) => !q || b.fo_name.toLowerCase().includes(q) || (b.fo_phone ?? "").includes(q))
@@ -1032,7 +1034,7 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
   // Still to prepare: open, not ready. FO-waiting ones first, then soonest reporting.
   const toPrepare = base
     .filter((b) => isOpen(b) && !b.ready_at && !b.hand_at)
-    .sort((a, b) => Number(!!b.reported_at) - Number(!!a.reported_at) || byReport(a, b));
+    .sort(preparationOrder);
   // Prepared (ready): they stay on the page. Without a date filter: still open, or reporting from yesterday on.
   const yesterday = istDay(now - 86_400_000);
   const prepared = base
@@ -1049,7 +1051,7 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
       <>
         <div className={s.tkHead}>
           <b>#{idx + 1} {b.fo_name}</b>
-          {!b.ready_at && due > 0 && due < 24 * 60 && <span className={`${s.chip} ${s.amber}`}>In {due >= 60 ? `${Math.floor(due / 60)} h ${due % 60} min` : `${due} min`}</span>}
+          {!b.reported_at && !b.ready_at && due > 0 && due < 24 * 60 && <span className={`${s.chip} ${s.amber}`}>In {due >= 60 ? `${Math.floor(due / 60)} h ${due % 60} min` : `${due} min`}</span>}
         </div>
         {businessOf(b) && <span className={s.tkLine}>Business: <b>{businessOf(b)}</b></span>}
         <span className={s.tkLine}>Ops: {b.created_by_name || "—"} · Rigs: <b>{n}</b> · Reporting: <b>{time(b.report_at)}</b></span>
@@ -1073,6 +1075,17 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
 
   return (
     <>
+      {priority.length > 0 && (
+        <div role="alert" className={`${s.alert} ${s.priorityNotice}`}>
+          <div>
+            <strong>FO reported — make rigs ready</strong>
+            <div>First priority: {priority[0].fo_name} · {priority[0].rigs} rig{Number(priority[0].rigs) === 1 ? "" : "s"} · Reported {time(priority[0].reported_at)}</div>
+          </div>
+          <Link href={filtered ? "/qc-tracker?view=qc#prepare" : "#prepare"}>
+            {filtered ? "Clear filters and view" : "View"} priority queue ({priority.length})
+          </Link>
+        </div>
+      )}
       <div className={s.stats}>
         <div className={s.stat}><b>{total.stock}</b><span>Rigs in stock</span></div>
         <div className={s.stat}><b>{total.qc}</b><span>Rigs with QC team</span></div>
@@ -1118,10 +1131,10 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
         <label className={s.small}>To <input type="date" name="to" defaultValue={to} className={s.input} aria-label="Reporting to" /></label>
         <button className={`${s.btn} ${s.ghost} ${s.sm}`}>Show</button>
         {filtered && <Link href="/qc-tracker?view=qc" className={s.small}>Clear</Link>}
-        <RefreshButton />
+        <RefreshButton manualOnly />
       </FilterForm>
 
-      <h2 className={s.secHead}>To prepare, soonest first ({toPrepare.length})</h2>
+      <h2 id="prepare" className={s.secHead}>To prepare, reported FOs first ({toPrepare.length})</h2>
       <p className={`${s.muted} ${s.small}`}>Only Bangalore bookings come to QC. Bookings for other cities are prepared by the IM.</p>
       {!toPrepare.length && <p className={s.muted}>{filtered ? "Nothing to prepare for these filters." : "Nothing to prepare."}</p>}
       <div className={s.cardGrid}>
@@ -1129,11 +1142,9 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
         const n = Number(b.rigs) || 0;
         const have = rigList(b);
         return (
-          <div key={b.booking_id} className={s.tk}>
+          <div key={b.booking_id} className={`${s.tk} ${b.reported_at ? s.priorityTicket : ""}`}>
+            {b.reported_at && <p className={s.alert}>FO reported — make rigs ready · {time(b.reported_at)}</p>}
             {head(b, idx)}
-            {b.reported_at && (
-              <p className={s.alert}>FO reported at {time(b.reported_at)} and is waiting. Prepare these first.</p>
-            )}
             {!b.prep_at ? (
               <form action={startPrep}>
                 <input type="hidden" name="id" value={b.booking_id} />
@@ -1246,6 +1257,7 @@ function ImView({ people, rows, hubs, hubName, now, today, sp }: {
         {group.map((b) => {
           const n = Number(b.rigs) || 0;
           const ready = !!b.ready_at;
+          const reportButton = stepBtn(b, "reported", "FO reported", isOpen(b) && !b.reported_at && !b.hand_at, false, doneBy(b.reported_at, b.reported_by));
           const kit = kitCounts(b).map((c, i) => (c ? `${KIT_PER_RIG[i].name} × ${c}` : "")).filter(Boolean).join(", ");
           const done = !!(b.exit_at || b.leave_at);
           return (
@@ -1265,6 +1277,8 @@ function ImView({ people, rows, hubs, hubName, now, today, sp }: {
               </span>
               <StepLog b={b} />
               <span><Chip b={b} now={now} byIm={byIm(b)} /></span>
+              {((!ready && !done) || (done && b.reported_at)) && reportButton}
+              {awaitingRigs(b) && <p className={s.alert}>FO reported — make rigs ready</p>}
               {!ready && byIm(b) && !b.hand_at && isOpen(b) ? (
                 !b.prep_at ? (
                   <form action={startPrep}>
@@ -1284,7 +1298,7 @@ function ImView({ people, rows, hubs, hubName, now, today, sp }: {
                   </form>
                 )
               ) : !ready ? (
-                <span className={`${s.muted} ${s.small}`}>Buttons open once QC marks the rigs ready.</span>
+                <span className={`${s.muted} ${s.small}`}>Handover opens once QC marks the rigs ready.</span>
               ) : done ? (
                 <span className={`${s.muted} ${s.small}`}>Done</span>
               ) : (
@@ -1292,7 +1306,7 @@ function ImView({ people, rows, hubs, hubName, now, today, sp }: {
                   {/* 1 FO reported → 2 Assets handover (opens the Send window with the rigs and FO filled in) →
                       3 Assets issued (never clicked: marked by the send itself) → 4 FO clear out (anyone on the tracker). */}
                   <div className={s.tkPair}>
-                    {stepBtn(b, "reported", "FO reported", !b.reported_at && !b.leave_at, false, doneBy(b.reported_at, b.reported_by))}
+                    {reportButton}
                     {stepBtn(b, "handover", "Assets handover", !!b.reported_at && !b.hand_at && !b.leave_at, false, doneBy(b.hand_at, b.hand_by))}
                   </div>
                   <button type="button" className={s.tkBtn} disabled>

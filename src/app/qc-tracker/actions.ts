@@ -81,6 +81,24 @@ async function save(row: QcBooking) {
   revalidatePath(PAGE);
 }
 
+// QC and IM may now update the same booking at once. Since the store writes whole
+// rows, serialize their read/modify/write cycles per booking on this single server.
+const bookingUpdates = new Map<string, Promise<void>>();
+async function updateOne(fd: FormData, action: (data: FormData) => Promise<void>) {
+  const id = field(fd, "id");
+  const prior = bookingUpdates.get(id) ?? Promise.resolve();
+  let release!: () => void;
+  const turn = new Promise<void>(resolve => { release = resolve; });
+  bookingUpdates.set(id, turn);
+  await prior;
+  try {
+    await action(fd);
+  } finally {
+    release();
+    if (bookingUpdates.get(id) === turn) bookingUpdates.delete(id);
+  }
+}
+
 /* ---------------- Ops (IC login): book, edit, cancel ---------------- */
 
 type Fail = (error: string) => never;
@@ -212,6 +230,10 @@ export async function createBulkBookings(fd: FormData) {
 }
 
 export async function editBooking(fd: FormData) {
+  return updateOne(fd, editBookingLocked);
+}
+
+async function editBookingLocked(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   const { b } = await loadBooking("fo", field(fd, "id"));
   if (b.cancel_at || b.reported_at || b.leave_at) back("ops", { error: "This booking can't be edited any more: the FO has reported, or it was closed." });
@@ -257,6 +279,10 @@ function cancelReason(fd: FormData, view: string, q: Record<string, string> = {}
 }
 
 export async function cancelBooking(fd: FormData) {
+  return updateOne(fd, cancelBookingLocked);
+}
+
+async function cancelBookingLocked(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   const { b } = await loadBooking("ops", field(fd, "id"));
   if (!isOpen(b) || b.reported_at) back("ops", { error: "This booking can't be cancelled: the FO has reported, or it was already closed." });
@@ -267,6 +293,10 @@ export async function cancelBooking(fd: FormData) {
 
 /** IM (and Admin): cancel any booking before FO clear out. */
 export async function imCancel(fd: FormData) {
+  return updateOne(fd, imCancelLocked);
+}
+
+async function imCancelLocked(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_IM_ROLES);
   const { b } = await loadBooking("im", field(fd, "id"));
   if (b.cancel_at || b.exit_at) back("im", { error: "This booking is already closed." });
@@ -330,6 +360,10 @@ export async function clearLateAlerts(fd: FormData) {
 
 /** Ops (IC) or Admin writes why an FO was late or didn't report. Once saved it is locked (no edits). */
 export async function saveLateComment(fd: FormData) {
+  return updateOne(fd, saveLateCommentLocked);
+}
+
+async function saveLateCommentLocked(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   // Back to the FO analytics page with its filters (keep = its query string, without ok/error).
   const keep = Object.fromEntries([...new URLSearchParams(field(fd, "keep"))].filter(([k]) => !["view", "ok", "error"].includes(k)));
@@ -366,6 +400,10 @@ async function preparer(fd: FormData) {
 
 /** QC starts preparing a booking: this unlocks the rig ID boxes and "Mark ready". */
 export async function startPrep(fd: FormData) {
+  return updateOne(fd, startPrepLocked);
+}
+
+async function startPrepLocked(fd: FormData) {
   const { user, b, v } = await preparer(fd);
   if (!isOpen(b) || b.hand_at) back(v, { error: "This booking is closed or the handover has started." });
   if (!needsQc(b)) back(v, { error: "This booking has no rigs, so it doesn't need preparing." });
@@ -375,6 +413,10 @@ export async function startPrep(fd: FormData) {
 }
 
 export async function prepareBooking(fd: FormData) {
+  return updateOne(fd, prepareBookingLocked);
+}
+
+async function prepareBookingLocked(fd: FormData) {
   const { user, b, all, v } = await preparer(fd);
   const markReady = field(fd, "ready") === "1";
   if (!isOpen(b) || b.hand_at) back(v, { error: "This booking is closed or the handover has started." });
@@ -426,6 +468,10 @@ export async function prepareBooking(fd: FormData) {
 }
 
 export async function pullBack(fd: FormData) {
+  return updateOne(fd, pullBackLocked);
+}
+
+async function pullBackLocked(fd: FormData) {
   const { user, b, v } = await preparer(fd);
   if (b.issued_at || b.hand_at) back(v, { error: "The handover has started, so the rigs can't be pulled back here." });
   const reason = field(fd, "reason").slice(0, 300);
@@ -442,6 +488,10 @@ export async function pullBack(fd: FormData) {
 /* ---------------- IM: reported, handover, issued, clear out, leave ---------------- */
 
 export async function imStep(fd: FormData) {
+  return updateOne(fd, imStepLocked);
+}
+
+async function imStepLocked(fd: FormData) {
   const step = field(fd, "step");
   // FO clear out: anyone on the tracker (Ops, QC, IM, admin) may record it; every other step is the IM's.
   const user = await requireRole(...(step === "exit" ? QC_TRACKER_TEAM_ROLES : QC_TRACKER_IM_ROLES));
@@ -449,12 +499,12 @@ export async function imStep(fd: FormData) {
   const view = step === "exit" && ["ops", "qc", "im"].includes(from) ? from : "im";
   const { b } = await loadBooking(view, field(fd, "id"));
   if (b.cancel_at) back(view, { error: "This booking was cancelled." });
-  if (!b.ready_at) back(view, { error: "The rigs are not marked ready yet. Set them aside and mark ready first." });
+  if (step !== "reported" && !b.ready_at) back(view, { error: "The rigs are not marked ready yet. Set them aside and mark ready first." });
   const now = istTimestamp();
   const name = await whoIs(user);
 
   if (step === "reported") {
-    if (b.reported_at || b.leave_at) back("im", { error: `Already recorded by ${b.reported_by || b.leave_by || "someone else"}.` });
+    if (!isOpen(b) || b.hand_at || b.reported_at) back("im", { error: `Already recorded by ${b.reported_by || b.leave_by || "someone else"}.` });
     let linked = b;
     if (!b.fo_id) {
       const id = field(fd, "fo");
@@ -464,7 +514,7 @@ export async function imStep(fd: FormData) {
       if (duplicateVisit(await getStore().list("qc_tracker"), linked, b.booking_id)) return back("im", { error: "This FO already has an open booking for this business visit." });
     }
     await save({ ...linked, reported_at: now, reported_by: name });
-    back("im", { ok: `${b.fo_name} reported at ${now.slice(11, 16)}.` });
+    back("im", { ok: `${linked.fo_name} reported at ${now.slice(11, 16)}.${b.ready_at ? "" : " Rig preparation is now a priority."}` });
   }
   if (step === "leave") {
     if (b.issued_at || b.hand_at) back("im", { error: "The handover has started; FO on leave can't be recorded now." });

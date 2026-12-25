@@ -307,3 +307,8 @@
 .flag { background: var(--warn-bg); border: 1px solid var(--edge); color: var(--warn-text); border-radius: 10px; padding: 10px 14px; font-size: 0.88rem; }
 .scrollBoxTall { max-height: 620px; overflow-y: auto; }
 .scrollBoxTall thead th { position: sticky; top: 0; z-index: 1; }
+
+.priorityNotice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; line-height: 1.5; }
+.priorityNotice strong { display: block; font-size: 1rem; }
+.priorityNotice a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.tk.priorityTicket { border: 2px solid var(--error-text); }

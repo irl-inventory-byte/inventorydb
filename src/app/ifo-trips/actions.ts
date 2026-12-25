@@ -12,6 +12,7 @@ import {
   canManageIfoTrips,
   isOtherKey,
   modeOf,
+  parsePhotoLocation,
   photoKeys,
   photoStepsOf,
   receiptsOf,
@@ -207,6 +208,9 @@ export async function uploadItemPhoto(fd: FormData) {
   const key = field(fd, "key");
   if (!(photoKeys(trip) as string[]).includes(key) && !isOtherKey(key)) go("/ifo-trip", { error: "Unknown item. Refresh the page." });
   if (trip.receipt) go("/ifo-trip", { error: "The receipt is already uploaded, so the item photos are locked." });
+  const skip = field(fd, "skipLocation") === "yes";
+  const location = skip ? null : parsePhotoLocation(field(fd, "lat"), field(fd, "lng"));
+  if (!skip && !location) return go("/ifo-trip", { error: "Location missing. Refresh and retry the photo upload." });
   const photo = fd.get("photo");
   if (!(photo instanceof File) || !photo.size) go("/ifo-trip", { error: "Choose or take the photo first." });
   let saved;
@@ -215,9 +219,9 @@ export async function uploadItemPhoto(fd: FormData) {
   } catch (e) {
     return go("/ifo-trip", { error: (e as Error).message });
   }
-  const ok = await setItemPhoto(trip, key, { url: saved.url, name: saved.name, at: istTimestamp() });
+  const ok = await setItemPhoto(trip, key, { location, url: saved.url, name: saved.name, at: istTimestamp() });
   revalidatePath("/ifo-trip");
-  go("/ifo-trip", ok ? { ok: "Photo saved." } : { error: "The trip changed or photos are locked. Refresh before trying again." });
+  go("/ifo-trip", ok ? { ok: location ? "Photo and location saved." : "Photo saved without location." } : { error: "The trip changed or photos are locked. Refresh before trying again." });
 }
 
 /** The PDFs picked in a receipt form (one or more), checked before any is stored. */
@@ -277,10 +281,9 @@ export async function checkIn(fd: FormData) {
   const { user, trip } = await ownTrip(field(fd, "id"));
   const step = field(fd, "step") as PhotoStep;
   if (!photoStepsOf(trip).includes(step) || nextStep(trip) !== step) go("/ifo-trip", { error: "Do the steps in order. Refresh the page." });
-  const lat = Number(field(fd, "lat"));
-  const lng = Number(field(fd, "lng"));
-  if (!field(fd, "lat") || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180)
-    go("/ifo-trip", { error: "Your location was not found. Allow location for this site, then try again." });
+  const location = parsePhotoLocation(field(fd, "lat"), field(fd, "lng"));
+  if (!location) return go("/ifo-trip", { error: "Your location was not found. Allow location for this site, then try again." });
+  const { lat, lng } = location;
   const photo = fd.get("photo");
   if (!(photo instanceof File) || !photo.size) go("/ifo-trip", { error: "Take a photo first." });
   let saved;

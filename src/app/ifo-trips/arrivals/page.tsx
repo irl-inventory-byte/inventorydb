@@ -1,3 +1,5 @@
+import PhotoLocationLink from "../PhotoLocationLink";
+import type { PhotoLocation } from "@/lib/ifo-trip";
 import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import { sameCity } from "@/lib/booking-sheet";
@@ -118,11 +120,13 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
               </Link>
             </div>
             {gallery.map((tr) => {
-              const shots: { key: string; label: string; url: string; at?: string }[] = [
+              const shots: { key: string; label: string; url: string; location?: PhotoLocation | null; at?: string }[] = [
                 ...Object.entries(tr.photos ?? {}).map(([k, p]) => ({
                   key: k,
                   label: isOtherKey(k) ? "Other items" : `${labelOf(k as TripItem)} (${tr.items[k as TripItem] ?? 0})`,
                   url: p.url,
+                  at: p.at,
+                  location: p.location,
                 })),
                 ...PHOTO_STEPS.filter((s) => tr.checkins[s]?.photo).map((s) => ({
                   key: s,
@@ -154,14 +158,17 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                   ) : (
                     <div className={t.photoGrid}>
                       {shots.map((x) => (
-                        <a key={x.key} href={x.url} target="_blank" rel="noreferrer" className={t.photoBoxOk}>
+                        <div key={x.key} className={t.photoBoxOk}>
+                          <a href={x.url} target="_blank" rel="noreferrer">
                           <b>
                             {x.label}
                             {x.at ? ` · ${clock(x.at)}` : ""}
                           </b>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img className={t.bigPhoto} src={x.url} alt={x.label} loading="lazy" />
-                        </a>
+                          </a>
+                          <PhotoLocationLink location={x.location} />
+                        </div>
                       ))}
                     </div>
                   )}
@@ -219,11 +226,14 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
             {Object.keys(tr.photos ?? {}).length > 0 && (
               <div className={t.photoGrid}>
                 {Object.entries(tr.photos).map(([k, p]) => (
-                  <a key={k} href={p.url} target="_blank" rel="noreferrer" className={t.photoBoxOk}>
+                  <div key={k} className={t.photoBoxOk}>
+                    <a href={p.url} target="_blank" rel="noreferrer">
                     <b>{isOtherKey(k) ? "Other items" : `${labelOf(k as TripItem)} (${tr.items[k as TripItem] ?? 0})`}</b>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img className={t.photo} src={p.url} alt="Item photo from the IFO" />
-                  </a>
+                    </a>
+                    <PhotoLocationLink location={p.location} />
+                  </div>
                 ))}
               </div>
             )}
