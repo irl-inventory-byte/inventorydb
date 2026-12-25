@@ -336,7 +336,7 @@ export default async function ReceiptPage({
         >
           <section
             style={{
-              border: "1px solid #d9d9d9",
+              border: "1px solid var(--rule)",
               borderRadius: 8,
               padding: "10px 14px",
             }}
@@ -363,7 +363,7 @@ export default async function ReceiptPage({
 
           <section
             style={{
-              border: "1px solid #d9d9d9",
+              border: "1px solid var(--rule)",
               borderRadius: 8,
               padding: "10px 14px",
             }}
@@ -452,7 +452,7 @@ export default async function ReceiptPage({
               marginTop: 12,
               width: "min(100%, 360px)",
               padding: "12px 14px",
-              border: "1px solid #d9d9d9",
+              border: "1px solid var(--rule)",
               borderRadius: 8,
               breakInside: "avoid",
             }}
@@ -486,7 +486,7 @@ export default async function ReceiptPage({
                 gap: 12,
                 paddingTop: 8,
                 marginTop: 2,
-                borderTop: "1px solid #d9d9d9",
+                borderTop: "1px solid var(--rule)",
                 fontSize: "1.05rem",
               }}
             >
@@ -517,7 +517,7 @@ export default async function ReceiptPage({
                 marginLeft: "auto",
                 width: "min(100%, 360px)",
                 padding: "12px 14px",
-                border: "1px solid #d9d9d9",
+                border: "1px solid var(--rule)",
                 borderRadius: 8,
                 breakInside: "avoid",
               }}
@@ -545,7 +545,7 @@ export default async function ReceiptPage({
                   gap: 12,
                   paddingTop: 8,
                   marginTop: 2,
-                  borderTop: "1px solid #d9d9d9",
+                  borderTop: "1px solid var(--rule)",
                   fontSize: "1.05rem",
                 }}
               >
@@ -577,8 +577,8 @@ export default async function ReceiptPage({
               border: "1px solid #b91c1c",
               borderLeft: "4px solid #b91c1c",
               borderRadius: 6,
-              backgroundColor: "#fff7f7",
-              color: "#991b1b",
+              backgroundColor: "var(--error-bg)",
+              color: "var(--error-text)",
               fontSize: 14,
               lineHeight: 1.6,
               fontWeight: 600,

@@ -3,10 +3,10 @@ import type { CSSProperties } from "react";
 import { REPORT_TYPE_LABEL, type MonthlyReport } from "@/lib/monthly-report";
 import styles from "./dashboard.module.css";
 
-const TH: CSSProperties = { position: "sticky", top: 0, background: "#1e293b", color: "#fff", textAlign: "left" };
+const TH: CSSProperties = { position: "sticky", top: 0, background: "var(--heading-bg)", color: "var(--heading-text)", textAlign: "left" };
 
-const control: CSSProperties = { padding: "8px 10px", border: "1px solid #c9c9c9", borderRadius: 8, background: "#fff", font: "inherit" };
-const field: CSSProperties = { display: "flex", flexDirection: "column", gap: 4, fontSize: "0.85rem", color: "#475569" };
+const control: CSSProperties = { padding: "8px 10px", border: "1px solid var(--edge)", borderRadius: 8, background: "var(--background)", font: "inherit" };
+const field: CSSProperties = { display: "flex", flexDirection: "column", gap: 4, fontSize: "0.85rem", color: "var(--secondary)" };
 
 /**
  * Dashboard → Report: choose the dates and, if wanted, one person, one city and one item type. See the
@@ -38,7 +38,7 @@ export function MonthlyReportCard({
       <div className={styles.sectionHead}>
         <h2>
           Report · {report.label}
-          {report.filterText && <span style={{ fontWeight: 500, color: "#475569" }}> · {report.filterText}</span>}
+          {report.filterText && <span style={{ fontWeight: 500, color: "var(--secondary)" }}> · {report.filterText}</span>}
         </h2>
       </div>
       <p className={styles.muted}>
@@ -94,7 +94,7 @@ export function MonthlyReportCard({
         </label>
         <button
           type="submit"
-          style={{ padding: "8px 16px", borderRadius: 8, border: "1px solid #1e293b", background: "#fff", color: "#1e293b", font: "inherit", fontWeight: 600, cursor: "pointer" }}
+          style={{ padding: "8px 16px", borderRadius: 8, border: "1px solid var(--edge)", background: "var(--background)", color: "var(--foreground)", font: "inherit", fontWeight: 600, cursor: "pointer" }}
         >
           Show
         </button>
@@ -102,7 +102,7 @@ export function MonthlyReportCard({
         <button
           type="submit"
           formAction="/api/monthly-report"
-          style={{ padding: "8px 16px", borderRadius: 8, border: "none", background: "#15803d", color: "#fff", font: "inherit", fontWeight: 600, cursor: "pointer" }}
+          style={{ padding: "8px 16px", borderRadius: 8, border: "none", background: "var(--btn-bg)", color: "var(--btn-text)", font: "inherit", fontWeight: 600, cursor: "pointer" }}
         >
           ⬇ Download Excel
         </button>
@@ -132,14 +132,14 @@ export function MonthlyReportCard({
           </thead>
           <tbody>
             {report.summary.map((r, n) => (
-              <tr key={r.label} style={n === 5 ? { borderTop: "2px solid #e5e7eb" } : undefined}>
-                <td style={n === 5 ? { borderTop: "2px solid #cbd5e1" } : undefined}>{r.label}</td>
+              <tr key={r.label} style={n === 5 ? { borderTop: "2px solid var(--rule)" } : undefined}>
+                <td style={n === 5 ? { borderTop: "2px solid var(--edge)" } : undefined}>{r.label}</td>
                 {report.types.map((t) => (
-                  <td key={t} className={styles.num} style={n === 5 ? { borderTop: "2px solid #cbd5e1" } : undefined}>
+                  <td key={t} className={styles.num} style={n === 5 ? { borderTop: "2px solid var(--edge)" } : undefined}>
                     {r.values[t].toLocaleString("en-IN")}
                   </td>
                 ))}
-                <td className={styles.num} style={{ fontWeight: 700, ...(n === 5 ? { borderTop: "2px solid #cbd5e1" } : {}) }}>
+                <td className={styles.num} style={{ fontWeight: 700, ...(n === 5 ? { borderTop: "2px solid var(--edge)" } : {}) }}>
                   {r.values.all.toLocaleString("en-IN")}
                 </td>
               </tr>

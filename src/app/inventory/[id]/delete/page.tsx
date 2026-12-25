@@ -59,9 +59,9 @@ export default async function DeleteItemPage({
         <p
           role="alert"
           style={{
-            color: "#991b1b",
-            backgroundColor: "#fef2f2",
-            border: "1px solid #fecaca",
+            color: "var(--error-text)",
+            backgroundColor: "var(--error-bg)",
+            border: "1px solid var(--rule)",
             padding: 12,
             borderRadius: 8,
           }}
@@ -113,7 +113,7 @@ export default async function DeleteItemPage({
 
         <p
           style={{
-            color: "#b91c1c",
+            color: "var(--error-text)",
             fontWeight: 700,
             marginTop: 20,
           }}

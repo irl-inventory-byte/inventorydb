@@ -1,0 +1,19 @@
+.tools { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.tools { justify-content: space-between; margin: .5rem 0; }
+.search { width: min(100%, 24rem); min-width: 0; }
+.parts.parts { display: table; table-layout: fixed; width: 100%; overflow: visible; font-variant-numeric: tabular-nums; }
+.parts thead th { position: sticky; top: 0; z-index: 1; background: var(--soft-bg); box-shadow: 0 1px var(--rule); }
+.parts tbody td, .parts thead th { padding: .6rem .65rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.parts tr > :nth-child(n+3) { text-align: center; }
+.parts tr > :nth-child(2) { width: 36%; }
+.parts tr > :nth-child(4) { width: 23%; }
+.parts tbody .section td { background: var(--soft-bg); }
+.parts tbody .section td:nth-child(-n+2) { font-weight: 700; }
+.parts tbody .section td:first-child { box-shadow: inset 3px 0 var(--btn-bg); }
+@media (max-width: 650px) {
+  .parts.parts, .parts tbody { display: block; }
+  .parts thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .parts tbody tr { display: grid; padding: .6rem; border-bottom: 1px solid var(--rule); }
+  .parts tbody tr > td:nth-child(n) { display: grid; grid-template-columns: 43% 1fr; gap: .5rem; width: auto; text-align: right; border: 0; padding: .22rem 0; }
+  .parts tbody td::before { content: attr(data-label); color: var(--secondary); text-align: left; font-weight: 600; font-size: .8rem; }
+}

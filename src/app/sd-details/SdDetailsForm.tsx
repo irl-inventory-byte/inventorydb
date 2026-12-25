@@ -76,18 +76,18 @@ export default function SdDetailsForm({
     }
   }
 
-  const field: CSSProperties = { display: "flex", flexDirection: "column", gap: 4, fontSize: "0.82rem", color: "#334155" };
-  const input: CSSProperties = { fontSize: "0.9rem", padding: "8px 10px", borderRadius: 6, border: "1px solid #cbd5e1" };
+  const field: CSSProperties = { display: "flex", flexDirection: "column", gap: 4, fontSize: "0.82rem", color: "var(--secondary)" };
+  const input: CSSProperties = { fontSize: "0.9rem", padding: "8px 10px", borderRadius: 6, border: "1px solid var(--edge)" };
 
   return (
     <>
       {error && (
-        <p style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", padding: "8px 12px", borderRadius: 6, fontSize: "0.85rem" }}>
+        <p style={{ background: "var(--error-bg)", border: "1px solid var(--rule)", color: "var(--error-text)", padding: "8px 12px", borderRadius: 6, fontSize: "0.85rem" }}>
           {error}
         </p>
       )}
       {saved && (
-        <p style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", padding: "8px 12px", borderRadius: 6, fontSize: "0.85rem" }}>
+        <p style={{ background: "var(--ok-bg)", border: "1px solid var(--rule)", color: "var(--ok-text)", padding: "8px 12px", borderRadius: 6, fontSize: "0.85rem" }}>
           Saved.
         </p>
       )}
@@ -147,12 +147,12 @@ export default function SdDetailsForm({
               }
             }}
           />
-          {autofillStatus === "looking" && <span style={{ fontSize: "0.72rem", color: "#64748b" }}>Looking up this card…</span>}
+          {autofillStatus === "looking" && <span style={{ fontSize: "0.72rem", color: "var(--muted-text)" }}>Looking up this card…</span>}
           {autofillStatus === "filled" && (
-            <span style={{ fontSize: "0.72rem", color: "#166534" }}>Filled in from IM&apos;s entry for this card and date — check before submitting.</span>
+            <span style={{ fontSize: "0.72rem", color: "var(--ok-text)" }}>Filled in from IM&apos;s entry for this card and date — check before submitting.</span>
           )}
           {autofillStatus === "none" && (
-            <span style={{ fontSize: "0.72rem", color: "#64748b" }}>No IM entry found for this card on this date.</span>
+            <span style={{ fontSize: "0.72rem", color: "var(--muted-text)" }}>No IM entry found for this card on this date.</span>
           )}
         </label>
         {team === "im" && (
@@ -284,7 +284,7 @@ export default function SdDetailsForm({
         <div style={{ display: "flex", alignItems: "flex-end" }}>
           <button
             type="submit"
-            style={{ fontSize: "0.9rem", padding: "9px 18px", borderRadius: 6, border: "1px solid #1e293b", background: "#1e293b", color: "#fff", cursor: "pointer" }}
+            style={{ fontSize: "0.9rem", padding: "9px 18px", borderRadius: 6, border: "1px solid var(--edge)", background: "var(--btn-bg)", color: "var(--btn-text)", cursor: "pointer" }}
           >
             Submit
           </button>
@@ -293,7 +293,7 @@ export default function SdDetailsForm({
 
       <form
         method="get"
-        style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", margin: "0 0 12px", fontSize: "0.85rem", color: "#334155" }}
+        style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", margin: "0 0 12px", fontSize: "0.85rem", color: "var(--secondary)" }}
       >
         <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
           From <input type="date" name="from" defaultValue={filters.from} style={input} />
@@ -311,12 +311,12 @@ export default function SdDetailsForm({
         </select>
         <button
           type="submit"
-          style={{ fontSize: "0.85rem", padding: "7px 14px", borderRadius: 6, border: "1px solid #1e293b", background: "#1e293b", color: "#fff", cursor: "pointer" }}
+          style={{ fontSize: "0.85rem", padding: "7px 14px", borderRadius: 6, border: "1px solid var(--edge)", background: "var(--btn-bg)", color: "var(--btn-text)", cursor: "pointer" }}
         >
           Filter
         </button>
         {(filters.from || filters.to || filters.city || filters.member || filters.foIfo || filters.ic) && (
-          <a href={`/sd-details/${team}`} style={{ fontSize: "0.85rem", color: "#1e293b" }}>
+          <a href={`/sd-details/${team}`} style={{ fontSize: "0.85rem", color: "var(--foreground)" }}>
             Clear filters
           </a>
         )}
@@ -326,7 +326,7 @@ export default function SdDetailsForm({
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem" }}>
             <thead>
-              <tr style={{ textAlign: "left", borderBottom: "2px solid #e2e8f0" }}>
+              <tr style={{ textAlign: "left", borderBottom: "2px solid var(--rule)" }}>
                 <th style={{ padding: "6px 8px" }}>Date</th>
                 {team === "rig" && <th style={{ padding: "6px 8px" }}>Team</th>}
                 <th style={{ padding: "6px 8px" }}>{memberLabel}</th>
@@ -345,7 +345,7 @@ export default function SdDetailsForm({
             </thead>
             <tbody>
               {recent.map((r) => (
-                <tr key={r.record_id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                <tr key={r.record_id} style={{ borderBottom: "1px solid var(--rule)" }}>
                   <td style={{ padding: "6px 8px" }}>{r.card_date}</td>
                   {team === "rig" && <td style={{ padding: "6px 8px" }}>Productivity team</td>}
                   <td style={{ padding: "6px 8px" }}>{r.team_member}</td>
@@ -363,7 +363,7 @@ export default function SdDetailsForm({
                     <td style={{ padding: "6px 8px" }}>{r.detected === "detected" ? "Detected" : r.detected === "not_detected" ? "Not detected" : "—"}</td>
                   )}
                   {team === "rig" && <td style={{ padding: "6px 8px" }}>{r.note || "—"}</td>}
-                  <td style={{ padding: "6px 8px", color: "#64748b" }}>{r.recorded_at ? formatIst(r.recorded_at) : "—"}</td>
+                  <td style={{ padding: "6px 8px", color: "var(--muted-text)" }}>{r.recorded_at ? formatIst(r.recorded_at) : "—"}</td>
                 </tr>
               ))}
             </tbody>

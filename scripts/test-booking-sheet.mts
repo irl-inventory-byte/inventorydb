@@ -1,7 +1,7 @@
 // Checks the Ops "Upload sheet" helpers: column detection, time/date reading, Maps links, rig split, city → hub.
 import assert from "node:assert/strict";
 import {
-  columnOf, durationText, matchFo, hubForCity, icForEmail, icNames, matchIc, istLocal, istMs, latLngIn, parseClock, parseDay, readSheetRows, sameCity, splitRigs,
+  columnOf, durationText, sheetPicks, uploadStatus, matchFo, hubForCity, icForEmail, icNames, matchIc, istLocal, istMs, latLngIn, parseClock, parseDay, readSheetRows, sameCity, splitRigs,
 } from "../src/lib/booking-sheet";
 import { parseTable } from "../src/lib/csv";
 
@@ -102,4 +102,42 @@ assert.equal(matchIc("pvats@ailabs.instawork.com", ics), "Priyanshu Vats");
 assert.equal(matchIc("nobody", ics), undefined);
 assert.equal(icForEmail("DA@ailabs.instawork.com"), "Damini A");
 
+{
+  const header = ["Business name", "City", "Address", "Latitude", "Lng", "Maps link", "Rigs", "Start time"];
+  const link = "https://www.google.com/maps/search/?api=1&query=12.98%2C+77.62";
+  const rows = readSheetRows([header,
+    ["Shop", "BLR", "Address", "12.97", "77.65", link, "2", "10:00"],
+    ["Shop", "Bengaluru", "Address", "", "", link, "2", "10:00"],
+    ["Shop", "Bangalore", "Whitefield", "", "", "", "2", "10:00"],
+  ]);
+  assert.deepEqual(latLngIn(rows[0].location), [12.97, 77.65]);
+  assert.deepEqual(latLngIn(rows[1].location), [12.98, 77.62]);
+  assert.equal(rows[2].location, "Whitefield");
+  assert.equal(latLngIn("100% Pure"), undefined);
+  assert.equal(latLngIn("91.1, 77.5"), undefined);
+  assert.deepEqual(latLngIn("https://www.google.com/maps/dir/12.3,77.1/12.98,77.62/@12.6,77.5"), [12.98, 77.62]);
+}
+
+
+{
+  const roster = [{ name: "Mohammed Ali", person_id: "a" }, { name: "Other Person", person_id: "b" }];
+  const pick = (label: string) => sheetPicks(label, "", roster, []).foOptions;
+  assert.equal(pick("mohammed")[0].value, "a");
+  assert.equal(pick("Ali")[0].value, "");
+  roster.push({name: "Mohammed Khan", person_id: "c"});
+  assert.deepEqual(pick("Mohammed"), [{ label: "Mohammed", value: "", candidates: ["a", "c"] }]);
+  assert.deepEqual(pick("Mohammed Ali, Other").map(p => p.value), ["a", "b"]);
+  assert.deepEqual(pick(""), []);
+}
+
+{
+  const preview = (fo: string, ic: string) => ({
+    ...sheetPicks(fo, ic, [], []), problems: [], reportLocal: "2099-01-01T09:00", foIds: [], icNames: [],
+  });
+  const namesOnly = preview("Sheet Officer", "Sheet IC");
+  assert.equal(uploadStatus(namesOnly), "ready");
+  assert.equal(uploadStatus({ ...namesOnly, reportLocal: "" }), "blocked");
+  assert.equal(uploadStatus(preview("", "Sheet IC")), "need");
+  assert.equal(uploadStatus(preview("Sheet Officer", "N/A")), "need");
+}
 console.log("test-booking-sheet: ok");

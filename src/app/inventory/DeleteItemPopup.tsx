@@ -26,7 +26,7 @@ function PopupFields({ itemId, label, onCancel }: { itemId: string; label: strin
       <input type="hidden" name="itemId" value={itemId} />
 
       <p style={{ margin: 0, fontWeight: 700 }}>Delete {label}</p>
-      <p style={{ margin: 0, fontSize: 13, color: "#94a3b8" }}>
+      <p style={{ margin: 0, fontSize: 13, color: "var(--muted-text)" }}>
         This permanently removes the item and its event history. Historical receipts and reports may change.
         This cannot be undone from the app.
       </p>
@@ -82,8 +82,8 @@ function PopupFields({ itemId, label, onCancel }: { itemId: string; label: strin
             padding: "9px 14px",
             border: 0,
             borderRadius: 6,
-            backgroundColor: "#b91c1c",
-            color: "#fff",
+            backgroundColor: "var(--danger-bg)",
+            color: "var(--danger-text)",
             fontWeight: 700,
             cursor: !canDelete ? "not-allowed" : "pointer",
             opacity: !canDelete ? 0.6 : 1,
@@ -137,8 +137,8 @@ export default function DeleteItemPopup({
           padding: "5px 10px",
           border: "1px solid #b91c1c",
           borderRadius: 6,
-          color: "#b91c1c",
-          backgroundColor: "#fff7f7",
+          color: "var(--error-text)",
+          backgroundColor: "var(--error-bg)",
           fontWeight: 600,
           cursor: "pointer",
         }}
@@ -186,8 +186,8 @@ export default function DeleteItemPopup({
               display: "flex",
               flexDirection: "column",
               gap: 14,
-              background: "#1e293b",
-              color: "#e2e8f0",
+              background: "var(--background)",
+              color: "var(--foreground)",
               borderRadius: 10,
               padding: 20,
               width: "100%",

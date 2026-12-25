@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import { requireRole } from "@/lib/authz";
@@ -152,7 +153,7 @@ export default async function UsersPage({
       </form>
 
       <h2 style={{ marginTop: 24 }}>Find a user</h2>
-      <form method="get" action="/admin/users" className={styles.row}>
+      <FilterForm action="/admin/users" className={styles.row}>
         <input name="q" type="text" defaultValue={text} placeholder="Search email or name" aria-label="Search email or name" />
         <select name="frole" defaultValue={roleFilter} aria-label="Role">
           <option value="">All roles</option>
@@ -176,7 +177,7 @@ export default async function UsersPage({
         </select>
         <button type="submit">Filter</button>
         {filtered && <Link href="/admin/users">Clear filter</Link>}
-      </form>
+      </FilterForm>
       <p className={styles.muted}>
         Showing {shown.length} of {users.length} users. A role matches the primary or the secondary role.
       </p>

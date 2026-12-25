@@ -42,7 +42,7 @@
 .row input[type="text"],
 .row input:not([type]) {
   padding: 6px 8px;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--edge);
   border-radius: 6px;
   min-width: 0;
   flex: 1 1 160px;
@@ -90,7 +90,7 @@
 .table td {
   text-align: left;
   padding: 6px 8px;
-  border-bottom: 1px solid #e3e3e3;
+  border-bottom: 1px solid var(--rule);
   vertical-align: top;
 }
 
@@ -114,7 +114,7 @@
 }
 
 .details {
-  border: 1px solid #d9d9d9;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   padding: 10px 12px;
 }
@@ -127,7 +127,7 @@
 .textarea {
   width: 100%;
   padding: 8px;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--edge);
   border-radius: 6px;
   font-family: var(--font-geist-mono, monospace);
   font-size: 0.85rem;
@@ -136,7 +136,7 @@
 .row button {
   padding: 6px 14px;
   border-radius: 6px;
-  border: 1px solid #222;
+  border: 1px solid var(--edge);
   background: var(--btn-bg);
   color: var(--btn-text);
   cursor: pointer;
@@ -144,7 +144,7 @@
 
 /* People: the role / city filter box. Colours follow the page, so it reads in light and dark mode. */
 .filterBox {
-  border: 1px solid #d9d9d9;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   padding: 12px 14px;
   display: grid;
@@ -175,7 +175,7 @@
 .filterField select {
   width: 100%;
   padding: 8px 10px;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--edge);
   border-radius: 6px;
   font-weight: 400;
 }
@@ -183,7 +183,7 @@
 .filterForm button {
   padding: 8px 16px;
   border-radius: 6px;
-  border: 1px solid #222;
+  border: 1px solid var(--edge);
   background: var(--btn-bg);
   color: var(--btn-text);
   font-weight: 600;
@@ -218,7 +218,7 @@
 .facts {
   grid-template-columns: repeat(auto-fill, 110px minmax(170px, 1fr));
   gap: 8px 14px;
-  background: #fcfcfb;
+  background: var(--background);
   border: 1px solid rgba(11, 11, 11, 0.1);
   border-radius: 14px;
   box-shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
@@ -226,7 +226,7 @@
 }
 .facts dt {
   font-size: 0.82rem;
-  color: #6b6a65;
+  color: var(--muted-text);
   align-self: center;
 }
 .facts dd {
@@ -239,7 +239,7 @@
 /* Boxes (correction panel, details, filters): white cards. */
 .details,
 .filterBox {
-  background: #fcfcfb;
+  background: var(--background);
   border: 1px solid rgba(11, 11, 11, 0.1);
   border-radius: 14px;
   box-shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
@@ -268,9 +268,9 @@
 .pageWide input[type="email"],
 .pageWide input[type="tel"] {
   padding: 7px 10px;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--edge);
   border-radius: 8px;
-  background: #fff;
+  background: var(--background);
   font: inherit;
   font-size: 0.9rem;
   min-height: 36px;
@@ -278,7 +278,7 @@
 
 /* Tables: white card, grey heading row, hover. */
 .table {
-  background: #fcfcfb;
+  background: var(--background);
   border: 1px solid rgba(11, 11, 11, 0.1);
   border-radius: 12px;
   border-collapse: separate;
@@ -286,16 +286,16 @@
   box-shadow: 0 1px 2px rgba(11, 11, 11, 0.05);
 }
 .table th {
-  background: #f1f1ee;
-  color: #52514e;
+  background: var(--soft-bg);
+  color: var(--secondary);
   font-size: 0.8rem;
   font-weight: 700;
   padding: 9px 10px;
-  border-bottom: 1px solid #e1e0d9;
+  border-bottom: 1px solid var(--rule);
 }
 .table td {
   padding: 8px 10px;
-  border-bottom: 1px solid #ecebe6;
+  border-bottom: 1px solid var(--rule);
 }
 /* The date/time column stays on one line. */
 .table td:first-child {
@@ -311,7 +311,7 @@
   border-top-right-radius: 12px;
 }
 .table tbody tr:hover td {
-  background: #f6f6f3;
+  background: var(--soft-bg);
 }
 
 /* Narrow screens: the page never gets wider than the phone; wide tables scroll sideways inside their card. */
@@ -329,38 +329,4 @@
   .facts {
     grid-template-columns: 100px 1fr;
   }
-}
-
-/* Dark theme for the look above (device setting or the moon button). */
-:root[data-theme="dark"] .facts,
-:root[data-theme="dark"] .details,
-:root[data-theme="dark"] .filterBox,
-:root[data-theme="dark"] .table {
-  background: #1b1b1b;
-  border-color: rgba(255, 255, 255, 0.12);
-  box-shadow: none;
-}
-:root[data-theme="dark"] .facts dt {
-  color: #a3a3a3;
-}
-:root[data-theme="dark"] .table th {
-  background: #232323;
-  color: #c9c9c9;
-  border-bottom-color: #2e2e2e;
-}
-:root[data-theme="dark"] .table td {
-  border-bottom-color: #2a2a2a;
-}
-:root[data-theme="dark"] .table tbody tr:hover td {
-  background: #222;
-}
-:root[data-theme="dark"] .page select,
-:root[data-theme="dark"] .pageWide select,
-:root[data-theme="dark"] .page input,
-:root[data-theme="dark"] .pageWide input,
-:root[data-theme="dark"] .page textarea,
-:root[data-theme="dark"] .pageWide textarea {
-  background: #1f1f1f;
-  color: #ededed;
-  border-color: #3a3a3a;
 }

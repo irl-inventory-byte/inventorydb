@@ -54,9 +54,9 @@ export default function AttentionFilter({
         style={{
           padding: "8px 18px",
           borderRadius: 8,
-          border: "1px solid #1e293b",
-          background: changed ? "#1e293b" : "#e5e7eb",
-          color: changed ? "#ffffff" : "#6b7280",
+          border: "1px solid var(--edge)",
+          background: changed ? "var(--btn-bg)" : "var(--soft-bg)",
+          color: changed ? "var(--btn-text)" : "var(--muted-text)",
           font: "inherit",
           fontWeight: 600,
           cursor: changed ? "pointer" : "default",
@@ -128,9 +128,9 @@ function MultiPick({
           justifyContent: "space-between",
           gap: 10,
           padding: "8px 12px",
-          border: "1px solid #c9c9c9",
+          border: "1px solid var(--edge)",
           borderRadius: 8,
-          background: "#ffffff",
+          background: "var(--background)",
           font: "inherit",
           cursor: "pointer",
           textAlign: "left",
@@ -153,14 +153,14 @@ function MultiPick({
             minWidth: 240,
             maxHeight: 320,
             overflowY: "auto",
-            background: "#ffffff",
-            border: "1px solid #d1d5db",
+            background: "var(--background)",
+            border: "1px solid var(--edge)",
             borderRadius: 10,
             boxShadow: "0 10px 30px rgba(15, 23, 42, 0.15)",
             padding: 8,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "4px 8px 8px", borderBottom: "1px solid #eee" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "4px 8px 8px", borderBottom: "1px solid var(--rule)" }}>
             <button type="button" onClick={() => onChange([...options])} style={linkButton}>
               Select all
             </button>
@@ -168,7 +168,7 @@ function MultiPick({
               Clear
             </button>
           </div>
-          {options.length === 0 && <p style={{ margin: 8, color: "#6b7280" }}>Nothing to choose.</p>}
+          {options.length === 0 && <p style={{ margin: 8, color: "var(--muted-text)" }}>Nothing to choose.</p>}
           {options.map((o) => (
             <label
               key={o}
@@ -188,7 +188,7 @@ const linkButton = {
   background: "none",
   border: "none",
   padding: 0,
-  color: "#1d4ed8",
+  color: "var(--link-text)",
   font: "inherit",
   fontSize: "0.9rem",
   cursor: "pointer",

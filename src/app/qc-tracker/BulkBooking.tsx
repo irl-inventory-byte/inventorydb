@@ -44,9 +44,14 @@ export default function BulkBooking({ fos, hubs, today, kit, action }: {
             <input name={`rigs_${i}`} type="number" min={0} max={20} defaultValue="1" />
           </label>
           <DateTimeField name={`report_at_${i}`} label="Reporting (HH:mm)" today={today} initial="" />
-          <label className={s.field}>Note
-            <input name={`note_${i}`} maxLength={500} />
-          </label>
+          <div>
+            <label className={s.field}>Business / location
+              <input name={`business_${i}`} maxLength={120} placeholder="Business and branch" />
+            </label>
+            <label className={s.field}>Note
+              <input name={`note_${i}`} maxLength={500} />
+            </label>
+          </div>
           <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} aria-label={`Remove row ${i + 1}`} onClick={() => setRows((r) => r.filter((k) => k !== key))} disabled={rows.length === 1}>✕</button>
         </div>
         <KitFields kit={kit} initial={kit.map((k) => k.perRig)} touched={false} suffix={`_${i}`} rigsName={`rigs_${i}`} />

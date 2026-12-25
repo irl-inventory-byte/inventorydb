@@ -75,10 +75,10 @@ export default function MultiSelect({
           gap: 6,
           minHeight: 36,
           padding: "6px 12px",
-          border: "1px solid #b5b5b5",
+          border: "1px solid var(--edge)",
           borderRadius: 6,
-          background: chosen.length ? "#EEF2FF" : "#fff",
-          color: "#1a1a1a",
+          background: chosen.length ? "var(--selected-bg)" : "var(--background)",
+          color: "var(--foreground)",
           whiteSpace: "nowrap",
           maxWidth: 260,
           overflow: "hidden",
@@ -106,9 +106,9 @@ export default function MultiSelect({
           maxHeight: 360,
           overflowY: "auto",
           padding: 8,
-          background: "#fff",
-          color: "#1a1a1a",
-          border: "1px solid #b5b5b5",
+          background: "var(--background)",
+          color: "var(--foreground)",
+          border: "1px solid var(--edge)",
           borderRadius: 8,
           boxShadow: "0 6px 20px rgba(0,0,0,0.15)",
           display: "flex",
@@ -128,11 +128,11 @@ export default function MultiSelect({
               top: 0,
               marginBottom: 6,
               padding: "6px 8px",
-              border: "1px solid #b5b5b5",
+              border: "1px solid var(--edge)",
               borderRadius: 6,
               font: "inherit",
-              background: "#fff",
-              color: "#1a1a1a",
+              background: "var(--background)",
+              color: "var(--foreground)",
             }}
           />
         )}
@@ -167,7 +167,7 @@ export default function MultiSelect({
           </label>
         ))}
         {shown.length === 0 && (
-          <span style={{ padding: 6, color: "#666" }}>
+          <span style={{ padding: 6, color: "var(--muted-text)" }}>
             {options.length === 0 ? "Nothing to choose" : "No match"}
           </span>
         )}

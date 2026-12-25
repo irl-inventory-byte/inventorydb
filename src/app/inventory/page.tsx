@@ -261,7 +261,7 @@ export default async function InventoryPage({
   const latestQc = new Map<string, string>();
   for (const c of qcChecks) latestQc.set(c.item_id, c.qc_status);
   const showQc = canSeeType(user.role, "rig") && type !== "sd_card" && !mobileView;
-  const QC_COLOR: Record<string, string> = { pass: "#15803D", repaired: "#15803D", fail: "#B42318", qc_pending: "#8A4B00" };
+  const QC_COLOR: Record<string, string> = { pass: "var(--ok-text)", repaired: "var(--ok-text)", fail: "var(--error-text)", qc_pending: "var(--warn-text)" };
 
   // Each item's latest movement, used for the From / To columns.
   const eventById = new Map(
@@ -533,10 +533,11 @@ export default async function InventoryPage({
                       <TypeBadge type="mobile" />
                     </td>
                     <td style={{ whiteSpace: "nowrap" }}>
-                      <Link href={itemUrl}>{item.item_id}</Link>
+                      <Link prefetch={false} href={itemUrl}>{item.item_id}</Link>
                       {isAdmin && (
                         <div style={{ marginTop: 8 }}>
                           <Link
+                            prefetch={false}
                             href={`${itemPath}/delete`}
                             aria-label={`Delete item ${item.item_id}`}
                             style={{
@@ -544,8 +545,8 @@ export default async function InventoryPage({
                               padding: "5px 10px",
                               border: "1px solid #b91c1c",
                               borderRadius: 6,
-                              color: "#b91c1c",
-                              backgroundColor: "#fff7f7",
+                              color: "var(--error-text)",
+                              backgroundColor: "var(--error-bg)",
                               fontWeight: 600,
                               textDecoration: "none",
                             }}
@@ -584,7 +585,7 @@ export default async function InventoryPage({
                       <TypeBadge type="power_bank" />
                     </td>
                     <td style={{ whiteSpace: "nowrap" }}>
-                      <Link href={itemUrl}>{item.item_id}</Link>
+                      <Link prefetch={false} href={itemUrl}>{item.item_id}</Link>
                       {isAdmin && (
                         <div style={{ marginTop: 8 }}>
                           <DeleteItemPopup itemId={item.item_id} brand={item.brand} model={item.model} />
@@ -618,10 +619,11 @@ export default async function InventoryPage({
                       <TypeBadge type="rig" />
                     </td>
                     <td>
-                      <Link href={itemUrl}>{item.item_id}</Link>
+                      <Link prefetch={false} href={itemUrl}>{item.item_id}</Link>
                       {isAdmin && (
                         <div style={{ marginTop: 8 }}>
                           <Link
+                            prefetch={false}
                             href={`${itemPath}/delete`}
                             aria-label={`Delete item ${item.item_id}`}
                             style={{
@@ -629,8 +631,8 @@ export default async function InventoryPage({
                               padding: "5px 10px",
                               border: "1px solid #b91c1c",
                               borderRadius: 6,
-                              color: "#b91c1c",
-                              backgroundColor: "#fff7f7",
+                              color: "var(--error-text)",
+                              backgroundColor: "var(--error-bg)",
                               fontWeight: 600,
                               textDecoration: "none",
                             }}
@@ -673,7 +675,7 @@ export default async function InventoryPage({
                   </td>
 
                   <td>
-                    <Link href={itemUrl}>
+                    <Link prefetch={false} href={itemUrl}>
                       {item.item_id}
                     </Link>
 
@@ -682,6 +684,7 @@ export default async function InventoryPage({
                     {isAdmin && (
                       <div style={{ marginTop: 8 }}>
                         <Link
+                          prefetch={false}
                           href={`${itemPath}/delete`}
                           aria-label={`Delete item ${item.item_id}`}
                           style={{
@@ -689,8 +692,8 @@ export default async function InventoryPage({
                             padding: "5px 10px",
                             border: "1px solid #b91c1c",
                             borderRadius: 6,
-                            color: "#b91c1c",
-                            backgroundColor: "#fff7f7",
+                            color: "var(--error-text)",
+                            backgroundColor: "var(--error-bg)",
                             fontWeight: 600,
                             textDecoration: "none",
                           }}

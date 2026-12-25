@@ -52,6 +52,8 @@ interface SummaryKpisProps {
   items?: readonly Item[];
   /** Rigs view: the first card is "Rigs" and its links show rigs only. */
   rigView?: boolean;
+  demoCount?: number;
+  hiddenDemos?: number;
   /**
    * Where the "Late items" tile links to. When given, used instead of the default inventory list link —
    * e.g. the dashboard's own "#attention" section, showing every delayed card with no filter applied.
@@ -202,6 +204,8 @@ export async function SummaryKpis({
   hubParam,
   items,
   rigView = false,
+  demoCount,
+  hiddenDemos = 0,
   attentionHref,
   baselineTotal = 0,
   baselineStorage,
@@ -287,50 +291,50 @@ export async function SummaryKpis({
       label: "512 GB",
       count: fleet.storage512,
       pct: share(fleet.storage512),
-      bg: "#e0e7ff",
+      bg: "var(--selected-bg)",
       border: "#6366f1",
-      text: "#312e81",
+      text: "var(--link-text)",
     },
     {
       label: "256 GB",
       count: fleet.storage256,
       pct: share(fleet.storage256),
-      bg: "#e0e7ff",
+      bg: "var(--selected-bg)",
       border: "#6366f1",
-      text: "#312e81",
+      text: "var(--link-text)",
     },
     {
       label: "Black cards",
       count: fleet.black,
       pct: share(fleet.black),
-      bg: "#dcfce7",
+      bg: "var(--ok-bg)",
       border: "#16a34a",
-      text: "#14532d",
+      text: "var(--ok-text)",
     },
     {
       label: "Green cards",
       count: fleet.green,
       pct: share(fleet.green),
-      bg: "#dcfce7",
+      bg: "var(--ok-bg)",
       border: "#16a34a",
-      text: "#14532d",
+      text: "var(--ok-text)",
     },
     // New / Old split (user asked for it back, 2026-12-22).
     {
       label: "New cards",
       count: fleet.newCards,
       pct: share(fleet.newCards),
-      bg: "#fef3c7",
+      bg: "var(--warn-bg)",
       border: "#d97706",
-      text: "#78350f",
+      text: "var(--warn-text)",
     },
     {
       label: "Old cards",
       count: fleet.oldCards,
       pct: share(fleet.oldCards),
-      bg: "#fef3c7",
+      bg: "var(--warn-bg)",
       border: "#d97706",
-      text: "#78350f",
+      text: "var(--warn-text)",
     },
   ];
 
@@ -351,9 +355,9 @@ export async function SummaryKpis({
             label: "Broken cards",
             count: brokenCount,
             pct: unusableShare(brokenCount),
-            bg: "#fee2e2",
+            bg: "var(--error-bg)",
             border: "#dc2626",
-            text: "#7f1d1d",
+            text: "var(--error-text)",
           },
         ]
       : []),
@@ -366,9 +370,9 @@ export async function SummaryKpis({
             label: "Retired cards",
             count: retiredCount,
             pct: unusableShare(retiredCount),
-            bg: "#fee2e2",
+            bg: "var(--error-bg)",
             border: "#dc2626",
-            text: "#7f1d1d",
+            text: "var(--error-text)",
           },
         ]
       : []),
@@ -388,9 +392,10 @@ export async function SummaryKpis({
         : fleet.sdCards > 0
           ? "Fleet — storage update"
           : "Fleet",
-      value: n(total),
-      note:
-        unusable > 0
+      value: n(total + hiddenDemos),
+      note: hiddenDemos > 0
+        ? `${n(total)} other rigs · ${n(d.usable)} usable among them`
+        : unusable > 0
           ? `${n(unusable)} lost, damaged or retired · ${n(d.usable)} usable`
           : `${n(d.usable)} usable`,
       href: list(),
@@ -545,6 +550,9 @@ export async function SummaryKpis({
           }}
         >
           {cardTop(byKey.fleet)}
+          {demoCount !== undefined && (
+            <span className={styles.summaryNote}>Demo rigs: <strong>{n(demoCount)}</strong> · included in total</span>
+          )}
 
           {fleetDetails.length > 0 && (
             <span
@@ -554,7 +562,7 @@ export async function SummaryKpis({
                 width: "100%",
                 marginTop: 12,
                 paddingTop: 12,
-                borderTop: "1px solid #cbd5e1",
+                borderTop: "1px solid var(--edge)",
                 whiteSpace: "normal",
               }}
             >
@@ -678,10 +686,10 @@ export async function SummaryKpis({
               width: "100%",
               marginTop: 12,
               paddingTop: 12,
-              borderTop: "1px solid #cbd5e1",
+              borderTop: "1px solid var(--edge)",
               fontSize: 12,
               lineHeight: 1.5,
-              color: "#334155",
+              color: "var(--secondary)",
               whiteSpace: "normal",
             }}
           >

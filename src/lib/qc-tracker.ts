@@ -3,7 +3,7 @@ import { buildXlsx, type Cell } from "./xlsx";
 import { formatIst } from "./time";
 
 /**
- * QC CHECKER TRACKER: one booking per FO who needs rigs.
+ * QC CHECKER TRACKER: one booking per FO and business visit.
  *
  *   Ops (IC login) books   →  QC enters rig IDs and marks ready  →  IM: FO reported → handover → issued
  *   (issuing records the rigs as sent to the FO, the normal way)  →  IM: FO clear out (cycle closed)
@@ -199,7 +199,7 @@ export function lateCommentState(b: QcBooking): "missing" | "ontime" | "after" {
 /** How many times each FO (by fo_id) reported late, across all bookings. */
 export function lateCounts(rows: QcBooking[]): Map<string, number> {
   const m = new Map<string, number>();
-  for (const b of rows) if (!b.cancel_at && isLateFo(b)) m.set(b.fo_id, (m.get(b.fo_id) ?? 0) + 1);
+  for (const b of rows) if (b.fo_id && !b.cancel_at && isLateFo(b)) m.set(b.fo_id, (m.get(b.fo_id) ?? 0) + 1);
   return m;
 }
 /** An FO late this many times or more gets a "repeat late" alert. */
@@ -235,7 +235,7 @@ export function trackerStats(rows: QcBooking[], now = Date.now()) {
 /** Text filters on Cycle records (and its Excel): each matches part of a name / IC number, any case. */
 /**
  * The business a booking is for. Bookings made from an uploaded sheet start their note with
- * "Business: <name>" (no separate column in qc_tracker); hand-made bookings have none ("").
+ * "Business: <name>" (no separate column in qc_tracker); manual bookings may leave this blank.
  */
 const BUSINESS_PREFIX = "Business: ";
 export function businessNote(name: string): string {
@@ -251,6 +251,27 @@ export function businessOf(b: Pick<QcBooking, "note">): string {
   // Uploaded before the "Business: " prefix: "<name> · road 21 min (16.6 km) + 75 min = …".
   const old = /^(.+?) · road [0-9]+ min/.exec(note);
   return old ? old[1].trim() : "";
+}
+
+type Visit = Pick<QcBooking, "fo_name" | "fo_id" | "hub" | "note" | "business_at" | "report_at">;
+
+export function siteOf(b: Pick<QcBooking, "note">) {
+  return b.note?.split(" · ").find(part => part.startsWith("Site: "))?.slice(6).trim() ?? "";
+}
+
+/** Use the business day (IST), not the departure time, which can fall on the previous day. */
+export function duplicateVisit(rows: QcBooking[], next: Visit, editing?: string) {
+  const norm = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
+  const day = (v: Visit) => toLocalInput(v.business_at || v.report_at).slice(0, 10);
+  const name = norm(businessOf(next));
+  const site = norm(siteOf(next));
+  return rows.some(b => {
+    if ((editing && b.booking_id === editing) || !isOpen(b) || b.hub !== next.hub) return false;
+    if (b.fo_id && next.fo_id ? b.fo_id !== next.fo_id : norm(b.fo_name) !== norm(next.fo_name)) return false;
+    if (day(b) !== day(next) || norm(businessOf(b)) !== name) return false;
+    const other = norm(siteOf(b));
+    return !site || !other || site === other;
+  });
 }
 
 /** Road time from the hub and total (road + prep and buffer), from an uploaded booking's note: "road 21 min (16.6 km) + 75 min = 1 h 36 min". */

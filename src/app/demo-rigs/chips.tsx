@@ -3,10 +3,10 @@ import { LONG_HELD_DAYS } from "@/lib/rsm";
 
 // Small coloured labels for the demo rig tables (same greens / ambers / reds as the rest of the app).
 const CHIP: Record<string, { bg: string; fg: string }> = {
-  green: { bg: "#e6f4ea", fg: "#15803D" },
-  amber: { bg: "#fff4dc", fg: "#8A4B00" },
-  red: { bg: "#fde7e5", fg: "#B42318" },
-  grey: { bg: "#eeeeee", fg: "#444444" },
+  green: { bg: "var(--ok-bg)", fg: "var(--ok-text)" },
+  amber: { bg: "var(--warn-bg)", fg: "var(--warn-text)" },
+  red: { bg: "var(--error-bg)", fg: "var(--error-text)" },
+  grey: { bg: "var(--soft-bg)", fg: "var(--secondary)" },
 };
 
 export function Chip({ tone, children }: { tone: keyof typeof CHIP; children: React.ReactNode }) {

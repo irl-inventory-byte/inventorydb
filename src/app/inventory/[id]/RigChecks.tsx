@@ -14,10 +14,10 @@ const HARDWARE_TYPES = [
 ];
 
 const QC_COLOR: Record<string, string> = {
-  pass: "#15803D",
-  fail: "#B42318",
-  qc_pending: "#8A4B00",
-  repaired: "#15803D",
+  pass: "var(--ok-text)",
+  fail: "var(--error-text)",
+  qc_pending: "var(--warn-text)",
+  repaired: "var(--ok-text)",
 };
 
 const fieldStyle = { display: "flex", flexDirection: "column", gap: 6, minWidth: 0 } as const;
@@ -130,7 +130,7 @@ export default function RigChecks({
       {canRetire && (
         <form action={retireRig} className={styles.list} aria-label="Declare this rig dead" data-progress="1">
           <input type="hidden" name="itemId" value={itemId} />
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "flex-end", border: "1px solid #F2C0BC", borderRadius: 8, padding: 12 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "flex-end", border: "1px solid var(--edge)", borderRadius: 8, padding: 12 }}>
             <label style={{ ...fieldStyle, flex: "1 1 320px" }}>
               <span>Declare dead: why can&apos;t it be repaired? *</span>
               <input name="reason" maxLength={1000} required placeholder="e.g. main board burnt, not repairable" />
@@ -138,7 +138,7 @@ export default function RigChecks({
             <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <input type="checkbox" name="confirm" required /> This rig is dead
             </label>
-            <button type="submit" style={{ color: "#B42318", borderColor: "#B42318" }}>
+            <button type="submit" style={{ color: "var(--error-text)", borderColor: "var(--error-text)" }}>
               Declare dead / Retire
             </button>
           </div>

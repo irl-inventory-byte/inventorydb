@@ -24,7 +24,7 @@ const CSS = `
 .fu-filters label{display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--text-secondary)}
 .fu-filters select{min-width:150px;max-width:240px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);color:var(--text-primary);font:inherit}
 .fu-filters input[type=date]{padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);color:var(--text-primary);font:inherit}
-.fu-filters button{padding:7px 16px;border-radius:8px;border:1px solid #1e293b;background:#1e293b;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.fu-filters button{padding:7px 16px;border-radius:8px;border:1px solid var(--edge);background:var(--btn-bg);color:var(--btn-text);font:inherit;font-weight:600;cursor:pointer}
 .fu-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:8px 0 14px}
 .fu-kpi{border:1px solid var(--border);border-radius:10px;padding:10px 12px}
 .fu-kpi strong{display:block;font-size:1.4rem}

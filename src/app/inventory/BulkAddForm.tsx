@@ -66,14 +66,14 @@ function isReady(row: Row): boolean {
 
 function checkLabel(row: Row): { text: string; color: string } {
   if (row.status === "exists")
-    return { text: "Already in inventory", color: "#8A4B00" };
+    return { text: "Already in inventory", color: "var(--warn-text)" };
   if (row.status === "repeated")
-    return { text: "Repeated in list", color: "#8A4B00" };
+    return { text: "Repeated in list", color: "var(--warn-text)" };
   if (row.status === "notfound")
-    return { text: "Not found – use Add an item", color: "#B42318" };
+    return { text: "Not found – use Add an item", color: "var(--error-text)" };
   if (!row.capacity)
-    return { text: "No storage in sheet – use Add an item", color: "#B42318" };
-  return { text: "Ready", color: "#15803D" };
+    return { text: "No storage in sheet – use Add an item", color: "var(--error-text)" };
+  return { text: "Ready", color: "var(--ok-text)" };
 }
 
 export default function BulkAddForm({
@@ -251,7 +251,7 @@ export default function BulkAddForm({
             aria-invalid={hubError || undefined}
             style={{
               ...inputStyle,
-              borderColor: hubError ? "#B42318" : undefined,
+              borderColor: hubError ? "var(--error-text)" : undefined,
             }}
           >
             <option value="" disabled>
@@ -264,7 +264,7 @@ export default function BulkAddForm({
             ))}
           </select>
           {hubError ? (
-            <small style={{ color: "#B42318" }}>
+            <small style={{ color: "var(--error-text)" }}>
               Choose a home hub before adding items.
             </small>
           ) : (
@@ -320,10 +320,10 @@ export default function BulkAddForm({
       </div>
 
       {rows.length > 0 && (
-        <div style={{ overflowX: "auto", border: "1px solid #ddd", borderRadius: 8 }}>
+        <div style={{ overflowX: "auto", border: "1px solid var(--rule)", borderRadius: 8 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
             <thead>
-              <tr style={{ borderBottom: "1px solid #ddd" }}>
+              <tr style={{ borderBottom: "1px solid var(--rule)" }}>
                 <th style={cellStyle}>#</th>
                 <th style={cellStyle}>Serial</th>
                 <th style={cellStyle}>Prism no.</th>
@@ -343,7 +343,7 @@ export default function BulkAddForm({
               {rows.map((row, index) => {
                 const label = checkLabel(row);
                 return (
-                  <tr key={row.key} style={{ borderBottom: "1px solid #eee" }}>
+                  <tr key={row.key} style={{ borderBottom: "1px solid var(--rule)" }}>
                     <td style={cellStyle}>{index + 1}</td>
                     <td style={{ ...cellStyle, fontFamily: "monospace" }}>{row.serial}</td>
                     <td style={{ ...cellStyle, fontFamily: "monospace" }}>{row.prismNo || "—"}</td>

@@ -119,11 +119,11 @@ export default function FoToFoFields({
                     </thead>
                     <tbody>
                       {overdueItems.map((item) => {
-                        const red = item.overdue ? { color: "#b91c1c", fontWeight: 600 } : undefined;
+                        const red = item.overdue ? { color: "var(--error-text)", fontWeight: 600 } : undefined;
                         return (
                           <tr
                             key={item.id}
-                            style={item.overdue ? { background: "rgba(220,38,38,0.08)" } : undefined}
+                            style={item.overdue ? { background: "var(--error-bg)" } : undefined}
                             title={item.overdue ? "Held more than 48 hours" : undefined}
                           >
                             <td>

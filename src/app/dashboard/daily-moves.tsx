@@ -30,7 +30,7 @@ const CSS = `
 .dm-filters label{display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--text-secondary)}
 .dm-filters select{min-width:170px;max-width:260px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);color:var(--text-primary);font:inherit}
 .dm-filters input[type=date]{padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);color:var(--text-primary);font:inherit}
-.dm-filters button{padding:7px 16px;border-radius:8px;border:1px solid #1e293b;background:#1e293b;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.dm-filters button{padding:7px 16px;border-radius:8px;border:1px solid var(--edge);background:var(--btn-bg);color:var(--btn-text);font:inherit;font-weight:600;cursor:pointer}
 .dm-cols{position:absolute;inset:0;display:grid;gap:6px}
 .dm-day{display:flex;align-items:flex-end;justify-content:center;gap:3px;height:100%}
 .dm-bar{position:relative;flex:1 1 0;max-width:30px;height:100%;display:flex;align-items:flex-end}

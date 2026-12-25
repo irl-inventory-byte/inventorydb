@@ -24,6 +24,13 @@ export function demoPrivacyGuard<B extends TableBackend>(backend: B): B {
   };
   const rows = async (list: Row[]) => (list.some(demoRow) && !(await allowed()) ? list.filter((r) => !demoRow(r)) : list);
   const wrapped: Partial<TableBackend> = {
+    // Count before filtering, from the same snapshot. Never group restricted rigs by status or holder.
+    itemsWithHiddenDemoCount: async () => {
+      const all = await backend.readAll("items");
+      const visible = await rows(all);
+      const hidden = visible === all ? 0 : new Set(all.filter((r) => demoRow(r) && r.item_type === "rig").map((r) => r.item_id)).size;
+      return { visible, hidden };
+    },
     readAll: async (tab) => rows(await backend.readAll(tab)),
     ...(backend.getEventsByIds && { getEventsByIds: async (ids) => rows(await backend.getEventsByIds!(ids)) }),
     ...(backend.queryEvents && { queryEvents: async (q) => rows(await backend.queryEvents!(q)) }),

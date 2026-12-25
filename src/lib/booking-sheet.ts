@@ -27,7 +27,7 @@ const COLUMN_RULES: [SheetColumn, RegExp][] = [
   ["ic", /^ic\b|\bic(s)?\b|in-?charge|\bops\b/],
   ["date", /^date\b|\bdate$|reporting date|booking date|\bday\b/],
   ["start", /start|timing|time|open|hours/],
-  ["location", /location|address|lat|long|map|link|geo|pin/],
+  ["location", /location|address|lat|long|\blng\b|\blon\b|map|link|geo|pin/],
   ["city", /city|hub/],
   ["note", /note|remark|comment/],
   ["business", /business|shop|store|client|customer|outlet|site|company|brand|name/],
@@ -112,6 +112,18 @@ export function readSheetRows(values: string[][]): SheetRow[] {
   const missing = need.filter(([c]) => !col.has(c)).map(([, label]) => label);
   if (missing.length) throw new Error(`The sheet needs these columns: ${missing.join(", ")}. Download the sample sheet to see the layout.`);
   const cell = (r: string[], c: SheetColumn) => (col.has(c) ? String(r[col.get(c)!] ?? "").trim() : "");
+  const locationCols = head.flatMap((h, i) => columnOf(h) === "location" ? [i] : []);
+  const latitude = locationCols.find(i => /\blat(?:itude)?\b/i.test(head[i]));
+  const longitude = locationCols.find(i => /\b(?:lng|lon|long|longitude)\b/i.test(head[i]));
+  function locationOf(row: string[]) {
+    const values = locationCols.map(i => String(row[i] ?? "").trim()).filter(Boolean);
+    if (latitude !== undefined && longitude !== undefined && latitude !== longitude) {
+      const pair = `${row[latitude] ?? ""}, ${row[longitude] ?? ""}`;
+      if (latLngIn(pair)) return pair;
+    }
+    return values.find(v => latLngIn(v)) ?? values.find(v => /https?:\/\//i.test(v))
+      ?? values.find(v => /[a-z]/i.test(v)) ?? values[0] ?? "";
+  }
   const rows: SheetRow[] = [];
   values.slice(headIdx + 1).forEach((r, i) => {
     if (!r.some((c) => String(c ?? "").trim())) return;
@@ -122,7 +134,7 @@ export function readSheetRows(values: string[][]): SheetRow[] {
       line: headIdx + i + 2,
       business: cell(r, "business"),
       city: cell(r, "city"),
-      location: cell(r, "location"),
+      location: locationOf(r),
       rigsRaw: cell(r, "rigs"),
       startRaw: cell(r, "start"),
       dateRaw: cell(r, "date"),
@@ -200,12 +212,15 @@ export function splitNames(raw: string): string[] {
 
 /** A position written as "12.97, 77.64" or inside a Google Maps link (…/@12.97,77.64,… or ?q=12.97,77.64 or !3d12.97!4d77.64). */
 export function latLngIn(text: string): [number, number] | undefined {
-  const s = decodeURIComponent(text.trim());
+  let s = text.trim();
+  try { s = decodeURIComponent(s); } catch { return undefined; }
+  s = s.replace(/,\+/g, ", ");
   const pats = [
-    /^(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)$/,
+    /^\(?\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;]\s*(-?\d{1,3}(?:\.\d+)?)\s*\)?$/,
     /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
-    /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
     /[?&](?:q|query|ll|destination|daddr)=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/,
+    /\/maps\/(?:search|place|dir\/[^/]*)\/(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/,
+    /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
   ];
   for (const re of pats) {
     const m = re.exec(s);
@@ -237,11 +252,19 @@ export interface PreviewRow {
   rigs: number;
   /** "2026-12-16T10:00" (IST), blank when the time could not be read. */
   businessLocal: string;
+  mapPoint?: [number, number];
+  mapError?: string;
   roadMin?: number;
   km?: number;
   totalMin?: number;
   /** "2026-12-16T08:20" (IST); Ops can change it before booking. */
   reportLocal: string;
+  foOptions: SheetPick[];
+  sheetFo?: string;
+  foConfirmed?: boolean;
+  icOptions: SheetPick[];
+  sheetIc?: string;
+  icConfirmed?: boolean;
   foIds: string[];
   icNames: string[];
   note: string;
@@ -252,6 +275,7 @@ export interface PreviewRow {
 }
 
 export interface PreviewResult {
+  availableIcs?: string[];
   rows: PreviewRow[];
   error?: string;
   fileName?: string;
@@ -323,4 +347,53 @@ export function hubForCity<H extends { hub_id: string; name: string; city: strin
   const active = hubs.filter((h) => h.active !== "false");
   const inCity = active.filter((h) => sameCity(h.city || h.name, city));
   return inCity.find((h) => norm(h.name) === norm(h.city || h.name)) ?? inCity.find((h) => h.is_central === "true") ?? inCity[0];
+}
+
+export type SheetPick = { label: string; value: string; candidates?: string[] };
+
+/** Accept unique full names, phone numbers and unambiguous FO first names. Keep the sheet label even for an explicit roster alias. */
+export function sheetPicks(fo: string, ic: string, fos: { name: string; mobile?: string; person_id: string }[], ics: string[]) {
+  const names = (raw: string) => splitNames(raw.replace(/\bn\/a\b/gi, "")).filter(label =>
+    label.length <= 120 && /[\p{L}\d]/u.test(label) && !/^(na|none|null|nil|tbd|unknown|pending|not assigned|not available|0)$/i.test(label));
+  const key = (s: string) => s.toLowerCase().replace(/[.\s]+/g, "");
+  function options(raw: string, resolve: (label: string) => string | undefined) {
+    const picks: SheetPick[] = [];
+    for (const label of names(raw)) {
+      const value = resolve(label) ?? "";
+      if (!picks.some(p => value ? p.value === value : p.label === label)) picks.push({ label, value });
+    }
+    return picks;
+  }
+  const foOptions: SheetPick[] = [];
+  for (const label of new Set(names(fo))) {
+    const digits = label.replace(/\D/g, "");
+    const phone = /^[+\d\s()-]+$/.test(label) && digits.length >= 10;
+    const short = /^\p{L}{3,}$/u.test(label);
+    const target = key(label);
+    const matches = fos.filter(p => {
+      if (phone) return (p.mobile ?? "").replace(/\D/g, "").endsWith(digits.slice(-10));
+      if (!target) return false;
+      return key(p.name) === target || (short && p.name.trim().toLowerCase().split(/[.\s]+/)[0] === target);
+    });
+    const value = matches.length === 1 ? matches[0].person_id : "";
+    if (value && foOptions.some(p => p.value === value)) continue;
+    foOptions.push({ label, value, ...(matches.length > 1 ? { candidates: matches.map(p => p.person_id) } : {}) });
+  }
+  const icOptions = options(ic, label => {
+    const matches = ics.filter(name => key(label) && key(name) === key(label));
+    if (matches.length) return matches.length === 1 ? matches[0] : undefined;
+    const aliases = OPS_INCHARGES.filter(p => key(p.alias) === key(label) || p.email === label.toLowerCase());
+    if (aliases.length === 1 && ics.includes(aliases[0].name)) return aliases[0].name;
+  });
+  return { foOptions, icOptions };
+}
+
+export function uploadFoCount(row: Pick<PreviewRow, "foConfirmed" | "foIds" | "foOptions">) {
+  return row.foConfirmed ? row.foIds.length : row.foOptions.length;
+}
+
+export function uploadStatus(row: Pick<PreviewRow, "foConfirmed" | "icConfirmed" | "foIds" | "icNames" | "foOptions" | "icOptions" | "problems" | "reportLocal">) {
+  if (row.problems.length || !row.reportLocal) return "blocked";
+  if (!uploadFoCount(row) || !(row.icConfirmed ? row.icNames.length : row.icOptions.length)) return "need";
+  return "ready";
 }

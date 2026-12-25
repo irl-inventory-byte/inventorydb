@@ -2,7 +2,6 @@ import DropdownCloser from "./DropdownCloser";
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
-import { Analytics } from "@vercel/analytics/next";
 import NavProgress from "./NavProgress";
 import SoundToggle from "./SoundToggle";
 import ThemeToggle from "./ThemeToggle";
@@ -23,6 +22,10 @@ const NO_FLASH_THEME_SCRIPT = `
     };
     apply();
     mq.addEventListener("change", apply);
+    window.addEventListener("storage", function (e) {
+      if (e.key === "theme" || e.key === null) apply();
+    });
+    window.addEventListener("pageshow", apply);
   } catch (e) {
     document.documentElement.setAttribute("data-theme", "light");
   }
@@ -60,7 +63,6 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <HomeButton />
         <ThemeToggle />
         <SoundToggle />
-        <Analytics />
       </body>
     </html>
   );

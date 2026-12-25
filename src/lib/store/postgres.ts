@@ -612,6 +612,19 @@ export class PostgresBackend implements TableBackend {
       : ` order by e._seq${q.newestFirst ? " desc" : ""}`;
     if (q.limit !== undefined) tail += ` limit ${Math.max(0, Math.floor(q.limit))}`;
     if (q.offset) tail += ` offset ${Math.max(0, Math.floor(q.offset))}`;
+    // My dashboard: the type join can turn a newest-50 index lookup into a sort of
+    // everything the recorder ever saved. Try a bounded prefix first. Only use it
+    // if it fills the page; otherwise run the exact original query below.
+    if (q.byRecorded && q.newestFirst && !q.offset && q.recordedBy?.length === 1 &&
+        q.itemTypes?.length && q.limit && q.limit <= 100 && Number.isInteger(q.limit) && where.length === 2) {
+      const recentParams: unknown[] = [];
+      const recorder = eventWhere({ recordedBy: q.recordedBy }, recentParams, "r");
+      const visible = eventWhere({ itemTypes: q.itemTypes }, recentParams, "e");
+      const recent = await this.pool.query(
+        `select ${EVENT_COLS} from (select r.* from events r${whereSql(recorder)} ` +
+        `order by r.recorded_at desc, r._seq limit 200) e${whereSql(visible)}${tail}`, recentParams);
+      if (recent.rows.length === q.limit) return recent.rows.map((r: Record<string, unknown>) => this.toRow("events", r));
+    }
     // A hub's newest movements ("to or from these hubs", newest first, one page): the OR hides the per-hub
     // time indexes, so a quiet hub scanned the whole table backwards. Read the newest page of each side on its
     // own index, then merge (user 2026-12-21: site slow).

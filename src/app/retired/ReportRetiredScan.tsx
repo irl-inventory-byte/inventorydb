@@ -37,7 +37,7 @@ export default function ReportRetiredScan({ items }: { items: { id: string; stat
 
   return (
     <details style={{ margin: "4px 0 16px" }}>
-      <summary style={{ cursor: "pointer", color: "#1d4ed8", fontWeight: 600 }}>Scan to retire ▾</summary>
+      <summary style={{ cursor: "pointer", color: "var(--link-text)", fontWeight: 600 }}>Scan to retire ▾</summary>
       <form
         action={retireScan}
         style={{
@@ -46,14 +46,14 @@ export default function ReportRetiredScan({ items }: { items: { id: string; stat
           gap: 8,
           marginTop: 8,
           padding: 12,
-          border: "1px solid #cbd5e1",
+          border: "1px solid var(--edge)",
           borderRadius: 10,
-          background: "#f8fafc",
+          background: "var(--soft-bg)",
           maxWidth: 560,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <span style={{ fontSize: "0.82rem", color: "#64748b" }}>Scan or paste item codes, one per line</span>
+          <span style={{ fontSize: "0.82rem", color: "var(--muted-text)" }}>Scan or paste item codes, one per line</span>
           <CameraScanButton onScan={(code) => { setText((t) => appendLine(t, code)); return cameraOutcome(code); }} />
         </div>
         <textarea
@@ -64,12 +64,12 @@ export default function ReportRetiredScan({ items }: { items: { id: string; stat
           placeholder="Scan items here. Each code on its own line."
           spellCheck={false}
           autoComplete="off"
-          style={{ width: "100%", fontFamily: "monospace", fontSize: "0.85rem", padding: 8, borderRadius: 6, border: "1px solid #cbd5e1" }}
+          style={{ width: "100%", fontFamily: "monospace", fontSize: "0.85rem", padding: 8, borderRadius: 6, border: "1px solid var(--edge)" }}
         />
         {results.length > 0 && (
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2, fontSize: "0.82rem" }}>
             {results.map((r, i) => (
-              <li key={`${r.code}-${i}`} style={{ color: r.state === "ok" ? "#166534" : r.state === "duplicate" ? "#64748b" : "#b3261e" }}>
+              <li key={`${r.code}-${i}`} style={{ color: r.state === "ok" ? "var(--ok-text)" : r.state === "duplicate" ? "var(--muted-text)" : "var(--error-text)" }}>
                 {r.state === "ok" ? "✓" : r.state === "duplicate" ? "•" : "✕"} <code>{r.id ?? r.code}</code>
                 {r.state === "wrong" && ` — already ${STATUS_LABELS[r.status as Status] ?? r.status}`}
                 {r.state === "unknown" && " — not found"}
@@ -79,7 +79,7 @@ export default function ReportRetiredScan({ items }: { items: { id: string; stat
           </ul>
         )}
         {results.length > 0 && (
-          <span style={{ fontSize: "0.8rem", color: "#64748b" }}>
+          <span style={{ fontSize: "0.8rem", color: "var(--muted-text)" }}>
             {unique} unique · {duplicate} duplicate · {alreadyRetired} already retired
           </span>
         )}
@@ -89,7 +89,7 @@ export default function ReportRetiredScan({ items }: { items: { id: string; stat
           onChange={(e) => setNote(e.target.value)}
           placeholder="Reason (required) — why retired"
           required
-          style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.85rem" }}
+          style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.85rem" }}
         />
         <ProofFiles />
         <button
@@ -100,10 +100,10 @@ export default function ReportRetiredScan({ items }: { items: { id: string; stat
             fontSize: "0.85rem",
             padding: "6px 14px",
             borderRadius: 6,
-            border: "1px solid #1e293b",
-            background: unique === 0 ? "#94a3b8" : "#1e293b",
-            borderColor: unique === 0 ? "#94a3b8" : "#1e293b",
-            color: "#fff",
+            border: "1px solid var(--edge)",
+            background: unique === 0 ? "var(--soft-bg)" : "var(--btn-bg)",
+            borderColor: unique === 0 ? "#94a3b8" : "var(--edge)",
+            color: "var(--btn-text)",
             cursor: unique === 0 ? "not-allowed" : "pointer",
           }}
         >

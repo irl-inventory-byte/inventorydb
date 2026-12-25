@@ -38,7 +38,7 @@ export default function SearchableSelect({
         onChange={(e) => setQuery(e.target.value)}
         placeholder={`Search ${ariaLabel.toLowerCase()}…`}
         aria-label={`Search ${ariaLabel}`}
-        style={{ width: 120, padding: "6px 8px", border: "1px solid #b5b5b5", borderRadius: 6, font: "inherit" }}
+        style={{ width: 120, padding: "6px 8px", border: "1px solid var(--edge)", borderRadius: 6, font: "inherit" }}
       />
       <select name={name} aria-label={ariaLabel} value={value} onChange={(e) => setValue(e.target.value)}>
         <option value="">{allLabel}</option>

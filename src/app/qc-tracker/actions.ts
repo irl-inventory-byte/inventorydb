@@ -25,6 +25,7 @@ import {
   needsQc,
   rigList,
   businessNote,
+  duplicateVisit,
   isQcCity,
 } from "@/lib/qc-tracker";
 import { archiveReceipt } from "@/lib/receipt-archive";
@@ -32,20 +33,20 @@ import type { QcBooking } from "@/lib/schema";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
 import { run, siteUrl } from "../handover/actions";
-import { matchFo,
+import {
+  sheetPicks,
+  MAX_SHEET_ROWS,
   PREP_AND_BUFFER_MIN,
   durationText,
   hubForCity,
-  icForEmail,
+  columnOf,
   icNames,
-  matchIc,
   istLocal,
   istMs,
   parseClock,
   parseDay,
   readSheetRows,
   sameCity,
-  splitNames,
   splitRigs,
   type BookResult,
   type PreviewResult,
@@ -53,7 +54,7 @@ import { matchFo,
 } from "@/lib/booking-sheet";
 import { parseTable } from "@/lib/csv";
 import { readHubSheet, parseLatLng } from "@/lib/hub-sheet";
-import { LOOKUP_DOWN, NOT_FOUND, locate, mapLimit, placeOf, roadTimes, type Place } from "@/lib/route-time";
+import { locate, mapLimit, placeOf, roadTimes, type Place } from "@/lib/route-time";
 import { MAP_PINS } from "@/lib/hub-pins";
 import { readXlsx } from "@/lib/xlsx-read";
 
@@ -90,10 +91,10 @@ function futureTime(fail: Fail, label: string, v: string, kept?: string) {
   if (Date.parse(v) <= Date.now()) fail(`${label} must be later than the current time.`);
 }
 
-async function bookingFields(fd: FormData, view: string, was?: QcBooking, fail: Fail = (error) => back(view, { error })) {
+async function bookingFields(fd: FormData, view: string, was?: QcBooking, fail: Fail = (error) => back(view, { error }), sheetName = "") {
   const store = getStore();
   const [people, hubs] = await Promise.all([store.list("people"), store.list("hubs")]);
-  const fo = people.find((p) => p.person_id === field(fd, "fo") && p.active !== "false" && (p.role === "fo" || p.role === "ifo"));
+  const fo = sheetName ? { person_id: "", name: sheetName, mobile: "" } : people.find((p) => p.person_id === field(fd, "fo") && p.active !== "false" && (p.role === "fo" || p.role === "ifo"));
   if (!fo) fail("Choose the FO. Not on the list? Add them in Manage people first.");
   const hub = hubs.find((h) => h.hub_id === field(fd, "hub") && h.active !== "false");
   if (!hub) fail("Choose the location.");
@@ -125,7 +126,7 @@ async function bookingFields(fd: FormData, view: string, was?: QcBooking, fail: 
     fo_name: fo!.name,
     fo_phone: fo!.mobile ?? "",
     rigs: String(rigs),
-    note: field(fd, "note").slice(0, 500),
+    note: [businessNote(field(fd, "business")), field(fd, "note")].filter(Boolean).join(" · ").slice(0, 500),
     report_at,
     business_at,
   };
@@ -155,14 +156,12 @@ function newRow(f: Fields, by: { email: string; name: string }): QcBooking {
   } as QcBooking;
 }
 
-const openFor = (all: QcBooking[], foId: string) => all.some((b) => b.fo_id === foId && isOpen(b));
-
 export async function createBooking(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   const f = await bookingFields(fd, "ops");
   const all = await getStore().list("qc_tracker");
-  if (openFor(all, f.fo_id)) {
-    back("ops", { error: `${f.fo_name} already has an open booking. Edit that one instead.` });
+  if (duplicateVisit(all, f)) {
+    back("ops", { error: `${f.fo_name} already has an open booking for this business location and day. Edit that one instead.` });
   }
   await getStore().appendRows("qc_tracker", [newRow(f, { email: (user.email ?? "").toLowerCase(), name: await whoIs(user) })]);
   revalidatePath(PAGE);
@@ -192,11 +191,11 @@ export async function createBulkBookings(fd: FormData) {
     if (!field(fd, `fo_${i}`) && !field(fd, `report_at_${i}`)) continue; // empty row
     n++;
     const one = new FormData();
-    for (const k of ["fo", "hub", "rigs", "report_at", "note"]) one.set(k, field(fd, `${k}_${i}`));
+    for (const k of ["fo", "hub", "rigs", "report_at", "business", "note"]) one.set(k, field(fd, `${k}_${i}`));
     for (const k of KIT_PER_RIG) one.set(`kit_${k.key}`, field(fd, `kit_${k.key}_${i}`));
     try {
       const f = await bookingFields(one, "ops", undefined, (error) => { throw new RowError(error); });
-      if (openFor(all, f.fo_id) || made.some((b) => b.fo_id === f.fo_id)) throw new RowError(`${f.fo_name} already has an open booking`);
+      if (duplicateVisit(all, f) || duplicateVisit(made, f)) throw new RowError(`${f.fo_name} already has an open booking for this business location and day`);
       made.push(newRow(f, by));
     } catch (e) {
       if (!(e instanceof RowError)) throw e;
@@ -218,6 +217,9 @@ export async function editBooking(fd: FormData) {
   if (b.cancel_at || b.reported_at || b.leave_at) back("ops", { error: "This booking can't be edited any more: the FO has reported, or it was closed." });
   const reason = field(fd, "reason").slice(0, 300);
   const f = await bookingFields(fd, "ops", b);
+  if (duplicateVisit(await getStore().list("qc_tracker"), f, b.booking_id)) {
+    back("ops", { error: `${f.fo_name} already has an open booking for this business location and day.` });
+  }
   // Save only when something really changed.
   const same = (k: keyof typeof f) => (f[k] ?? "") === (b[k] ?? "");
   const kitSame = kitCounts(f).join(";") === kitCounts(b).join(";");
@@ -453,7 +455,15 @@ export async function imStep(fd: FormData) {
 
   if (step === "reported") {
     if (b.reported_at || b.leave_at) back("im", { error: `Already recorded by ${b.reported_by || b.leave_by || "someone else"}.` });
-    await save({ ...b, reported_at: now, reported_by: name });
+    let linked = b;
+    if (!b.fo_id) {
+      const id = field(fd, "fo");
+      const person = (await getStore().list("people")).find(p => id && p.person_id === id && p.active !== "false" && (p.role === "fo" || p.role === "ifo"));
+      if (!person) return back("im", { error: "Select the reporting FO from Manage people before handover." });
+      linked = { ...b, fo_id: person.person_id, fo_name: person.name, fo_phone: person.mobile ?? "" };
+      if (duplicateVisit(await getStore().list("qc_tracker"), linked, b.booking_id)) return back("im", { error: "This FO already has an open booking for this business visit." });
+    }
+    await save({ ...linked, reported_at: now, reported_by: name });
     back("im", { ok: `${b.fo_name} reported at ${now.slice(11, 16)}.` });
   }
   if (step === "leave") {
@@ -462,6 +472,7 @@ export async function imStep(fd: FormData) {
     back("im", { ok: `${b.fo_name} marked on leave.` });
   }
   if (step === "handover") {
+    if (!b.fo_id) return back("im", { error: "Verify the reporting FO first." });
     if (!b.reported_at) back("im", { error: "Record FO reported first." });
     if (!b.ready_at) back("im", { error: "The rigs are not marked ready yet." });
     if (b.hand_at) back("im", { error: `Handover was already started by ${b.hand_by || "someone else"}.` });
@@ -491,7 +502,7 @@ export async function issueAssets(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_IM_ROLES);
   const { b } = await loadBooking("im", field(fd, "id"));
   if (!b.ready_at) back("im", { error: "The rigs are not marked ready yet, so nothing can be issued." });
-  if (!b.hand_at) back("im", { error: "Start the handover first." });
+  if (!b.fo_id || !b.hand_at) back("im", { error: "Verify the FO and start the handover first." });
   if (b.issued_at) back("im", { error: "Already issued." });
   const name0 = await whoIs(user);
   if (!needsQc(b)) {
@@ -557,7 +568,7 @@ const MAX_SHEET_BYTES = 5 * 1024 * 1024;
  * business start − (Google Maps road time from the city's hub + 75 min). Nothing is saved here.
  */
 export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> {
-  const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
+  await requireRole(...QC_TRACKER_BOOK_ROLES);
   const file = fd.get("sheet");
   if (!(file instanceof File) || file.size === 0) return { rows: [], error: "Choose an Excel (.xlsx) or CSV file." };
   if (file.size > MAX_SHEET_BYTES) return { rows: [], error: "The file is over 5 MB. Upload a smaller sheet." };
@@ -568,7 +579,7 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
   try {
     const buf = Buffer.from(await file.arrayBuffer());
     if (/\.xlsx$/i.test(file.name) || buf.subarray(0, 2).toString() === "PK") {
-      const sheets = readXlsx(buf);
+      const sheets = readXlsx(buf, heading => columnOf(heading) === "location");
       values = sheets.find((sh) => sh.values.some((r) => r.some((c) => c.trim())))?.values ?? [];
     } else if (/\.xls$/i.test(file.name)) {
       return { rows: [], error: "Old .xls files can't be read. In Excel, use Save As → Excel Workbook (.xlsx) or CSV." };
@@ -587,22 +598,11 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
   if (!sheetRows.length) return { rows: [], error: "The sheet has a heading row but no businesses under it." };
 
   const store = getStore();
-  const [people, hubs, users, hubSheet, me] = await Promise.all([
-    store.list("people"), store.list("hubs"), store.list("users"), readHubSheet(), whoIs(user),
+  const [people, hubs, users, hubSheet] = await Promise.all([
+    store.list("people"), store.list("hubs"), store.list("users"), readHubSheet(),
   ]);
   const fos = people.filter((p) => (p.role === "fo" || p.role === "ifo") && p.active !== "false");
-  const ics = icNames(people, users, me);
-  const findFo = (text: string) => matchFo(text, fos);
-  const meIc = icForEmail(user.email ?? "") ?? (ics.includes(me) ? me : undefined);
-  // Each Ops in-charge's city comes from their hub in Manage people; a row with no IC in the sheet gets them.
-  const icsForCity = (city: string) =>
-    people
-      .filter((p) => p.active !== "false" && ics.includes(p.name.trim()) && p.hub)
-      .filter((p) => {
-        const h = hubs.find((x) => x.hub_id === p.hub);
-        return !!h && sameCity(h.city || h.name, city);
-      })
-      .map((p) => p.name.trim());
+  const ics = icNames(people, users);
   // Same place the Hub Overview tile shows: its fixed pin (e.g. Bangalore), else the sheet's map column,
   // else the sheet's address looked up on the map.
   const roughCities = new Set<string>();
@@ -635,6 +635,10 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
   // A plain address without its city gets the row's city added, so the map looks in the right place.
   const places: (Place | undefined)[] = await mapLimit(sheetRows, 12, async (r) => {
     const p = await placeOf(r.location);
+    if (p && "address" in p && sameCity(r.city, "Bangalore")) {
+      const address = p.address.replace(/\b(?:bangalore|bengaluru|blr)\b/gi, "Bengaluru");
+      return { address: /\bBengaluru\b/i.test(address) ? address : `${address}, Bengaluru` };
+    }
     if (p && "address" in p && r.city && !p.address.toLowerCase().includes(r.city.trim().toLowerCase())) {
       return { address: `${p.address}, ${r.city.trim()}` };
     }
@@ -650,16 +654,9 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
     const startMin = parseClock(r.startRaw);
     if (startMin === undefined) problems.push(r.startRaw ? `Can't read business start time "${r.startRaw}"` : "Business start time is empty");
     const rowDay = parseDay(r.dateRaw) ?? day;
-    const foIds: string[] = [];
-    for (const name of splitNames(r.fo)) {
-      const p = findFo(name);
-      if (p && !foIds.includes(p.person_id)) foIds.push(p.person_id);
-      else if (!p) problems.push(`FO "${name}" not found (pick them below)`);
-    }
-    const icPicked = [...new Set(splitNames(r.ic).map((n) => matchIc(n, ics)).filter((x): x is string => Boolean(x)))];
+    const { foOptions, icOptions } = sheetPicks(r.fo, r.ic, fos, ics);
     const place = places[i];
-    if (!r.location) problems.push("Location missing in sheet");
-    else if (!place) problems.push("Can't read this location (use lat, long or a Google Maps link)");
+
     rows.push({
       key: `r${i}`,
       line: r.line,
@@ -668,17 +665,17 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
       hubId: hub?.hub_id ?? "",
       hubName: hub?.name ?? "",
       location: r.location,
+      mapPoint: place && "latLng" in place ? place.latLng : undefined,
+      mapError: !r.location ? "Location missing in sheet" : !place ? "Could not read this Maps link" : undefined,
       rigs: Number.isInteger(rigs) && rigs >= 0 ? rigs : 0,
       businessLocal: startMin === undefined ? "" : istLocal(istMs(rowDay, startMin)),
       reportLocal: "",
-      foIds,
-      icNames: icPicked.length ? icPicked : icsForCity(r.city).length ? icsForCity(r.city) : meIc ? [meIc] : [],
-      note: r.note.slice(0, 200), // the Data captain column is ignored (user wants FO names only)
-      problems: problems.filter((p) => !p.startsWith("FO ")),
+      foOptions, icOptions, sheetFo: r.fo, sheetIc: r.ic,
+      foIds: foOptions.map(p => p.value).filter(Boolean),
+      icNames: icOptions.map(p => p.value).filter(Boolean),
+      note: r.note.slice(0, 200),
+      problems,
     });
-    // FO names that didn't match are shown as a hint, but don't block the row (Ops picks the FO on screen).
-    const foHint = problems.find((p) => p.startsWith("FO "));
-    if (foHint) rows[rows.length - 1].note = [rows[rows.length - 1].note, foHint].filter(Boolean).join(" · ");
   }
 
   // Road times, one Google call per hub (and day), leaving about when the earliest FO there would leave.
@@ -702,10 +699,11 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
       const r = rows[idx[j]];
       if ("error" in res) {
         // Address not on the map (user 2026-12-21): not a blocker, Ops types the reporting time instead.
-        if (res.error === NOT_FOUND || res.error === LOOKUP_DOWN) r.manualTime = true;
-        else r.problems.push(res.error);
+        r.manualTime = true;
+        r.mapError = res.error;
         return;
       }
+      if (res.point) r.mapPoint = res.point;
       if (res.rough) r.note = [r.note, "Exact address not on the map; time is to its area / pin code, check it"].filter(Boolean).join(" · ");
       r.roadMin = res.minutes;
       r.km = res.km;
@@ -714,11 +712,11 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
       if (roughCities.has(hub.city || hub.name)) r.note = [r.note, `Road time from ${hub.city || hub.name} city centre (hub not on the Hub Overview sheet)`].filter(Boolean).join(" · ");
     });
   }));
-  return { rows, fileName: file.name };
+  return { rows, fileName: file.name, availableIcs: ics };
 }
 
 /**
- * Books the checked rows: one booking per FO (rigs shared out evenly, items follow each FO's rigs), with the
+ * Books the checked rows: one booking per FO per business (rigs shared out evenly, items follow each FO's rigs), with the
  * chosen Ops in-charge(s) as who booked it. Each booking is checked like a normal one; rows that fail are
  * returned with the reason, the rest are saved.
  */
@@ -727,41 +725,63 @@ export async function bookSheetRows(fd: FormData): Promise<BookResult> {
   let input: PreviewRow[];
   try {
     input = JSON.parse(field(fd, "rows")) as PreviewRow[];
-    if (!Array.isArray(input)) throw new Error();
+    const limit = field(fd, "mode") === "allReady" ? MAX_SHEET_ROWS : 1;
+    if (!Array.isArray(input) || !input.length || input.length > limit ||
+        input.some(r => typeof r?.key !== "string" || !r.key) || new Set(input.map(r => r.key)).size !== input.length) {
+      return { booked: [], failed: [], message: "Select a Ready business or use Book all Ready." };
+    }
   } catch {
     return { booked: [], failed: [], message: "Nothing to book. Upload the sheet again." };
   }
   const store = getStore();
   const [all, people, users] = await Promise.all([store.list("qc_tracker"), store.list("people"), store.list("users")]);
-  const me = await whoIs(user);
-  const ics = icNames(people, users, me);
+  const ics = icNames(people, users);
   const email = (user.email ?? "").toLowerCase();
+  const eligibleFos = people.filter(p => (p.role === "fo" || p.role === "ifo") && p.active !== "false");
   const made: QcBooking[] = [];
   const booked: string[] = [];
   const failed: BookResult["failed"] = [];
-  for (const r of input.slice(0, 200)) {
+  for (const r of input) {
     const key = String(r.key ?? "");
     try {
-      const foIds = [...new Set((r.foIds ?? []).map(String))];
-      if (!foIds.length) throw new RowError("Choose at least one FO");
-      const icPicked = (r.icNames ?? []).map(String).filter((n) => ics.includes(n));
+      if (typeof r.business !== "string" || !r.business.trim() || !r.reportLocal || !Array.isArray(r.problems) || r.problems.length) {
+        throw new RowError("This business is not ready to book.");
+      }
+      if (![r.foOptions, r.icOptions].every(options => Array.isArray(options) && options.every(p => typeof p?.label === "string")) ||
+          !Array.isArray(r.foIds) || !Array.isArray(r.icNames)) throw new RowError("Upload the sheet again to verify names");
+      // Re-resolve the original cells on the server. A sheet name is a booking label,
+      // never a recipient ID. Only a roster match or explicit selection links a person.
+      const { foOptions, icOptions } = sheetPicks(
+        String(r.sheetFo ?? r.foOptions.map(p => p.label).join(",")),
+        String(r.sheetIc ?? r.icOptions.map(p => p.label).join(",")), eligibleFos, ics);
+      const chosen = r.foConfirmed === true
+        ? [...new Set(r.foIds.map(String))].map(value => ({ value, label: "" })) : foOptions;
+      if (!chosen.length) throw new RowError("Choose at least one FO");
+      if (r.foConfirmed && chosen.some(p => !eligibleFos.some(f => f.person_id === p.value))) {
+        throw new RowError("Choose an active FO from the dropdown.");
+      }
+      const icPicked = r.icConfirmed === true ? [...new Set(r.icNames.map(String))] : icOptions.map(p => p.value || p.label);
+      if (r.icConfirmed && icPicked.some(name => !ics.includes(name))) throw new RowError("Choose an IC from the current Ops list.");
       if (!icPicked.length) throw new RowError("Choose at least one Ops in-charge");
-      const shares = splitRigs(Number(r.rigs) || 0, foIds.length);
+      const shares = splitRigs(Number(r.rigs) || 0, chosen.length);
       const road = r.roadMin !== undefined ? ` · road ${r.roadMin} min${r.km !== undefined ? ` (${r.km} km)` : ""} + ${PREP_AND_BUFFER_MIN} min = ${durationText((r.roadMin ?? 0) + PREP_AND_BUFFER_MIN)}` : "";
       const hand = r.manualTime && r.roadMin === undefined ? " · reporting time typed by hand (address not on the map)" : "";
-      const note = `${businessNote(String(r.business ?? "")) || "Business: —"}${road}${hand}${r.note ? ` · ${String(r.note).slice(0, 200)}` : ""}`;
+      const site = (r.mapPoint?.join(", ") || String(r.location ?? "")).trim().slice(0, 140);
+      const originalFo = String(r.sheetFo ?? "").trim().replace(/\s+/g, " ").slice(0, 120);
+      const sheetLabel = originalFo ? ` · Sheet FO: ${originalFo}` : "";
+      const note = `${businessNote(String(r.business ?? "")) || "Business: —"}${site ? ` · Site: ${site}` : ""}${road}${hand}${sheetLabel}${r.note ? ` · ${String(r.note).slice(0, 200)}` : ""}`;
       const rowMade: QcBooking[] = [];
-      for (const [j, foId] of foIds.entries()) {
+      for (const [j, choice] of chosen.entries()) {
         const one = new FormData();
-        one.set("fo", foId);
+        one.set("fo", choice.value);
         one.set("hub", String(r.hubId ?? ""));
         one.set("rigs", String(shares[j]));
         one.set("report_at", String(r.reportLocal ?? ""));
         one.set("business_at", String(r.businessLocal ?? ""));
         one.set("note", note);
-        const f = await bookingFields(one, "ops", undefined, (error) => { throw new RowError(error); });
-        if (openFor(all, f.fo_id) || made.some((b) => b.fo_id === f.fo_id) || rowMade.some((b) => b.fo_id === f.fo_id)) {
-          throw new RowError(`${f.fo_name} already has an open booking`);
+        const f = await bookingFields(one, "ops", undefined, (error) => { throw new RowError(error); }, choice.value ? "" : choice.label);
+        if (duplicateVisit(all, f) || duplicateVisit(made, f) || duplicateVisit(rowMade, f)) {
+          throw new RowError(`${f.fo_name} already has an open booking for this business location and day`);
         }
         rowMade.push(newRow(f, { email, name: icPicked.join(", ") }));
       }
@@ -776,6 +796,6 @@ export async function bookSheetRows(fd: FormData): Promise<BookResult> {
     await store.appendRows("qc_tracker", made);
     revalidatePath(PAGE);
   }
-  const message = `Booked ${made.length} FO${made.length === 1 ? "" : "s"} from ${booked.length} row${booked.length === 1 ? "" : "s"}.${failed.length ? ` ${failed.length} row${failed.length === 1 ? "" : "s"} not booked (see the reasons in red).` : ""}`;
+  const message = `Booked ${made.length} visit${made.length === 1 ? "" : "s"} from ${booked.length} row${booked.length === 1 ? "" : "s"}.${failed.length ? ` ${failed.length} row${failed.length === 1 ? "" : "s"} not booked (see the reasons in red).` : ""}`;
   return { booked, failed, message };
 }

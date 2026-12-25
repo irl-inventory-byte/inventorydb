@@ -96,7 +96,7 @@ export default function ReportLostScan({
 
   return (
     <details style={{ margin: "4px 0 16px" }}>
-      <summary style={{ cursor: "pointer", color: "#1d4ed8", fontWeight: 600 }}>Scan to report {label} ▾</summary>
+      <summary style={{ cursor: "pointer", color: "var(--link-text)", fontWeight: 600 }}>Scan to report {label} ▾</summary>
       <form
         action={reportLostScan}
         style={{
@@ -105,15 +105,15 @@ export default function ReportLostScan({
           gap: 8,
           marginTop: 8,
           padding: 12,
-          border: "1px solid #cbd5e1",
+          border: "1px solid var(--edge)",
           borderRadius: 10,
-          background: "#f8fafc",
+          background: "var(--soft-bg)",
           maxWidth: 560,
         }}
       >
         <input type="hidden" name="status" value={status} />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <span style={{ fontSize: "0.82rem", color: "#64748b" }}>Scan or paste item codes, one per line</span>
+          <span style={{ fontSize: "0.82rem", color: "var(--muted-text)" }}>Scan or paste item codes, one per line</span>
           <CameraScanButton onScan={(code) => { setText((t) => appendLine(t, code)); return cameraOutcome(code); }} />
         </div>
         <textarea
@@ -124,12 +124,12 @@ export default function ReportLostScan({
           placeholder="Scan items here. Each code on its own line."
           spellCheck={false}
           autoComplete="off"
-          style={{ width: "100%", fontFamily: "monospace", fontSize: "0.85rem", padding: 8, borderRadius: 6, border: "1px solid #cbd5e1" }}
+          style={{ width: "100%", fontFamily: "monospace", fontSize: "0.85rem", padding: 8, borderRadius: 6, border: "1px solid var(--edge)" }}
         />
         {results.length > 0 && (
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2, fontSize: "0.82rem" }}>
             {results.map((r, i) => (
-              <li key={`${r.code}-${i}`} style={{ color: r.state === "ok" ? "#166534" : r.state === "duplicate" ? "#64748b" : "#b3261e" }}>
+              <li key={`${r.code}-${i}`} style={{ color: r.state === "ok" ? "var(--ok-text)" : r.state === "duplicate" ? "var(--muted-text)" : "var(--error-text)" }}>
                 {r.state === "ok" ? "✓" : r.state === "duplicate" ? "•" : "✕"} <code>{r.id ?? r.code}</code>
                 {r.state === "wrong" && ` — already ${STATUS_LABELS[r.status as Status] ?? r.status}`}
                 {r.state === "unknown" && " — not found"}
@@ -139,7 +139,7 @@ export default function ReportLostScan({
           </ul>
         )}
         {results.length > 0 && (
-          <span style={{ fontSize: "0.8rem", color: "#64748b" }}>
+          <span style={{ fontSize: "0.8rem", color: "var(--muted-text)" }}>
             {ready} unique · {duplicate} duplicate · {alreadyMarked} already {label}
           </span>
         )}
@@ -149,21 +149,21 @@ export default function ReportLostScan({
           onChange={(e) => setNote(e.target.value)}
           placeholder={`Reason (required) — why ${label}`}
           required
-          style={{ padding: "10px 12px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.95rem", minHeight: 40 }}
+          style={{ padding: "10px 12px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.95rem", minHeight: 40 }}
         />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 8 }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "#64748b" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "var(--muted-text)" }}>
             Date {label === "lost" ? "lost" : "broken"}
             <input
               type="date"
               name="occurredAt"
               max={new Date().toISOString().slice(0, 10)}
-              style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.85rem", background: "#fff" }}
+              style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.85rem", background: "var(--background)" }}
             />
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "#64748b" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "var(--muted-text)" }}>
             City (where it happened)
-            <select name="hub" defaultValue="" style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.85rem", background: "#fff" }}>
+            <select name="hub" defaultValue="" style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.85rem", background: "var(--background)" }}>
               <option value="">Keep current hub</option>
               {cities.map(([city, cityHubs]) => (
                 <optgroup key={city} label={city}>
@@ -176,20 +176,20 @@ export default function ReportLostScan({
               ))}
             </select>
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "#64748b" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "var(--muted-text)" }}>
             Amount (₹)
             <input
               type="number"
               name="amount"
               min={0}
               placeholder="Item cost"
-              style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.85rem", background: "#fff" }}
+              style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.85rem", background: "var(--background)" }}
             />
           </label>
         </div>
         <ProofFiles required onCount={setFileCount} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8 }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "#64748b" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "var(--muted-text)" }}>
             Role(s) (who had it)
             <details name="lost-report-filters" style={{ position: "relative" }}>
               <summary
@@ -202,10 +202,10 @@ export default function ReportLostScan({
                   gap: 6,
                   minHeight: 32,
                   padding: "6px 8px",
-                  border: "1px solid #cbd5e1",
+                  border: "1px solid var(--edge)",
                   borderRadius: 6,
-                  background: personRoles.length ? "#eef2ff" : "#fff",
-                  color: "#1a1a1a",
+                  background: personRoles.length ? "var(--selected-bg)" : "var(--background)",
+                  color: "var(--foreground)",
                   fontSize: "0.85rem",
                   whiteSpace: "nowrap",
                   maxWidth: 220,
@@ -228,9 +228,9 @@ export default function ReportLostScan({
                   maxHeight: 280,
                   overflowY: "auto",
                   padding: 8,
-                  background: "#fff",
-                  color: "#1a1a1a",
-                  border: "1px solid #cbd5e1",
+                  background: "var(--background)",
+                  color: "var(--foreground)",
+                  border: "1px solid var(--edge)",
                   borderRadius: 8,
                   boxShadow: "0 6px 20px rgba(0,0,0,0.15)",
                   display: "flex",
@@ -260,7 +260,7 @@ export default function ReportLostScan({
               </div>
             </details>
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "#64748b" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: "0.72rem", color: "var(--muted-text)" }}>
             Person(s) who had it
             <MultiSelect
               name="personIds"
@@ -281,16 +281,16 @@ export default function ReportLostScan({
             fontSize: "0.85rem",
             padding: "6px 14px",
             borderRadius: 6,
-            border: "1px solid #1e293b",
-            background: ready === 0 || !photo ? "#94a3b8" : "#1e293b",
-            borderColor: ready === 0 || !photo ? "#94a3b8" : "#1e293b",
-            color: "#fff",
+            border: "1px solid var(--edge)",
+            background: ready === 0 || !photo ? "var(--soft-bg)" : "var(--btn-bg)",
+            borderColor: ready === 0 || !photo ? "#94a3b8" : "var(--edge)",
+            color: "var(--btn-text)",
             cursor: ready === 0 || !photo ? "not-allowed" : "pointer",
           }}
         >
           Report {ready > 0 ? ready : ""} {label}
         </button>
-        {ready > 0 && !photo && <span style={{ fontSize: "0.8rem", color: "#64748b" }}>Add at least one photo or PDF to report.</span>}
+        {ready > 0 && !photo && <span style={{ fontSize: "0.8rem", color: "var(--muted-text)" }}>Add at least one photo or PDF to report.</span>}
       </form>
     </details>
   );

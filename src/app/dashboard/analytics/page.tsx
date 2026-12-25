@@ -72,16 +72,16 @@ const stickyHeaderStyle: CSSProperties = {
   position: "sticky",
   top: 0,
   zIndex: 2,
-  backgroundColor: "#1e293b",
-  color: "#ffffff",
+  backgroundColor: "var(--heading-bg)",
+  color: "var(--heading-text)",
 };
 
 const stickyTotalStyle: CSSProperties = {
   position: "sticky",
   bottom: 0,
   zIndex: 2,
-  backgroundColor: "#1e293b",
-  color: "#ffffff",
+  backgroundColor: "var(--heading-bg)",
+  color: "var(--heading-text)",
   borderTop: "2px solid #64748b",
   fontWeight: 700,
 };
@@ -609,8 +609,8 @@ export default async function AnalyticsPage({
               position: "sticky",
               top: 0,
               zIndex: 2,
-              backgroundColor: "#1e293b",
-              color: "#ffffff",
+              backgroundColor: "var(--heading-bg)",
+              color: "var(--heading-text)",
             }}
           >
             Person
@@ -623,8 +623,8 @@ export default async function AnalyticsPage({
               position: "sticky",
               top: 0,
               zIndex: 2,
-              backgroundColor: "#1e293b",
-              color: "#ffffff",
+              backgroundColor: "var(--heading-bg)",
+              color: "var(--heading-text)",
             }}
           >
             Items
@@ -637,8 +637,8 @@ export default async function AnalyticsPage({
               position: "sticky",
               top: 0,
               zIndex: 2,
-              backgroundColor: "#1e293b",
-              color: "#ffffff",
+              backgroundColor: "var(--heading-bg)",
+              color: "var(--heading-text)",
             }}
           >
             Oldest
@@ -704,8 +704,8 @@ export default async function AnalyticsPage({
               position: "static",
               textAlign: "left",
               borderTop: "2px solid #64748b",
-              backgroundColor: "#1e293b",
-              color: "#ffffff",
+              backgroundColor: "var(--heading-bg)",
+              color: "var(--heading-text)",
               fontWeight: 700,
             }}
           >
@@ -717,8 +717,8 @@ export default async function AnalyticsPage({
             style={{
               position: "static",
               borderTop: "2px solid #64748b",
-              backgroundColor: "#1e293b",
-              color: "#ffffff",
+              backgroundColor: "var(--heading-bg)",
+              color: "var(--heading-text)",
               fontWeight: 700,
             }}
           >
@@ -735,8 +735,8 @@ export default async function AnalyticsPage({
             style={{
               position: "static",
               borderTop: "2px solid #64748b",
-              backgroundColor: "#1e293b",
-              color: "#ffffff",
+              backgroundColor: "var(--heading-bg)",
+              color: "var(--heading-text)",
               fontWeight: 700,
             }}
           >

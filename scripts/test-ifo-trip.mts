@@ -75,3 +75,20 @@ assert.ok(flightMinutes(km) > 80 && flightMinutes(km) < 100);
   assert.equal(hoursText(5), "5 h");
 }
 console.log("ifo-trip: checks passed");
+
+// Edits keep the return in sequence and stop when proof has been recorded.
+{
+  const { canEditTrip, tripEditError, planKey } = await import("../src/lib/ifo-trip");
+  const back = { ...base, trip_id: "b", return_of: base.trip_id, from_city: base.to_city, to_city: base.from_city, travel_time: "11:45" };
+  assert.ok(canEditTrip(base));
+  for (const lock of [{ cancel_at: "x" }, { result: "short" }, { receipt: "x" }, { photos: { rigs: ph } }, { checkins: { left_hub: ci } }])
+    assert.equal(canEditTrip({ ...base, ...lock } as IfoTrip), false);
+  assert.equal(tripEditError(base, { ...base, travel_time: "10:30" }, back), "");
+  assert.ok(tripEditError(base, { ...base, travel_time: back.travel_time }, back));
+  assert.ok(tripEditError(back, { ...back, ifo_id: "other" }, base));
+  assert.ok(tripEditError(back, back, cab));
+  assert.equal(tripEditError(back, back, { ...base, checkins: { arrived: ci } }), "");
+  assert.notEqual(planKey(base), planKey({ ...base, items: { rigs: 3 } }));
+  assert.equal(planKey(base), planKey({ ...base, items: { sd_cards: 8, rigs: 4 } }));
+  console.log("Trip edit rules passed");
+}

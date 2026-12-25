@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import { requireRole } from "@/lib/authz";
 import { ROLE_LABELS, one } from "@/lib/labels";
@@ -224,7 +225,7 @@ export default async function ReceiptsPage({
       {restored && <p className={styles.ok} role="status">Receipt {restored} restored.</p>}
       {error && <p className={styles.error} role="alert">{error}</p>}
 
-      <form method="get" className={styles.row} style={{ alignItems: "center" }}>
+      <FilterForm className={styles.row} style={{ alignItems: "center" }}>
         <input
           name="q"
           defaultValue={one(sp.q)}
@@ -286,7 +287,7 @@ export default async function ReceiptsPage({
         {filtered && (
           <Link href={showDeleted ? "/handover/receipts?deletedView=1" : "/handover/receipts"}>Clear filters</Link>
         )}
-      </form>
+      </FilterForm>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         City, role and name match either side of the receipt (From or To). Pick a role first to shorten the name list,
         then press Filter.
@@ -379,16 +380,16 @@ export default async function ReceiptsPage({
                       {!r.ack ? (
                         <span className={styles.muted}>—</span>
                       ) : r.ack.answer === "yes" ? (
-                        <span style={{ color: "#15803D", fontWeight: 600 }}>Acknowledged successfully</span>
+                        <span style={{ color: "var(--ok-text)", fontWeight: 600 }}>Acknowledged successfully</span>
                       ) : (
-                        <span style={{ color: "#B42318", fontWeight: 600 }}>Acknowledgement pending</span>
+                        <span style={{ color: "var(--error-text)", fontWeight: 600 }}>Acknowledgement pending</span>
                       )}
                     </td>
 
                     <td>
                       {/* Everyone: view and download. */}
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                        <Link href={`/handover/receipt/${enc}?${new URLSearchParams({ back: here })}`} style={actionLink}>
+                        <Link prefetch={false} href={`/handover/receipt/${enc}?${new URLSearchParams({ back: here })}`} style={actionLink}>
                           View
                         </Link>
                         <a href={`/api/receipt-pdf/${enc}`} style={actionLink} download>
@@ -417,7 +418,7 @@ export default async function ReceiptsPage({
                           </details>
 
                           <details style={{ marginTop: 6 }}>
-                            <summary style={{ cursor: "pointer", color: "#b91c1c" }}>Delete</summary>
+                            <summary style={{ cursor: "pointer", color: "var(--error-text)" }}>Delete</summary>
                             <form action={deleteReceipt} style={{ display: "grid", gap: 6, marginTop: 6 }} data-progress="1">
                               <input type="hidden" name="batch" value={r.batchId} />
                               <input type="hidden" name="back" value={here} />
@@ -429,7 +430,7 @@ export default async function ReceiptsPage({
                               />
                               <button
                                 type="submit"
-                                style={{ background: "#b91c1c", borderColor: "#b91c1c", color: "#fff" }}
+                                style={{ background: "var(--danger-bg)", borderColor: "var(--danger-bg)", color: "var(--danger-text)" }}
                               >
                                 Delete receipt
                               </button>

@@ -91,9 +91,9 @@ export default async function TransitPage({
   const chip = (on: boolean) => ({
     padding: "6px 14px",
     borderRadius: 999,
-    border: "1px solid #cbd5e1",
-    background: on ? "#1e293b" : "#ffffff",
-    color: on ? "#ffffff" : "#334155",
+    border: "1px solid var(--edge)",
+    background: on ? "var(--btn-bg)" : "var(--background)",
+    color: on ? "var(--btn-text)" : "var(--secondary)",
     textDecoration: "none",
     fontWeight: on ? 700 : 500,
     fontSize: "0.9rem",
@@ -120,7 +120,7 @@ export default async function TransitPage({
 
       <form className={styles.row} method="get" style={{ margin: "0 0 16px", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         {typeFilter && <input type="hidden" name="type" value={typeFilter} />}
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           From city{" "}
           <select name="from" defaultValue={fromFilter}>
             <option value="">All</option>
@@ -131,7 +131,7 @@ export default async function TransitPage({
             ))}
           </select>
         </label>
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           To city{" "}
           <select name="to" defaultValue={toFilter}>
             <option value="">All</option>
@@ -142,7 +142,7 @@ export default async function TransitPage({
             ))}
           </select>
         </label>
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           Sent by{" "}
           <select name="sentby" defaultValue={sentByFilter}>
             <option value="">All</option>
@@ -153,7 +153,7 @@ export default async function TransitPage({
             ))}
           </select>
         </label>
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           To{" "}
           <select name="toname" defaultValue={toNameFilter}>
             <option value="">All</option>
@@ -197,11 +197,11 @@ export default async function TransitPage({
                   <td>{r.status === "pending" ? "Pending" : "Traveling"}</td>
                   <td>
                     {r.fromHub}
-                    {r.fromCity && <span style={{ color: "#64748b" }}> ({r.fromCity})</span>}
+                    {r.fromCity && <span style={{ color: "var(--muted-text)" }}> ({r.fromCity})</span>}
                   </td>
                   <td>
                     {r.toHub}
-                    {r.toCity && <span style={{ color: "#64748b" }}> ({r.toCity})</span>}
+                    {r.toCity && <span style={{ color: "var(--muted-text)" }}> ({r.toCity})</span>}
                   </td>
                   <td>{r.sentBy}</td>
                   <td>{r.toName}</td>

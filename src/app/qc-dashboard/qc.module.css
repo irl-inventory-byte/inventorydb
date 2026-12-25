@@ -165,7 +165,7 @@
   padding: 8px 12px;
   border-radius: 10px;
   border: 1px solid rgba(250, 178, 25, 0.6);
-  background: rgba(250, 178, 25, 0.12);
+  background: var(--warn-bg);
   font-size: 0.88rem;
 }
 .top3 {
@@ -249,8 +249,8 @@
   cursor: pointer;
 }
 .tabOn {
-  background: var(--text-primary);
-  color: var(--surface-1);
+  background: var(--btn-bg);
+  color: var(--btn-text);
   border-color: var(--text-primary);
 }
 .grow {
@@ -273,24 +273,22 @@
 }
 .pillPass {
   color: var(--good);
-  background: rgba(12, 163, 12, 0.12);
+  background: var(--ok-bg);
 }
 .pillFail {
   color: var(--critical);
-  background: rgba(208, 59, 59, 0.12);
+  background: var(--error-bg);
 }
 .comment {
   color: var(--text-muted);
 }
 
-/* Report look, like the Travel Desk report (user 2026-12-23, replacing navy and purple): light blue-grey page,
-   white cards, navy buttons, small uppercase headings, numbers in a fixed-width font. Always light, whatever the
-   light/dark setting. The colour variables are set inline on the page root (REPORT_VARS in page.tsx). */
+/* Report layout follows the shared palette. */
 .report {
-  --navy: #1e2a5e;
+  --navy: var(--heading-bg);
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  background: #e9eef8;
-  color: #111827;
+  background: var(--canvas);
+  color: var(--foreground);
 }
 .report .card,
 .report .kpi,
@@ -304,7 +302,7 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 700;
-  color: #1f2937;
+  color: var(--foreground);
 }
 .report .card h2 small {
   text-transform: none;
@@ -315,7 +313,7 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 700;
-  color: #374151;
+  color: var(--secondary);
 }
 .report .kpiValue {
   font-family: var(--mono);
@@ -333,34 +331,34 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 700;
-  color: #374151;
+  color: var(--secondary);
 }
 .report .filters select,
 .report .filters input,
 .report .sortBy select {
-  border-color: #cfd6e4;
-  background: #ffffff;
+  border-color: var(--rule);
+  background: var(--background);
 }
 .report .filters button {
-  border-color: #cfd6e4;
-  background: #ffffff;
+  border-color: var(--rule);
+  background: var(--background);
   font-weight: 600;
 }
 .report .filters .primary {
-  background: var(--navy);
-  border-color: var(--navy);
-  color: #ffffff;
+  background: var(--btn-bg);
+  border-color: var(--btn-bg);
+  color: var(--btn-text);
 }
 .report .chip:hover {
-  border-color: var(--navy);
+  border-color: var(--link-text);
 }
 .report .table tbody tr:hover td {
-  background: #f4f6fb;
+  background: var(--soft-bg);
 }
 .report .warnNote {
-  border-color: #f4c7c3;
-  background: #fdeeee;
-  color: #b42318;
+  border-color: var(--rule);
+  background: var(--error-bg);
+  color: var(--error-text);
 }
 
 /* The two parts as tiles at the top of the page (user 2026-12-23). */
@@ -390,11 +388,11 @@
   box-shadow: 0 1px 2px rgba(30, 42, 94, 0.06);
 }
 .part:hover {
-  border-color: var(--navy, var(--text-primary));
+  border-color: var(--link-text);
 }
 .partOn {
-  background: var(--navy, var(--text-primary));
-  color: #ffffff;
+  background: var(--btn-bg);
+  color: var(--btn-text);
   cursor: default;
 }
 .partIcon {
@@ -404,12 +402,12 @@
   width: 42px;
   height: 42px;
   border-radius: 10px;
-  background: #e9eef8;
-  color: var(--navy, var(--text-primary));
+  background: var(--canvas);
+  color: var(--link-text);
 }
 .partOn .partIcon {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--btn-text) 10%, transparent);
+  color: var(--btn-text);
 }
 .part b,
 .partOn b {
@@ -420,7 +418,7 @@
   color: var(--text-secondary);
 }
 .partOn small {
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--btn-text);
 }
 .primary {
   font-weight: 600;

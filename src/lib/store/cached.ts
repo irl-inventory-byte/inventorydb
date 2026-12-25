@@ -145,22 +145,40 @@ export class CachedBackend implements TableBackend {
   private refreshInBackground(tab: TabName) {
     if (this.inFlight.has(tab) || this.checking.has(tab)) return;
     const hit = this.cache.get(tab);
-    // Every kept table used to be downloaded again every minute (and after 15 s on any page view), all at
-    // once: ~20 full reads in the same second, the hub photos alone ~16 MB, which made every page opened in
-    // that second wait. Now a cheap counter check first; only a table that changed is downloaded.
-    if (this.inner.changeMarks && hit?.mark && Date.now() - hit.fullAt < FULL_READ_MS) {
-      this.checking.add(tab);
-      this.currentMarks()
-        .then((m) => {
-          const now = m.get(tab) ?? "";
-          if (now && now === hit.mark && this.cache.get(tab) === hit && !this.inFlight.has(tab)) hit.at = Date.now();
-          else return this.fetchTab(tab).then(() => undefined);
-        })
-        .catch((err) => console.error(`[cache] background refresh of ${tab} failed:`, err))
-        .finally(() => this.checking.delete(tab));
-      return;
+    if (!hit) return;
+    // Full refreshes used to launch together every five minutes. Keep pool slots for
+    // live page reads and writes. A cold/invalidated read never waits in this queue.
+    this.checking.add(tab);
+    this.refreshQueue.push(async () => {
+      try {
+        if (this.cache.get(tab) !== hit || this.inFlight.has(tab)) return;
+        if (this.inner.changeMarks && hit.mark && Date.now() - hit.fullAt < FULL_READ_MS) {
+          const now = (await this.currentMarks()).get(tab);
+          if (this.cache.get(tab) !== hit || this.inFlight.has(tab)) return;
+          if (now === hit.mark) {
+            hit.at = Date.now();
+            return;
+          }
+        }
+        await this.fetchTab(tab);
+      } catch (err) {
+        console.error(`[cache] background refresh of ${tab} failed:`, err);
+      } finally {
+        this.checking.delete(tab);
+      }
+    });
+    this.drainRefreshes();
+  }
+  private refreshQueue: Array<() => Promise<void>> = [];
+  private refreshing = 0;
+  private drainRefreshes() {
+    while (this.refreshing < 2 && this.refreshQueue.length) {
+      this.refreshing++;
+      void this.refreshQueue.shift()!().finally(() => {
+        this.refreshing--;
+        this.drainRefreshes();
+      });
     }
-    this.fetchTab(tab).catch((err) => console.error(`[cache] background refresh of ${tab} failed:`, err));
   }
   private checking = new Set<TabName>();
 

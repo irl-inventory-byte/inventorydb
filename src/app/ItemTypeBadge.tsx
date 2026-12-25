@@ -14,14 +14,14 @@ const kindOf = (type: string | undefined): Kind =>
   type === "rig" ? "rig" : type === "mobile" ? "mobile" : type === "power_bank" ? "power_bank" : "sd_card";
 
 const LOOK: Record<Kind, { label: string; plural: string; bg: string; fg: string; border: string }> = {
-  sd_card: { label: "SD card", plural: "SD cards", bg: "#E6EEFF", fg: "#1D3FA8", border: "#B9CBF5" },
-  rig: { label: "Rig", plural: "Rigs", bg: "#FFF1DC", fg: "#8A4300", border: "#F2C98F" },
-  mobile: { label: "Mobile", plural: "Mobiles", bg: "#E3F5EA", fg: "#14653A", border: "#A8DDBC" },
-  power_bank: { label: "Power Bank", plural: "Power Banks", bg: "#F2E8FF", fg: "#5B21A6", border: "#D8BFF2" },
+  sd_card: { label: "SD card", plural: "SD cards", bg: "var(--selected-bg)", fg: "var(--link-text)", border: "var(--edge)" },
+  rig: { label: "Rig", plural: "Rigs", bg: "var(--warn-bg)", fg: "var(--warn-text)", border: "var(--edge)" },
+  mobile: { label: "Mobile", plural: "Mobiles", bg: "var(--ok-bg)", fg: "var(--ok-text)", border: "var(--edge)" },
+  power_bank: { label: "Power Bank", plural: "Power Banks", bg: "var(--purple-bg)", fg: "var(--purple-text)", border: "var(--edge)" },
 };
 
 /** Light row tint so rigs stand out in long tables. */
-export const RIG_ROW_BG = "#FFFBF4";
+export const RIG_ROW_BG = "var(--warn-bg)";
 export const rowTint = (type: string | undefined): CSSProperties | undefined =>
   kindOf(type) === "rig" ? { backgroundColor: RIG_ROW_BG } : undefined;
 

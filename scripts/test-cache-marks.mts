@@ -48,5 +48,31 @@ for (const withMarks of [true, false]) {
     assert.equal(f.reads, 3, "full read at least every 5 min");
   }
 }
+// A five-minute refresh burst must leave the other pool slots for live reads.
+{
+  let running = 0, peak = 0, finished = 0;
+  const backend = fake(false).inner;
+  const c = new CachedBackend(backend);
+  const tabs = ["users", "people", "hubs", "items", "settings"] as const;
+  await Promise.all(tabs.map(t => c.readAll(t)));
+  let release!: () => void;
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  backend.readAll = async (tab) => {
+    if (tab === "qc_checks") return [{ id: "live" }];
+    peak = Math.max(peak, ++running);
+    await paused;
+    running--;
+    finished++;
+    return [];
+  };
+  shift += 6 * 60_000;
+  await Promise.all([...tabs, ...tabs].map(t => c.readAll(t)));
+  assert.equal(running, 2);
+  assert.equal((await c.readAll("qc_checks"))[0].id, "live");
+  release();
+  await sleep(10);
+  assert.equal(peak, 2);
+  assert.equal(finished, tabs.length);
+}
 Date.now = realNow;
 console.log("cache marks: ok");

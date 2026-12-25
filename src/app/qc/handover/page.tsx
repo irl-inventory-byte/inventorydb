@@ -100,7 +100,7 @@ export default async function QcHandoverPage({
         <div className={styles.field}>
           <label className={styles.label}>QC result</label>
           <div className={styles.control}>
-            <p style={{ margin: 0, fontWeight: 700, color: "#ef4444" }}>Fail</p>
+            <p style={{ margin: 0, fontWeight: 700, color: "var(--error-text)" }}>Fail</p>
             <p className={styles.hint}>Only rigs already recorded as Fail show up below — see Send items.</p>
           </div>
         </div>

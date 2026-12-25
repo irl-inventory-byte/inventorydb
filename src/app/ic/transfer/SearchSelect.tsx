@@ -105,10 +105,10 @@ export default function SearchSelect({
         style={{
           width: "100%",
           padding: "8px 10px",
-          border: "1px solid #c9c9c9",
+          border: "1px solid var(--edge)",
           borderRadius: 6,
           font: "inherit",
-          background: disabled ? "#f5f5f5" : undefined,
+          background: disabled ? "var(--soft-bg)" : undefined,
         }}
       />
       {open && !disabled && (
@@ -128,13 +128,13 @@ export default function SearchSelect({
             overflowY: "auto",
             background: "var(--background, #fff)",
             color: "var(--foreground, #111)",
-            border: "1px solid #c9c9c9",
+            border: "1px solid var(--edge)",
             borderRadius: 6,
             boxShadow: "0 6px 18px rgba(0,0,0,0.15)",
           }}
         >
           {matches.length === 0 ? (
-            <li style={{ padding: "8px 10px", color: "#888" }}>No match</li>
+            <li style={{ padding: "8px 10px", color: "var(--muted-text)" }}>No match</li>
           ) : (
             matches.map((o, i) => (
               <li
@@ -149,7 +149,7 @@ export default function SearchSelect({
                 style={{
                   padding: "8px 10px",
                   cursor: "pointer",
-                  background: i === active ? "rgba(37,99,235,0.12)" : undefined,
+                  background: i === active ? "var(--selected-bg)" : undefined,
                   fontWeight: o.id === value ? 600 : undefined,
                 }}
               >

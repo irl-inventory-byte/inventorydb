@@ -24,11 +24,11 @@ const rupees = (v: string) => (v ? `₹${Number(v).toLocaleString("en-IN")}` : "
 
 function checkLabel(row: Row): { text: string; color: string } {
   if (row.status === "badformat")
-    return { text: 'Wrong format — must be exactly "Power Bank - " then a number, e.g. "Power Bank - 1"', color: "#B42318" };
-  if (row.status === "exists") return { text: "Already in inventory", color: "#8A4B00" };
-  if (row.status === "repeated") return { text: "Repeated in list", color: "#8A4B00" };
-  if (row.status === "notfound") return { text: "Not in power bank sheet – use Add a power bank", color: "#B42318" };
-  return { text: "Ready", color: "#15803D" };
+    return { text: 'Wrong format — must be exactly "Power Bank - " then a number, e.g. "Power Bank - 1"', color: "var(--error-text)" };
+  if (row.status === "exists") return { text: "Already in inventory", color: "var(--warn-text)" };
+  if (row.status === "repeated") return { text: "Repeated in list", color: "var(--warn-text)" };
+  if (row.status === "notfound") return { text: "Not in power bank sheet – use Add a power bank", color: "var(--error-text)" };
+  return { text: "Ready", color: "var(--ok-text)" };
 }
 
 /** Add many power banks at once: scan or paste Asset Tags, one per line. Details from the power bank sheet. */
@@ -188,10 +188,10 @@ export default function PowerBankBulkAddForm({ hubs = [] }: { hubs?: Hubs }) {
       </div>
 
       {rows.length > 0 && (
-        <div style={{ overflowX: "auto", border: "1px solid #ddd", borderRadius: 8 }}>
+        <div style={{ overflowX: "auto", border: "1px solid var(--rule)", borderRadius: 8 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
             <thead>
-              <tr style={{ borderBottom: "1px solid #ddd" }}>
+              <tr style={{ borderBottom: "1px solid var(--rule)" }}>
                 <th style={cellStyle}>#</th>
                 <th style={cellStyle}>Asset Tag</th>
                 <th style={cellStyle}>Date</th>
@@ -210,7 +210,7 @@ export default function PowerBankBulkAddForm({ hubs = [] }: { hubs?: Hubs }) {
               {rows.map((row, i) => {
                 const label = checkLabel(row);
                 return (
-                  <tr key={row.key} style={{ borderBottom: "1px solid #eee" }}>
+                  <tr key={row.key} style={{ borderBottom: "1px solid var(--rule)" }}>
                     <td style={cellStyle}>{i + 1}</td>
                     <td style={{ ...cellStyle, fontFamily: "monospace" }}>{row.assetTag || row.scanned.slice(0, 30)}</td>
                     <td style={cellStyle}>{row.date || "—"}</td>

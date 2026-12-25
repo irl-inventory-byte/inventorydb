@@ -38,8 +38,8 @@ const filterInputStyle: CSSProperties = {
   padding: "10px 12px",
   border: "1px solid #94a3b8",
   borderRadius: 6,
-  backgroundColor: "#ffffff",
-  color: "#0f172a",
+  backgroundColor: "var(--background)",
+  color: "var(--foreground)",
 };
 
 function normalize(value: string): string {
@@ -238,10 +238,10 @@ export default async function PeoplePage({
           marginTop: 20,
           marginBottom: 24,
           padding: 18,
-          border: "1px solid #cbd5e1",
+          border: "1px solid var(--edge)",
           borderRadius: 10,
-          backgroundColor: "#f8fafc",
-          color: "#0f172a",
+          backgroundColor: "var(--soft-bg)",
+          color: "var(--foreground)",
         }}
       >
         <h2 style={{ margin: "0 0 14px", fontSize: 18 }}>
@@ -322,8 +322,8 @@ export default async function PeoplePage({
               padding: "10px 16px",
               border: 0,
               borderRadius: 6,
-              backgroundColor: "#0f172a",
-              color: "#ffffff",
+              backgroundColor: "var(--btn-bg)",
+              color: "var(--btn-text)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -336,7 +336,7 @@ export default async function PeoplePage({
               href="/admin/people"
               style={{
                 padding: "10px 0",
-                color: "#1d4ed8",
+                color: "var(--link-text)",
                 textDecoration: "underline",
               }}
             >
@@ -428,11 +428,11 @@ export default async function PeoplePage({
       {/* Demo rig managers: admin only, set with the tick on each row (lib/rsm.ts). */}
       {me.role === "admin" && (
         <p className={styles.muted}>
-          Demo rig managers (send demo rigs to RSMs, get them back, see the Demo rigs page):{" "}
+          Demo rig managers for RSM returns:{" "}
           <strong>
-            {demoRigManagers(allPeople).map((p) => p.name).join(", ") || "none yet, only admins"}
+            {demoRigManagers(allPeople).map((p) => p.name).join(", ") || "none selected"}
           </strong>
-          . Use the Demo rig manager tick on a person to change this.
+          . The manager tick does not grant access to the Demo rigs page or records.
         </p>
       )}
 

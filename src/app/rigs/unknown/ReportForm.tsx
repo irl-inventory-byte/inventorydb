@@ -52,10 +52,10 @@ const selectStyle = {
   width: "100%",
   maxWidth: 480,
   padding: "8px 10px",
-  border: "1px solid #c9c9c9",
+  border: "1px solid var(--edge)",
   borderRadius: 6,
   font: "inherit",
-  background: "#fff",
+  background: "var(--background)",
 } as const;
 
 export default function ReportForm({
@@ -202,7 +202,7 @@ export default function ReportForm({
           {error && <p className={styles.error}>{error}</p>}
           {photo && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={photo} alt="Photo to be saved" style={{ marginTop: 8, maxWidth: 220, borderRadius: 8, border: "1px solid #e5e7eb" }} />
+            <img src={photo} alt="Photo to be saved" style={{ marginTop: 8, maxWidth: 220, borderRadius: 8, border: "1px solid var(--rule)" }} />
           )}
           <p className={styles.hint}>Required. Take a photo of the rig. It is made smaller so it fits in the sheet.</p>
         </div>

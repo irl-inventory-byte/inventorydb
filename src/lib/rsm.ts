@@ -40,8 +40,8 @@ export function isDemoRigManager(people: readonly Person[], personId: string | u
  * May open the Demo rigs page and send demo rigs to RSMs: only a demo rig viewer (Varun's login, mjoshi@,
  * asaikia@; user 2026-12-21), never other admins, and never in the RSM role.
  */
-export function canManageDemoRigs(user: { role: Role; personId?: string; email?: string | null }, people: readonly Person[]): boolean {
-  return user.role !== "rsm" && isDemoRigViewer(user, people);
+export function canManageDemoRigs(user: { role: Role; personId?: string; email?: string | null }, _people?: readonly Person[]): boolean {
+  return user.role !== "rsm" && isDemoRigViewer(user);
 }
 
 /** The demo rig managers' People rows (an RSM sends rigs back to one of them). */
@@ -57,17 +57,11 @@ export function varunOf(people: readonly Person[]): Person | undefined {
   return demoRigManagers(people)[0] ?? people.find((p) => p.active !== "false" && /^varun kamath$/i.test(p.name.trim()));
 }
 
-/**
- * PRIVACY (user, 2026-12-21): demo rigs, their movements and every detail are seen only by Varun's login and these
- * two emails — not by other admins. The store hides IC-D rigs from everyone else (lib/store/demo-privacy.ts).
- */
-export const DEMO_RIG_VIEWER_EMAILS = ["mjoshi@ailabs.instawork.com", "asaikia@ailabs.instawork.com"];
+/** Access follows the signed-in email, never an admin role, People link or manager tick. */
+export const DEMO_RIG_VIEWER_EMAILS = ["mjoshi@ailabs.instawork.com", "asaikia@ailabs.instawork.com", "vkamath@instawork.com"];
 
-/** True for Varun's login (or a ticked demo rig manager's) and the DEMO_RIG_VIEWER_EMAILS. */
-export function isDemoRigViewer(user: { email?: string | null; personId?: string }, people: readonly Person[]): boolean {
-  if (DEMO_RIG_VIEWER_EMAILS.includes(String(user.email ?? "").trim().toLowerCase())) return true;
-  if (!user.personId) return false;
-  return user.personId === varunOf(people)?.person_id || isDemoRigManager(people, user.personId);
+export function isDemoRigViewer(user: { email?: string | null; personId?: string }, _people?: readonly Person[]): boolean {
+  return DEMO_RIG_VIEWER_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
 }
 
 /** Demo rig statuses: sent to an RSM (not received yet), or with an RSM. */

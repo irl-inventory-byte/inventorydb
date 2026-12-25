@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import { requireRole } from "@/lib/authz";
@@ -100,15 +101,15 @@ export default async function AttentionPage({
   const chip = (on: boolean): CSSProperties => ({
     padding: "6px 14px",
     borderRadius: 999,
-    border: "1px solid #cbd5e1",
-    background: on ? "#1e293b" : "#ffffff",
-    color: on ? "#ffffff" : "#334155",
+    border: "1px solid var(--edge)",
+    background: on ? "var(--btn-bg)" : "var(--background)",
+    color: on ? "var(--btn-text)" : "var(--secondary)",
     textDecoration: "none",
     fontWeight: on ? 700 : 500,
     fontSize: "0.9rem",
   });
 
-  const selectStyle: CSSProperties = { padding: "6px 10px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.9rem" };
+  const selectStyle: CSSProperties = { padding: "6px 10px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.9rem" };
 
   return (
     <div className={styles.root}>
@@ -178,9 +179,8 @@ export default async function AttentionPage({
           ))}
         </nav>
 
-        <form
+        <FilterForm
           action="/attention"
-          method="get"
           style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, margin: "0 0 16px" }}
         >
           {minDays > 0 && <input type="hidden" name="days" value={minDays} />}
@@ -210,7 +210,7 @@ export default async function AttentionPage({
           </select>
           <button
             type="submit"
-            style={{ padding: "6px 14px", borderRadius: 6, border: "1px solid #222", background: "var(--btn-bg)", color: "var(--btn-text)", fontWeight: 600, cursor: "pointer" }}
+            style={{ padding: "6px 14px", borderRadius: 6, border: "1px solid var(--edge)", background: "var(--btn-bg)", color: "var(--btn-text)", fontWeight: 600, cursor: "pointer" }}
           >
             Apply
           </button>
@@ -219,7 +219,7 @@ export default async function AttentionPage({
               Clear type/role/city
             </Link>
           )}
-        </form>
+        </FilterForm>
 
         {shownDelayed.length === 0 && (typeFilter || roleFilter || cityFilter) && (
           <p className={styles.muted}>Nothing needs attention for this filter.</p>
@@ -278,7 +278,7 @@ export default async function AttentionPage({
                         <td>
                           {/* Click the person to see the exact items in this row. */}
                           <details name="attention-items">
-                            <summary style={{ cursor: "pointer", color: "#1d4ed8", fontWeight: 600 }}>{g.person}</summary>
+                            <summary style={{ cursor: "pointer", color: "var(--link-text)", fontWeight: 600 }}>{g.person}</summary>
                             <div style={{ marginTop: 6, padding: 8, background: "var(--soft-bg)", borderRadius: 8, minWidth: 280 }}>
                               <table style={{ borderCollapse: "collapse", fontSize: "0.8rem", width: "100%" }}>
                                 <thead>
@@ -293,7 +293,7 @@ export default async function AttentionPage({
                                   {/* At most 25 here; the inventory link below lists all of them. */}
                                   {groupItems.slice(0, 25).map((it) => (
                                     <tr key={it.id}>
-                                      <td style={{ padding: "2px 8px 2px 0" }}><Link href={itemHref(it.id, it.type)}>{it.id}</Link></td>
+                                      <td style={{ padding: "2px 8px 2px 0" }}><Link prefetch={false} href={itemHref(it.id, it.type)}>{it.id}</Link></td>
                                       <td style={{ padding: "2px 8px 2px 0" }}>{it.status}</td>
                                       <td style={{ padding: "2px 8px 2px 0" }}>{it.sentAt}</td>
                                       <td style={{ padding: "2px 0" }}>{howLong(it.hours)}</td>
@@ -336,7 +336,7 @@ export default async function AttentionPage({
                                     name="note"
                                     defaultValue={existing?.note ?? ""}
                                     placeholder="What happened? e.g. Called Chandu, will courier it back Mon…"
-                                    style={{ flex: 1, minWidth: 0, padding: "4px 8px", border: "1px solid #cbd5e1", borderRadius: 6, fontSize: "0.82rem" }}
+                                    style={{ flex: 1, minWidth: 0, padding: "4px 8px", border: "1px solid var(--edge)", borderRadius: 6, fontSize: "0.82rem" }}
                                   />
                                   <button type="submit" style={{ padding: "4px 10px", fontSize: "0.8rem" }}>
                                     Save
@@ -348,7 +348,7 @@ export default async function AttentionPage({
                                     <button
                                       type="submit"
                                       title="Delete this note"
-                                      style={{ padding: "4px 10px", fontSize: "0.8rem", color: "#dc2626", border: "1px solid #cbd5e1", borderRadius: 6, background: "#fff" }}
+                                      style={{ padding: "4px 10px", fontSize: "0.8rem", color: "var(--error-text)", border: "1px solid var(--edge)", borderRadius: 6, background: "var(--background)" }}
                                     >
                                       Delete
                                     </button>
@@ -416,7 +416,7 @@ export default async function AttentionPage({
                           <button
                             type="submit"
                             title="Delete this note"
-                            style={{ padding: "3px 8px", fontSize: "0.78rem", color: "#dc2626", border: "1px solid #cbd5e1", borderRadius: 6, background: "#fff" }}
+                            style={{ padding: "3px 8px", fontSize: "0.78rem", color: "var(--error-text)", border: "1px solid var(--edge)", borderRadius: 6, background: "var(--background)" }}
                           >
                             Delete
                           </button>

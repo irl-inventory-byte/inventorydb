@@ -18,6 +18,7 @@ export default function WhenInputs(props: {
   timeLabel: string;
   required?: boolean;
   defaultDate: string;
+  defaultTime?: string;
   afterDate?: string;
   afterTime?: string;
 }) {
@@ -63,7 +64,7 @@ export default function WhenInputs(props: {
       </label>
       <label className={t.label}>
         {props.timeLabel}
-        <input ref={timeRef} className={t.input} type="time" name={props.timeName} required={props.required} />
+        <input ref={timeRef} className={t.input} type="time" name={props.timeName} defaultValue={props.defaultTime} required={props.required} />
       </label>
     </>
   );

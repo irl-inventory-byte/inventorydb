@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import { storeForAll, VIEW_ROLES } from "@/lib/access";
@@ -113,9 +114,9 @@ export default async function AuditPage({
         const chip = (on: boolean): CSSProperties => ({
           padding: "6px 14px",
           borderRadius: 999,
-          border: "1px solid #cbd5e1",
-          background: on ? "#1e293b" : "#ffffff",
-          color: on ? "#ffffff" : "#334155",
+          border: "1px solid var(--edge)",
+          background: on ? "var(--btn-bg)" : "var(--background)",
+          color: on ? "var(--btn-text)" : "var(--secondary)",
           textDecoration: "none",
           fontWeight: on ? 700 : 500,
           fontSize: "0.9rem",
@@ -178,34 +179,33 @@ export default async function AuditPage({
         );
       })()}
 
-      <form className={styles.row} method="get">
+      <FilterForm className={styles.row}>
         {city && <input type="hidden" name="city" value={city} />}
         {hubFilter && <input type="hidden" name="hub" value={hubFilter} />}
         {typeFilter && <input type="hidden" name="type" value={typeFilter} />}
         <input name="q" defaultValue={one(sp.q)} placeholder="Search item ID, hub or city" aria-label="Search items to audit" />
         <button type="submit">Search</button>
         {(q || city || hubFilter || typeFilter || dateFrom || dateTo) && <Link href="/audit">Clear all</Link>}
-      </form>
+      </FilterForm>
 
-      <form
+      <FilterForm
         className={styles.row}
-        method="get"
         style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", margin: "8px 0 16px" }}
       >
         {city && <input type="hidden" name="city" value={city} />}
         {hubFilter && <input type="hidden" name="hub" value={hubFilter} />}
         {typeFilter && <input type="hidden" name="type" value={typeFilter} />}
         {q && <input type="hidden" name="q" value={one(sp.q)} />}
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           Last activity from{" "}
           <input type="date" name="from" defaultValue={dateFrom} aria-label="Last activity from" />
         </label>
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           to <input type="date" name="to" defaultValue={dateTo} aria-label="Last activity to" />
         </label>
         <button type="submit">Filter by date</button>
         {(dateFrom || dateTo) && <Link href={keep({ from: "", to: "" })}>Clear dates</Link>}
-      </form>
+      </FilterForm>
 
       {shown.length === 0 ? (
         <p className={styles.muted}>{typeFiltered.length ? "No items match." : "Every in-stock item has had activity in the last day."}</p>

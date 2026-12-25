@@ -54,14 +54,14 @@ export default function RetireRigsScan({ rigs }: { rigs: { id: string; hub?: str
         gap: 10,
         margin: "4px 0 16px",
         padding: 14,
-        border: "1px solid #cbd5e1",
+        border: "1px solid var(--edge)",
         borderRadius: 10,
-        background: "#f8fafc",
+        background: "var(--soft-bg)",
         maxWidth: 560,
       }}
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <span style={{ fontSize: "0.82rem", color: "#64748b" }}>Scan or paste rig codes, one per line</span>
+        <span style={{ fontSize: "0.82rem", color: "var(--muted-text)" }}>Scan or paste rig codes, one per line</span>
         <CameraScanButton onScan={(code) => { setText((t) => appendLine(t, code)); return cameraOutcome(code); }} />
       </div>
       <textarea
@@ -72,12 +72,12 @@ export default function RetireRigsScan({ rigs }: { rigs: { id: string; hub?: str
         placeholder="Scan rigs here. Each code on its own line."
         spellCheck={false}
         autoComplete="off"
-        style={{ width: "100%", fontFamily: "monospace", fontSize: "0.85rem", padding: 8, borderRadius: 6, border: "1px solid #cbd5e1" }}
+        style={{ width: "100%", fontFamily: "monospace", fontSize: "0.85rem", padding: 8, borderRadius: 6, border: "1px solid var(--edge)" }}
       />
       {results.length > 0 && (
         <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2, fontSize: "0.82rem" }}>
           {results.map((r, i) => (
-            <li key={`${r.code}-${i}`} style={{ color: r.state === "ok" ? "#166534" : r.state === "duplicate" ? "#64748b" : "#b3261e" }}>
+            <li key={`${r.code}-${i}`} style={{ color: r.state === "ok" ? "var(--ok-text)" : r.state === "duplicate" ? "var(--muted-text)" : "var(--error-text)" }}>
               {r.state === "ok" ? "✓" : r.state === "duplicate" ? "•" : "✕"} <code>{r.code}</code>
               {r.state === "not_eligible" && " — not eligible (already retired, not a rig, or not found)"}
               {r.state === "duplicate" && " — scanned twice, counted once"}
@@ -86,7 +86,7 @@ export default function RetireRigsScan({ rigs }: { rigs: { id: string; hub?: str
         </ul>
       )}
       {results.length > 0 && (
-        <span style={{ fontSize: "0.8rem", color: "#64748b" }}>
+        <span style={{ fontSize: "0.8rem", color: "var(--muted-text)" }}>
           {unique} unique · {duplicate} duplicate · {notEligible} not eligible
         </span>
       )}
@@ -96,9 +96,9 @@ export default function RetireRigsScan({ rigs }: { rigs: { id: string; hub?: str
         onChange={(e) => setReason(e.target.value)}
         placeholder="Reason (required) — why these rigs are dead"
         required
-        style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.85rem" }}
+        style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.85rem" }}
       />
-      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.82rem", color: "#334155" }}>
+      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.82rem", color: "var(--secondary)" }}>
         <input
           type="checkbox"
           name="confirm"
@@ -115,10 +115,10 @@ export default function RetireRigsScan({ rigs }: { rigs: { id: string; hub?: str
           fontSize: "0.85rem",
           padding: "6px 14px",
           borderRadius: 6,
-          border: "1px solid #1e293b",
-          background: canSubmit ? "#1e293b" : "#94a3b8",
-          borderColor: canSubmit ? "#1e293b" : "#94a3b8",
-          color: "#fff",
+          border: "1px solid var(--edge)",
+          background: canSubmit ? "var(--btn-bg)" : "var(--soft-bg)",
+          borderColor: canSubmit ? "var(--edge)" : "#94a3b8",
+          color: "var(--btn-text)",
           cursor: canSubmit ? "pointer" : "not-allowed",
         }}
       >

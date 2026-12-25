@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import { Fragment } from "react";
 import { requireRole } from "@/lib/authz";
@@ -28,6 +29,7 @@ import {
   lateCounts,
   REPEAT_LATE_MIN,
   businessOf,
+  siteOf,
   roadOf,
   minutesText,
   imPreparesFor,
@@ -46,10 +48,9 @@ import {
   prepareBooking, pullBack, startPrep, previewBookingSheet, bookSheetRows, saveLateComment,
 } from "./actions";
 import UploadBooking from "./UploadBooking";
-import { icNames, sameCity } from "@/lib/booking-sheet";
+import { icForEmail, sameCity } from "@/lib/booking-sheet";
 import { readHubSheet, parseLatLng } from "@/lib/hub-sheet";
 import { mapsSource } from "@/lib/route-time";
-import { displayName } from "@/lib/actors";
 import AnalyticsMore from "./AnalyticsMore";
 import AutoSubmit from "./AutoSubmit";
 import BulkBooking from "./BulkBooking";
@@ -64,10 +65,10 @@ import s from "./tracker.module.css";
 
 type View = "ops" | "qc" | "im" | "records" | "fo" | "analytics";
 const VIEWS: { key: View; label: string; roles: Role[] }[] = [
-  { key: "ops", label: "Ops (IC)", roles: QC_TRACKER_BOOK_ROLES },
+  { key: "ops", label: "Ops bookings", roles: QC_TRACKER_ROLES },
   { key: "qc", label: "QC team", roles: QC_TRACKER_QC_ROLES },
   { key: "im", label: "IM team", roles: QC_TRACKER_IM_ROLES },
-  // Each team sees only its own tab (IC → Ops, QC → QC team, IM → IM team); admins see every tab. Reports below are open to every role.
+  // Ops booking details are shared. Only Admin and IC get the booking controls.
   { key: "records", label: "Cycle records", roles: QC_TRACKER_ROLES },
   // Reports open to every role (user, 2026-12-16); only Admin and Ops (IC) can write late reasons.
   { key: "fo", label: "FO analytics", roles: QC_TRACKER_ROLES },
@@ -125,17 +126,17 @@ function Steps({ b, byIm = false }: { b: QcBooking; byIm?: boolean }) {
 }
 
 /** Left-edge colour of a booking card, by its stage. */
-const EDGE: Record<string, string> = { grey: "#a3a3a3", blue: "#1d4ed8", green: "#1e6b2f", amber: "#8a5a00", red: "#b3261e", dark: "#222222" };
+const EDGE: Record<string, string> = { grey: "#a3a3a3", blue: "var(--link-text)", green: "var(--ok-text)", amber: "var(--warn-text)", red: "var(--error-text)", dark: "var(--foreground)" };
 const edge = (b: QcBooking, now: number) => ({ borderLeftColor: EDGE[STAGE_TONE[stageOf(b, now)]] });
 
 /** Per page: small heading over the title, the title, and the heading colour. */
 const HEAD: Record<View, { eyebrow: string; title: string; tone: string }> = {
-  ops: { eyebrow: "Step 01 · Ops team", title: "Plan allocations", tone: "#1d4ed8" },
-  qc: { eyebrow: "Step 02 · QC team", title: "Prepare rigs and stock", tone: "#1e6b2f" },
-  im: { eyebrow: "Step 03 · IM team", title: "Issue assets to FOs", tone: "#8a5a00" },
-  records: { eyebrow: "Admin · Reports", title: "Cycle records", tone: "#666666" },
-  fo: { eyebrow: "Admin · Reports", title: "FO analytics", tone: "#666666" },
-  analytics: { eyebrow: "Admin · Reports", title: "Analytics", tone: "#666666" },
+  ops: { eyebrow: "Step 01 · Ops team", title: "Plan allocations", tone: "var(--link-text)" },
+  qc: { eyebrow: "Step 02 · QC team", title: "Prepare rigs and stock", tone: "var(--ok-text)" },
+  im: { eyebrow: "Step 03 · IM team", title: "Issue assets to FOs", tone: "var(--warn-text)" },
+  records: { eyebrow: "Admin · Reports", title: "Cycle records", tone: "var(--muted-text)" },
+  fo: { eyebrow: "Admin · Reports", title: "FO analytics", tone: "var(--muted-text)" },
+  analytics: { eyebrow: "Admin · Reports", title: "Analytics", tone: "var(--muted-text)" },
 };
 
 /** Cancel reason: a dropdown plus details ("Other" needs the details). */
@@ -156,7 +157,7 @@ export default async function QcTrackerPage({ searchParams }: PageProps<"/qc-tra
   const sp = await searchParams;
   const tabs = VIEWS.filter((v) => v.roles.includes(user.role));
   const asked = one(sp.view) as View;
-  const view: View = tabs.some((v) => v.key === asked) ? asked : (HOME[user.role] ?? tabs[0]?.key ?? "records");
+  const view: View = tabs.some((v) => v.key === asked) ? asked : (HOME[user.role] ?? "records");
   const ok = one(sp.ok);
   const error = one(sp.error);
 
@@ -199,6 +200,7 @@ export default async function QcTrackerPage({ searchParams }: PageProps<"/qc-tra
     );
   }
 
+  const canBook = QC_TRACKER_BOOK_ROLES.includes(user.role) && !user.viewOnly;
   const head = HEAD[view];
   return (
     <main className={s.shell}>
@@ -214,7 +216,7 @@ export default async function QcTrackerPage({ searchParams }: PageProps<"/qc-tra
           <div className={s.bandHead}>
             <div>
               <div className={s.eyebrow} style={{ color: head.tone }}>{head.eyebrow}</div>
-              <h1 className={s.bandTitle}>{head.title}</h1>
+              <h1 className={s.bandTitle}>{view === "ops" && !canBook ? "Ops bookings" : head.title}</h1>
             </div>
             {tabs.length > 1 && (
               <nav className={s.bandTabs}>
@@ -226,7 +228,7 @@ export default async function QcTrackerPage({ searchParams }: PageProps<"/qc-tra
           </div>
           {ok && <p className={s.bandOk}>{ok}</p>}
           {error && <p className={s.bandError}>{error}</p>}
-      {lateFos.length > 0 && (view === "ops" || view === "im") && (
+      {lateFos.length > 0 && ((view === "ops" && canBook) || view === "im") && (
             <div className={s.bandAlert}>
               <div className={s.row} style={{ justifyContent: "space-between" }}>
                 <span>Repeat-late FOs (late {REPEAT_LATE_MIN} or more times)</span>
@@ -257,11 +259,11 @@ export default async function QcTrackerPage({ searchParams }: PageProps<"/qc-tra
       </header>
       <div className={s.page}>
 
-      {view === "ops" && <OpsView rows={rows} hubs={hubs} people={people} hubName={hubName} now={now} today={today} sp={sp} lateCount={lateFos.length} />}
+      {view === "ops" && <OpsView canBook={canBook} rows={rows} hubs={hubs} people={people} hubName={hubName} now={now} today={today} sp={sp} lateCount={lateFos.length} />}
       {view === "qc" && (
         <QcView all={rows} hubs={hubs} hubName={hubName} now={now} today={today} sp={sp} byReport={byReport} />
       )}
-      {view === "im" && <ImView rows={rows} hubs={hubs} hubName={hubName} now={now} today={today} sp={sp} />}
+      {view === "im" && <ImView people={people} rows={rows} hubs={hubs} hubName={hubName} now={now} today={today} sp={sp} />}
       {view === "fo" && <FoAnalyticsView rows={rows} hubs={hubs} hubName={hubName} now={now} sp={sp} today={today} canComment={user.role === "admin" || user.role === "ic"} isAdmin={user.role === "admin"} />}
       {view === "analytics" && <AnalyticsView rows={rows} hubs={hubs} hubName={hubName} now={now} sp={sp} today={today} />}
       {view === "records" && <RecordsView rows={rows} hubs={hubs} hubName={hubName} now={now} sp={sp} today={today} isAdmin={user.role === "admin"} />}
@@ -283,9 +285,9 @@ function TeamChooser({ now, free, avgWait, late, counts, notReady }: {
   now: number; free: number; avgWait: number | null; late: number; counts: { ops: number; qc: number; im: number }; notReady: number;
 }) {
   const teams = [
-    { key: "ops", step: "01", title: "Ops team", sub: "Plan allocations", n: counts.ops, l: "booked for today", tone: "#1d4ed8", soft: "#e8efff" },
-    { key: "qc", step: "02", title: "QC team", sub: "Prepare rigs and stock", n: counts.qc, l: "rigs still to prepare", tone: "#1e6b2f", soft: "#e6f4ea" },
-    { key: "im", step: "03", title: "IM team", sub: "Issue assets to FOs", n: counts.im, l: "FOs waiting now", tone: "#8a5a00", soft: "#fff4d6" },
+    { key: "ops", step: "01", title: "Ops team", sub: "Plan allocations", n: counts.ops, l: "booked for today", tone: "var(--link-text)", soft: "var(--selected-bg)" },
+    { key: "qc", step: "02", title: "QC team", sub: "Prepare rigs and stock", n: counts.qc, l: "rigs still to prepare", tone: "var(--ok-text)", soft: "var(--ok-bg)" },
+    { key: "im", step: "03", title: "IM team", sub: "Issue assets to FOs", n: counts.im, l: "FOs waiting now", tone: "var(--warn-text)", soft: "var(--warn-bg)" },
   ];
   const icon = (k: string, color: string) => (
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{ICON[k]}</svg>
@@ -329,7 +331,7 @@ function TeamChooser({ now, free, avgWait, late, counts, notReady }: {
                 <span className={s.teamSub}>{t.sub}</span>
                 <span className={s.teamFoot}>
                   <span><b className={s.teamNum} style={{ color: t.tone }}>{t.n}</b><span className={s.teamSub}>{t.l}</span></span>
-                  <span className={s.teamGo} style={{ background: t.tone }} aria-hidden>→</span>
+                  <span className={s.teamGo} style={{ background: t.tone, color: "var(--background)" }} aria-hidden>→</span>
                 </span>
                 {t.key === "im" && notReady > 0 && <span className={s.teamAlert}>{notReady} FO{notReady === 1 ? "" : "s"} waiting, rigs not ready</span>}
               </Link>
@@ -338,7 +340,7 @@ function TeamChooser({ now, free, avgWait, late, counts, notReady }: {
         </div>
         <div className={s.adminRow}>
           <Link href="/admin/people" className={s.adminCard}>
-            <span className={s.adminIcon} aria-hidden>{icon("admin", "#1d4ed8")}</span>
+            <span className={s.adminIcon} aria-hidden>{icon("admin", "var(--link-text)")}</span>
             <span style={{ flex: 1 }}><b>Admin</b><br /><span className={s.adminSub}>Users and settings</span></span>
             {late > 0 && <span className={s.adminBadge}>{late} alert{late === 1 ? "" : "s"}</span>}
             <span aria-hidden>→</span>
@@ -460,16 +462,16 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
   return (
     <>
       <div className={s.foTiles}>
-        {tile(ontime + late, "FOs reported", "#1e6b2f", "")}
-        {tile(ontime, `On time (within ${LATE_FO_GRACE_MIN} min grace)`, "#1e6b2f", "ontime")}
-        {tile(late, "Reported late", "#8a5a00", "late")}
+        {tile(ontime + late, "FOs reported", "var(--ok-text)", "")}
+        {tile(ontime, `On time (within ${LATE_FO_GRACE_MIN} min grace)`, "var(--ok-text)", "ontime")}
+        {tile(late, "Reported late", "var(--warn-text)", "late")}
       </div>
       <div className={s.foTiles}>
-        {tile(count("not"), "Not reported", "#b3261e", "not")}
-        {tile(noReason, `Reason missing, late or not reported (due ${LATE_COMMENT_DUE.label})`, "#b3261e", "reason_missing")}
-        {tile(inRange.filter((b) => b.exit_at).length, "FO clear out", "#1d4ed8", "exit")}
+        {tile(count("not"), "Not reported", "var(--error-text)", "not")}
+        {tile(noReason, `Reason missing, late or not reported (due ${LATE_COMMENT_DUE.label})`, "var(--error-text)", "reason_missing")}
+        {tile(inRange.filter((b) => b.exit_at).length, "FO clear out", "var(--link-text)", "exit")}
       </div>
-      <form method="get" className={`${s.card} ${s.row}`} style={{ alignItems: "flex-end" }}>
+      <FilterForm className={`${s.card} ${s.row}`} style={{ alignItems: "flex-end" }}>
         <input type="hidden" name="view" value="fo" />
         <button hidden aria-hidden tabIndex={-1} />
         <label className={s.field}>From<input type="date" name="from" defaultValue={from} className={s.input} /></label>
@@ -501,7 +503,7 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
         </details>
         <AutoSubmit />
         <Link href="/qc-tracker?view=fo" className={`${s.btn} ${s.ghost}`} style={{ textDecoration: "none" }}>Reset</Link>
-      </form>
+      </FilterForm>
       <p className={s.small} style={{ margin: "0 0 6px" }}>
         <b>Note:</b> Ops in-charge must submit the reason for each late or not-reported FO by <b>{LATE_COMMENT_DUE.label}</b> on the reporting day. Once marked, a reason can&apos;t be changed. Admin reviews after that.
       </p>
@@ -624,7 +626,7 @@ function AnalyticsView({ rows, hubs, hubName, now, sp, today }: {
   const tone: Record<string, string> = { Ops: s.blue, QC: s.green, IM: s.amber };
   return (
     <>
-      <form method="get" className={`${s.card} ${s.row}`} style={{ alignItems: "flex-end" }}>
+      <FilterForm className={`${s.card} ${s.row}`} style={{ alignItems: "flex-end" }}>
         <input type="hidden" name="view" value="analytics" />
         <label className={s.field}>From<input type="date" name="from" defaultValue={from} className={s.input} /></label>
         <label className={s.field}>To<input type="date" name="to" defaultValue={to} className={s.input} /></label>
@@ -643,7 +645,7 @@ function AnalyticsView({ rows, hubs, hubName, now, sp, today }: {
         </label>
         <button className={s.btn}>Show</button>
         <Link href="/qc-tracker?view=analytics" className={`${s.btn} ${s.ghost}`} style={{ textDecoration: "none" }}>Reset</Link>
-      </form>
+      </FilterForm>
 
       <div className={s.bigStats4}>
         <div className={s.bigStat}><b>{shown.filter((b) => b.exit_at).length}</b><span>Cycles completed (FO clear out)</span></div>
@@ -739,8 +741,11 @@ function BookingFields({ hubs, people, b, today }: { hubs: HubRow[]; people: Per
       </label>
       <DateTimeField name="report_at" label="FO reporting time (HH:mm)" required today={today} initial={b ? toLocalInput(b.report_at) : ""} />
       <DateTimeField name="business_at" label="Business start time (HH:mm)" today={today} initial={b ? toLocalInput(b.business_at) : ""} />
+      <label className={s.field}>Business / location
+        <input name="business" maxLength={120} defaultValue={b?.note?.startsWith("Business: ") ? businessOf(b) : ""} placeholder="Business and branch" />
+      </label>
       <label className={s.field}>Note
-        <input name="note" maxLength={500} defaultValue={b?.note ?? ""} placeholder="Anything QC or the IM should know" />
+        <input name="note" maxLength={500} defaultValue={b?.note?.startsWith("Business: ") ? b.note.split(" · ").slice(1).join(" · ") : b?.note ?? ""} placeholder="Anything QC or the IM should know" />
       </label>
       <div className={s.span3}>
         <KitFields
@@ -754,8 +759,8 @@ function BookingFields({ hubs, people, b, today }: { hubs: HubRow[]; people: Per
   );
 }
 
-async function OpsView({ rows, hubs, people, hubName, now, today, sp, lateCount }: {
-  rows: QcBooking[]; hubs: HubRow[]; people: PersonRow[]; hubName: Map<string, string>; now: number; today: string; lateCount: number;
+async function OpsView({ canBook, rows, hubs, people, hubName, now, today, sp, lateCount }: {
+  canBook: boolean; rows: QcBooking[]; hubs: HubRow[]; people: PersonRow[]; hubName: Map<string, string>; now: number; today: string; lateCount: number;
   sp: Record<string, string | string[] | undefined>;
 }) {
   const weekAgo = now - 7 * 86_400_000;
@@ -769,7 +774,15 @@ async function OpsView({ rows, hubs, people, hubName, now, today, sp, lateCount 
   const upload = one(sp.mode) === "upload";
   const opsNames = [...new Set(rows.map((b) => b.created_by_name).filter(Boolean))].sort((a, c) => a.localeCompare(c));
   // Stock warning: QC-passed rigs free now, minus rigs still owed to open bookings QC hasn't filled yet.
-  const freeRigs = (await qcStock(rows)).length;
+  const [stock, users] = await Promise.all([qcStock(rows), getStore().list("users")]);
+  const freeRigs = stock.length;
+  // Uploaded bookings store the selected IC separately from the login that submitted them.
+  const peopleById = new Map(people.map(p => [p.person_id, p.name]));
+  const bookers = new Map(users.map(u => [u.email.toLowerCase(), peopleById.get(u.person_id)]));
+  const bookedBy = (b: QcBooking) => {
+    const login = (b.created_by || "").trim().toLowerCase();
+    return bookers.get(login) || icForEmail(login) || login.split("@")[0] || "Not recorded";
+  };
   const owed = rows.filter((b) => isOpen(b) && needsQc(b)).reduce((n, b) => n + Math.max(0, (Number(b.rigs) || 0) - rigList(b).length), 0);
   const free = freeRigs - owed;
   const activeHubs = hubs.filter((h) => h.active !== "false");
@@ -780,7 +793,9 @@ async function OpsView({ rows, hubs, people, hubName, now, today, sp, lateCount 
   const cityOf = new Map(hubs.map((h) => [h.hub_id, (h.city || h.name).trim()]));
   const byIm = imPreparesFor(hubs);
   const cities = [...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city || h.name).trim()).filter(Boolean))].sort((a, c) => a.localeCompare(c));
+  const todayOnly = date === today && one(sp.booked) === "today";
   const mine = rows
+    .filter(b => !todayOnly || !b.cancel_at)
     .filter((b) => (date ? istDay(t(b.report_at)) === date : isOpen(b) || t(b.report_at) >= weekAgo))
     .filter((b) => !fo || b.fo_name.toLowerCase().includes(fo) || (b.fo_phone ?? "").includes(fo))
     .filter((b) => !city || cityOf.get(b.hub) === city)
@@ -795,20 +810,20 @@ async function OpsView({ rows, hubs, people, hubName, now, today, sp, lateCount 
   return (
     <>
       <div className={s.stats}>
-        <div className={s.stat}><b>{todays.length}</b><span>Booked for today</span></div>
+        <Link className={s.stat} href={`/qc-tracker?view=ops&date=${today}&booked=today#ops-bookings`}><b>{todays.length}</b><span>Booked for today →</span></Link>
         <div className={s.stat}><b>{Math.max(0, free)}</b><span>QC-passed / RTD rigs free</span></div>
         <div className={s.stat}><b>{todays.filter((b) => b.late_booking === "yes").length}</b><span>Late bookings today</span></div>
         <div className={s.stat}><b>{lateCount}</b><span>Repeat-late FOs</span></div>
       </div>
       <div className={s.opsStack}>
-      <div className={s.opsSide}>
+      {canBook && <div className={s.opsSide}>
       <nav className={s.tabs} aria-label="Booking mode">
         <Link href="/qc-tracker?view=ops" className={`${s.tab} ${!bulk && !upload ? s.tabOn : ""}`}>Single</Link>
         <Link href="/qc-tracker?view=ops&mode=bulk" className={`${s.tab} ${bulk ? s.tabOn : ""}`}>Bulk</Link>
         <Link href="/qc-tracker?view=ops&mode=upload" className={`${s.tab} ${upload ? s.tabOn : ""}`}>Upload sheet</Link>
       </nav>
       {upload ? (
-        <UploadSheet people={people} hubs={hubs} fos={fos} now={now} />
+        <UploadSheet hubs={hubs} now={now} fos={fos} />
       ) : bulk ? (
         <BulkBooking fos={fos} hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))} today={today} kit={KIT_PER_RIG} action={createBulkBookings} />
       ) : (
@@ -822,21 +837,21 @@ async function OpsView({ rows, hubs, people, hubName, now, today, sp, lateCount 
         <div className={s.row}><button className={s.btn}>Book items</button></div>
       </form>
       )}
-      </div>
-      <div className={s.opsMain}>
+      </div>}
+      <div className={s.opsMain} id="ops-bookings">
 
       <div className={s.row} style={{ justifyContent: "space-between" }}>
         <h2>{date ? `Bookings reporting on ${date.split("-").reverse().join("-")}` : "Bookings (open, and the last 7 days)"}</h2>
         <RefreshButton />
       </div>
-      <form method="get" className={s.row}>
+      <FilterForm className={s.row}>
         <input type="hidden" name="view" value="ops" />
         <input name="fo" defaultValue={one(sp.fo) || ""} placeholder="FO name or phone" className={s.input} style={{ flex: "1 1 180px", maxWidth: 240 }} />
         <select name="city" defaultValue={city} className={s.input}>
           <option value="">All cities</option>
           {cities.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
-        <select name="ops" defaultValue={ops} className={s.input} aria-label="Booked by (Ops)">
+        <select name="ops" defaultValue={ops} className={s.input} aria-label="Ops in-charge">
           <option value="">All Ops people</option>
           {opsNames.map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
@@ -844,31 +859,37 @@ async function OpsView({ rows, hubs, people, hubName, now, today, sp, lateCount 
         <button className={`${s.btn} ${s.ghost} ${s.sm}`}>Show</button>
         <Link href={`/qc-tracker?view=ops&date=${today}`} className={s.small}>Reset (today)</Link>
         {filtered && <Link href="/qc-tracker?view=ops" className={s.small}>Clear</Link>}
-      </form>
+      </FilterForm>
       {!active.length && <p className={s.muted}>{filtered ? "No open bookings match these filters." : "No open bookings."}</p>}
       {[...active, ...finished].map((b, idx) => {
-        const canChange = isOpen(b) && !b.reported_at;
+        const canChange = canBook && isOpen(b) && !b.reported_at;
         return (
           <Fragment key={b.booking_id}>
           {idx === active.length && <h2 className={s.secHead}>Tickets completed ({finished.length})</h2>}
           <div className={s.ticket} style={edge(b, now)}>
             <div className={s.ticketTop}>
-              <div>
-                <b>{b.fo_name}</b> · {b.rigs} rig{b.rigs === "1" ? "" : "s"} · {hubName.get(b.hub) ?? b.hub}
-                <br />
-                <span className={`${s.muted} ${s.small}`}>
-                  Reporting {time(b.report_at)} · Booked by {b.created_by_name} {time(b.created_at)}
-                  {b.late_booking === "yes" ? " · Late booking" : ""}
-                  {b.edit_count !== "0" && b.edit_count ? ` · Edited ${b.edit_count}×` : ""}
-                </span>
+              <div className={s.visitTitle}>
+                <strong>{b.fo_name}</strong>
+                <span>{b.rigs} rig{b.rigs === "1" ? "" : "s"} · {hubName.get(b.hub) ?? b.hub}</span>
               </div>
-              <Chip b={b} now={now} byIm={byIm(b)} />
+              <div className={s.row}>
+                {b.late_booking === "yes" && <span className={`${s.chip} ${s.amber}`}>Late booking</span>}
+                {b.edit_count !== "0" && b.edit_count && <span className={s.small}>Edited {b.edit_count}×</span>}
+                <Chip b={b} now={now} byIm={byIm(b)} />
+              </div>
             </div>
+            {businessOf(b) && <div className={s.visitSite}>Business: <b>{businessOf(b)}</b>{siteOf(b) && ` · ${siteOf(b)}`}</div>}
+            <dl className={s.visitFacts}>
+              <div><dt>FO reporting</dt><dd>{time(b.report_at)}</dd></div>
+              <div><dt>Business start</dt><dd>{time(b.business_at)}</dd></div>
+              <div><dt>Ops in-charge</dt><dd>{b.created_by_name || "—"}</dd></div>
+              <div><dt>Booked by</dt><dd>{bookedBy(b)} · {time(b.created_at)}</dd></div>
+            </dl>
             <Steps b={b} byIm={byIm(b)} />
             {rigList(b).length > 0 && <p className={`${s.muted} ${s.small}`}>Rigs: {rigList(b).join(", ")}</p>}
-            {b.issued_at && !b.exit_at && !b.cancel_at && <ClearOut b={b} from="ops" />}
-            {b.cancel_reason && <p className={`${s.muted} ${s.small}`}>Cancelled by {b.cancel_by}: {b.cancel_reason}</p>}
-            {b.edit_reason && !b.cancel_at && <p className={`${s.muted} ${s.small}`}>Last change: {b.edit_reason}</p>}
+            {canBook && b.issued_at && !b.exit_at && !b.cancel_at && <ClearOut b={b} from="ops" />}
+            {canBook && b.cancel_reason && <p className={`${s.muted} ${s.small}`}>Cancelled by {b.cancel_by}: {b.cancel_reason}</p>}
+            {canBook && b.edit_reason && !b.cancel_at && <p className={`${s.muted} ${s.small}`}>Last change: {b.edit_reason}</p>}
             {canChange && (
               <div className={s.row} style={{ alignItems: "flex-start" }}>
                 <details className={s.disclosure}>
@@ -1086,7 +1107,7 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
         <p className={`${s.muted} ${s.small}`}>Rigs already set aside for a booking are not listed. Only QC passed and RTD rigs (received) can be set aside.</p>
       </details>
 
-      <form method="get" className={s.row}>
+      <FilterForm className={s.row}>
         <input type="hidden" name="view" value="qc" />
         <input name="q" defaultValue={one(sp.q) || ""} placeholder="FO name or phone" className={s.input} style={{ flex: "1 1 180px", maxWidth: 240 }} />
         <select name="city" defaultValue={city} className={s.input} aria-label="City">
@@ -1098,7 +1119,7 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
         <button className={`${s.btn} ${s.ghost} ${s.sm}`}>Show</button>
         {filtered && <Link href="/qc-tracker?view=qc" className={s.small}>Clear</Link>}
         <RefreshButton />
-      </form>
+      </FilterForm>
 
       <h2 className={s.secHead}>To prepare, soonest first ({toPrepare.length})</h2>
       <p className={`${s.muted} ${s.small}`}>Only Bangalore bookings come to QC. Bookings for other cities are prepared by the IM.</p>
@@ -1154,9 +1175,12 @@ async function QcView({ all, hubs, hubName, now, today, sp, byReport }: {
 
 /* ---------------- IM ---------------- */
 
-function ImView({ rows, hubs, hubName, now, today, sp }: {
+function ImView({ people, rows, hubs, hubName, now, today, sp }: {
+  people: PersonRow[];
   rows: QcBooking[]; hubs: HubRow[]; hubName: Map<string, string>; now: number; today: string; sp: Record<string, string | string[] | undefined>;
 }) {
+  const reportingFos = people.filter(p => p.active !== "false" && (p.role === "fo" || p.role === "ifo"))
+    .map(p => ({ id: p.person_id, label: `${p.name}${p.mobile ? ` · ${p.mobile}` : ""}` }));
   // Search (FO name, phone or rig ID) and location filters.
   const q = (one(sp.q) || "").trim().toLowerCase();
   const loc = one(sp.loc) || "";
@@ -1182,6 +1206,9 @@ function ImView({ rows, hubs, hubName, now, today, sp }: {
       <form action={imStep}>
         <input type="hidden" name="id" value={b.booking_id} />
         <input type="hidden" name="step" value={value} />
+        {value === "reported" && !b.fo_id && <label className={s.field}>Verify FO: {b.fo_name}
+          <FoPicker fos={reportingFos} />
+        </label>}
         <OnceButton className={small ? `${s.btn} ${s.ghost} ${s.sm}` : s.tkGhost}>{label}</OnceButton>
       </form>
     ) : (
@@ -1195,7 +1222,7 @@ function ImView({ rows, hubs, hubName, now, today, sp }: {
         <div className={s.stat}><b>{st.avgWait === null ? "—" : `${st.avgWait} min`}</b><span>Avg FO wait today (reported → issued)</span></div>
       </div>
       <h2 className={s.secHead}>FOs arriving ({openList.length})</h2>
-      <form method="get" className={s.row} style={{ alignItems: "flex-end" }}>
+      <FilterForm className={s.row} style={{ alignItems: "flex-end" }}>
         <input type="hidden" name="view" value="im" />
         <label className={s.field}>Search FO name
           <input name="q" defaultValue={one(sp.q) || ""} placeholder="Name, phone or IC number" className={s.input} style={{ width: 220 }} />
@@ -1209,7 +1236,7 @@ function ImView({ rows, hubs, hubName, now, today, sp }: {
         <button className={`${s.btn} ${s.ghost} ${s.sm}`}>Show</button>
         {(q || loc) && <Link href="/qc-tracker?view=im" className={s.small}>Clear</Link>}
         <RefreshButton />
-      </form>
+      </FilterForm>
       {!openList.length && <p className={s.muted}>No FOs to handle.</p>}
       {[openList, doneList].map((group, gi) => (
       <Fragment key={gi}>
@@ -1227,6 +1254,7 @@ function ImView({ rows, hubs, hubName, now, today, sp }: {
                 <b>{b.fo_name} · {n} rig{n === 1 ? "" : "s"}</b>
                 {isLateFo(b) && <span className={`${s.chip} ${s.red}`}>Late FO</span>}
               </div>
+              {businessOf(b) && <span className={s.tkLine} style={{overflowWrap:"anywhere"}}>Business: <b>{businessOf(b)}</b>{siteOf(b) && ` · ${siteOf(b)}`}</span>}
               <span className={s.tkLine}>Ops: <b>{b.created_by_name || "—"}</b> · Location: <b>{hubName.get(b.hub) ?? b.hub}</b></span>
               <span className={s.tkLine}>FO reporting {time(b.report_at)}{b.reported_at ? ` · reported ${time(b.reported_at)}` : ""}</span>
               <span className={s.tkLine}>IC numbers: <b>{needsQc(b) ? rigList(b).join(", ") || "not set aside yet" : "No rigs"}</b></span>
@@ -1339,7 +1367,7 @@ function RecordsView({ rows, hubs, hubName, now, sp, today, isAdmin }: {
   );
   return (
     <>
-      <form className={s.card} method="get">
+      <FilterForm className={s.card}>
         <input type="hidden" name="view" value="records" />
         <b>Filter cycle records</b>
         <div className={s.filterGrid}>
@@ -1362,7 +1390,7 @@ function RecordsView({ rows, hubs, hubName, now, sp, today, isAdmin }: {
           <Link href="/qc-tracker?view=records" className={`${s.btn} ${s.ghost}`} style={{ textDecoration: "none" }}>Reset</Link>
           <DownloadExcel href={`/api/qc-tracker?${qs}`} label="Download in Excel" style={{ padding: "8px 14px", border: "1px dashed currentColor", borderRadius: 8, fontWeight: 600 }} />
         </div>
-      </form>
+      </FilterForm>
       <div className={s.bigStats}>
         <div className={s.bigStat}><b>{completed}</b><span>Cycles completed (FO clear out)</span></div>
         <div className={s.bigStat}><b>{avgWait === null ? "—" : `${avgWait} min`}</b><span>Avg FO wait (reported to issued)</span></div>
@@ -1420,14 +1448,9 @@ function RecordsView({ rows, hubs, hubName, now, sp, today, isAdmin }: {
   );
 }
 
-/** Ops "Upload sheet" tab: the people and hub details the upload form needs. */
-async function UploadSheet({ people, hubs, fos, now }: {
-  people: PersonRow[]; hubs: HubRow[]; fos: { id: string; label: string }[]; now: number;
-}) {
-  const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
-  const [users, sheet, allPeople] = await Promise.all([getStore().list("users"), readHubSheet(), getStore().list("people")]);
-  const me = displayName(allPeople, user.personId ?? "") || user.name || user.email || "";
-  const ics = icNames(people, users, me);
+async function UploadSheet({ hubs, now, fos }: { hubs: HubRow[]; now: number; fos: { id: string; label: string }[] }) {
+  await requireRole(...QC_TRACKER_BOOK_ROLES);
+  const sheet = await readHubSheet();
   const cities = [...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city || h.name).trim()))].sort((a, b) => a.localeCompare(b));
   const hubList = cities
     .map((city) => {
@@ -1437,8 +1460,7 @@ async function UploadSheet({ people, hubs, fos, now }: {
     .filter((h) => sheet.rows.some((r) => sameCity(r.city, h.city)));
   return (
     <UploadBooking
-      fos={fos.map((f) => ({ value: f.id, label: f.label }))}
-      ics={ics}
+      fos={fos}
       hubs={hubList}
       tomorrow={istDay(now + 86_400_000)}
       mapsSource={mapsSource()}

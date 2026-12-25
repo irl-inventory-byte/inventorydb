@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import { storeFor } from "@/lib/access";
 import { requireRole } from "@/lib/authz";
@@ -9,10 +10,10 @@ import styles from "../admin/admin.module.css";
 import BackLink from "../BackLink";
 
 const QC_COLOR: Record<string, string> = {
-  pass: "#15803D",
-  fail: "#B42318",
-  qc_pending: "#8A4B00",
-  repaired: "#15803D",
+  pass: "var(--ok-text)",
+  fail: "var(--error-text)",
+  qc_pending: "var(--warn-text)",
+  repaired: "var(--ok-text)",
 };
 
 const FILTERS: [string, string][] = [
@@ -208,7 +209,7 @@ export default async function RigsPage({
         ))}
       </nav>
 
-      <form className={styles.row} method="get" style={{ flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+      <FilterForm className={styles.row} style={{ flexWrap: "wrap", alignItems: "center", gap: 8 }}>
         {qcFilter && <input type="hidden" name="qc" value={qcFilter} />}
         {stateFilter && <input type="hidden" name="state" value={stateFilter} />}
         <input name="q" defaultValue={one(sp.q)} placeholder="Search rig ID, prism no., brand or model" aria-label="Search rigs" />
@@ -229,7 +230,7 @@ export default async function RigsPage({
           <input type="date" name="hwto" defaultValue={hwTo} aria-label="Latest hardware update to date" />
         </label>
         <button type="submit">Search</button>
-      </form>
+      </FilterForm>
 
       {shown.length === 0 ? (
         <p className={styles.muted}>No rigs match.</p>

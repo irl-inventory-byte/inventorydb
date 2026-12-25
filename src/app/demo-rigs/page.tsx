@@ -32,9 +32,9 @@ export default async function DemoRigsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireRole(...VIEW_ROLES);
+  if (!canManageDemoRigs(user)) redirect("/?denied=1");
   const store = storeFor(user.role, "rig");
   const { rows: all, people, faulty } = await loadDemoRigRows(store, { withFaulty: true });
-  if (!canManageDemoRigs(user, people)) redirect("/?denied=1");
 
   const sp = await searchParams;
   // An unknown state or QC value, or an RSM or city no demo rig has (old or mistyped link), is ignored here

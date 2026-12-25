@@ -51,9 +51,9 @@ export default async function RetiredItemsPage({
   const chip = (on: boolean) => ({
     padding: "6px 14px",
     borderRadius: 999,
-    border: "1px solid #cbd5e1",
-    background: on ? "#1e293b" : "#ffffff",
-    color: on ? "#ffffff" : "#334155",
+    border: "1px solid var(--edge)",
+    background: on ? "var(--btn-bg)" : "var(--background)",
+    color: on ? "var(--btn-text)" : "var(--secondary)",
     textDecoration: "none",
     fontWeight: on ? 700 : 500,
     fontSize: "0.9rem",
@@ -68,11 +68,11 @@ export default async function RetiredItemsPage({
       <p className={styles.muted}>Taken out of service for good. Date and reason come from when the item was retired.</p>
 
       {error && (
-        <p style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", borderRadius: 8, padding: "8px 12px" }}>{error}</p>
+        <p style={{ background: "var(--error-bg)", border: "1px solid var(--rule)", color: "var(--error-text)", borderRadius: 8, padding: "8px 12px" }}>{error}</p>
       )}
 
       {retired > 0 && (
-        <p style={{ background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", borderRadius: 8, padding: "8px 12px" }}>
+        <p style={{ background: "var(--ok-bg)", border: "1px solid var(--rule)", color: "var(--ok-text)", borderRadius: 8, padding: "8px 12px" }}>
           Retired {retired} item{retired === 1 ? "" : "s"}.
         </p>
       )}

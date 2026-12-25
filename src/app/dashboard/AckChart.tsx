@@ -52,9 +52,9 @@ export default function AckChart({
               style={{
                 padding: "4px 12px",
                 borderRadius: 999,
-                border: "1px solid #cbd5e1",
-                background: by === v ? "#1e293b" : "#fff",
-                color: by === v ? "#fff" : "#334155",
+                border: "1px solid var(--edge)",
+                background: by === v ? "var(--btn-bg)" : "var(--background)",
+                color: by === v ? "var(--btn-text)" : "var(--secondary)",
                 textDecoration: "none",
                 fontSize: "0.82rem",
                 fontWeight: by === v ? 700 : 500,
@@ -66,11 +66,11 @@ export default function AckChart({
         </nav>
       </div>
 
-      <p style={{ margin: "0 0 10px", fontSize: "0.82rem", color: "#64748b" }}>
+      <p style={{ margin: "0 0 10px", fontSize: "0.82rem", color: "var(--muted-text)" }}>
         Handover receipts sent to FOs, IFOs and the internal team: whether they acknowledged receiving the items.{" "}
-        <span style={{ color: "#166534" }}>■</span> Yes{" "}
-        <span style={{ color: "#b3261e" }}>■</span> No{" "}
-        <span style={{ color: "#94a3b8" }}>■</span> Pending
+        <span style={{ color: "var(--ok-text)" }}>■</span> Yes{" "}
+        <span style={{ color: "var(--error-text)" }}>■</span> No{" "}
+        <span style={{ color: "var(--muted-text)" }}>■</span> Pending
       </p>
 
       <nav aria-label="Filter by recipient" style={{ display: "flex", gap: 6, marginBottom: 10 }}>
@@ -82,9 +82,9 @@ export default function AckChart({
             style={{
               padding: "4px 12px",
               borderRadius: 999,
-              border: "1px solid #cbd5e1",
-              background: role === v ? "#1d4ed8" : "#fff",
-              color: role === v ? "#fff" : "#334155",
+              border: "1px solid var(--edge)",
+              background: role === v ? "var(--btn-bg)" : "var(--background)",
+              color: role === v ? "var(--btn-text)" : "var(--secondary)",
               textDecoration: "none",
               fontSize: "0.78rem",
               fontWeight: role === v ? 700 : 500,
@@ -98,15 +98,15 @@ export default function AckChart({
       <form
         method="get"
         action="/dashboard#acknowledgements"
-        style={{ display: "flex", alignItems: "flex-end", gap: 8, flexWrap: "wrap", marginBottom: 14, padding: "8px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8 }}
+        style={{ display: "flex", alignItems: "flex-end", gap: 8, flexWrap: "wrap", marginBottom: 14, padding: "8px 10px", background: "var(--soft-bg)", border: "1px solid var(--rule)", borderRadius: 8 }}
       >
         {Object.entries(hidden).map(([k, v]) => (
           <input key={k} type="hidden" name={k} value={v} />
         ))}
         {cities.length > 0 && (
-          <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.72rem", color: "#64748b" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.72rem", color: "var(--muted-text)" }}>
             City
-            <select name="ackCity" defaultValue={city} style={{ fontSize: "0.8rem", padding: "4px 6px", borderRadius: 6, border: "1px solid #cbd5e1" }}>
+            <select name="ackCity" defaultValue={city} style={{ fontSize: "0.8rem", padding: "4px 6px", borderRadius: 6, border: "1px solid var(--edge)" }}>
               <option value="">All cities</option>
               {cities.map((c) => (
                 <option key={c} value={c}>
@@ -116,29 +116,29 @@ export default function AckChart({
             </select>
           </label>
         )}
-        <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.72rem", color: "#64748b" }}>
+        <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.72rem", color: "var(--muted-text)" }}>
           From
-          <input type="date" name="ackFrom" defaultValue={ackFrom} style={{ fontSize: "0.8rem", padding: "4px 6px", borderRadius: 6, border: "1px solid #cbd5e1" }} />
+          <input type="date" name="ackFrom" defaultValue={ackFrom} style={{ fontSize: "0.8rem", padding: "4px 6px", borderRadius: 6, border: "1px solid var(--edge)" }} />
         </label>
-        <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.72rem", color: "#64748b" }}>
+        <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.72rem", color: "var(--muted-text)" }}>
           To
-          <input type="date" name="ackTo" defaultValue={ackTo} style={{ fontSize: "0.8rem", padding: "4px 6px", borderRadius: 6, border: "1px solid #cbd5e1" }} />
+          <input type="date" name="ackTo" defaultValue={ackTo} style={{ fontSize: "0.8rem", padding: "4px 6px", borderRadius: 6, border: "1px solid var(--edge)" }} />
         </label>
         <button
           type="submit"
-          style={{ fontSize: "0.78rem", padding: "5px 12px", borderRadius: 6, border: "1px solid #1e293b", background: "#1e293b", color: "#fff", cursor: "pointer" }}
+          style={{ fontSize: "0.78rem", padding: "5px 12px", borderRadius: 6, border: "1px solid var(--edge)", background: "var(--btn-bg)", color: "var(--btn-text)", cursor: "pointer" }}
         >
           Apply
         </button>
         {(ackFrom || ackTo || city) && (
-          <Link href={clearHref} style={{ fontSize: "0.78rem", color: "#64748b", alignSelf: "center" }}>
+          <Link href={clearHref} style={{ fontSize: "0.78rem", color: "var(--muted-text)", alignSelf: "center" }}>
             Clear filters
           </Link>
         )}
       </form>
 
       {buckets.length === 0 ? (
-        <p style={{ color: "#64748b", fontSize: "0.88rem" }}>No acknowledgments recorded yet.</p>
+        <p style={{ color: "var(--muted-text)", fontSize: "0.88rem" }}>No acknowledgments recorded yet.</p>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {buckets.map((b) => (
@@ -146,17 +146,17 @@ export default function AckChart({
               <span style={{ fontSize: "0.85rem", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {b.label}
               </span>
-              <div style={{ display: "flex", height: 16, borderRadius: 4, overflow: "hidden", background: "#eef2f6", width: `${Math.max(10, (b.total / max) * 100)}%` }}>
+              <div style={{ display: "flex", height: 16, borderRadius: 4, overflow: "hidden", background: "var(--soft-bg)", width: `${Math.max(10, (b.total / max) * 100)}%` }}>
                 {b.yes > 0 && <span style={{ flex: b.yes, background: "#16a34a" }} title={`Yes: ${b.yes}`} />}
                 {b.no > 0 && <span style={{ flex: b.no, background: "#dc2626" }} title={`No: ${b.no}`} />}
-                {b.pending > 0 && <span style={{ flex: b.pending, background: "#cbd5e1" }} title={`Pending: ${b.pending}`} />}
+                {b.pending > 0 && <span style={{ flex: b.pending, background: "var(--soft-bg)" }} title={`Pending: ${b.pending}`} />}
               </div>
-              <span style={{ fontSize: "0.78rem", color: "#64748b", textAlign: "right" }}>
+              <span style={{ fontSize: "0.78rem", color: "var(--muted-text)", textAlign: "right" }}>
                 {b.yes}/{b.total} acked
               </span>
             </div>
           ))}
-          <div style={{ display: "flex", gap: 16, marginTop: 4, fontSize: "0.8rem", color: "#334155", borderTop: "1px solid #e2e8f0", paddingTop: 8 }}>
+          <div style={{ display: "flex", gap: 16, marginTop: 4, fontSize: "0.8rem", color: "var(--secondary)", borderTop: "1px solid var(--rule)", paddingTop: 8 }}>
             <span>
               <strong>{totals.yes}</strong> acknowledged
             </span>

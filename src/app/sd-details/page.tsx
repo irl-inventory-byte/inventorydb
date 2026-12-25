@@ -145,17 +145,17 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
   const chip = (on: boolean) => ({
     padding: "6px 14px",
     borderRadius: 999,
-    border: "1px solid #cbd5e1",
-    background: on ? "#1e293b" : "#ffffff",
-    color: on ? "#ffffff" : "#334155",
+    border: "1px solid var(--edge)",
+    background: on ? "var(--btn-bg)" : "var(--background)",
+    color: on ? "var(--btn-text)" : "var(--secondary)",
     textDecoration: "none",
     fontWeight: on ? 700 : 500,
     fontSize: "0.9rem",
   });
 
-  const card = { flex: "1 1 160px", padding: "12px 16px", borderRadius: 10, border: "1px solid #cbd5e1", background: "#f8fafc" };
-  const cardValue = { fontSize: "1.6rem", fontWeight: 700, color: "#1e293b", lineHeight: 1.1 };
-  const cardLabel = { fontSize: "0.8rem", color: "#64748b", marginTop: 2 };
+  const card = { flex: "1 1 160px", padding: "12px 16px", borderRadius: 10, border: "1px solid var(--edge)", background: "var(--soft-bg)" };
+  const cardValue = { fontSize: "1.6rem", fontWeight: 700, color: "var(--foreground)", lineHeight: 1.1 };
+  const cardLabel = { fontSize: "0.8rem", color: "var(--muted-text)", marginTop: 2 };
 
   const hasFilters = teamFilter || subTeamFilter || cityFilters.length || icFilter || memberFilter || dateFrom || dateTo || q;
   // Same filters as the page, download instead of /sd-details/export — city-wise, then IC-wise.
@@ -185,9 +185,9 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
             gap: 6,
             padding: "8px 16px",
             borderRadius: 6,
-            border: "1px solid #1e293b",
-            background: "#1e293b",
-            color: "#fff",
+            border: "1px solid var(--edge)",
+            background: "var(--btn-bg)",
+            color: "var(--btn-text)",
             fontWeight: 600,
             fontSize: "0.88rem",
             textDecoration: "none",
@@ -245,10 +245,10 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
           <form method="get" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             {teamFilter && <input type="hidden" name="team" value={teamFilter} />}
             {subTeamFilter && <input type="hidden" name="subteam" value={subTeamFilter} />}
-            <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+            <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
               From <input type="date" name="hfrom" defaultValue={hFiltered ? hFrom : ""} aria-label="From date" />
             </label>
-            <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+            <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
               To <input type="date" name="hto" defaultValue={hFiltered ? hTo : ""} aria-label="To date" />
             </label>
             <select name="city" defaultValue={cityFilter} aria-label="City">
@@ -261,7 +261,7 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
             </select>
             <button type="submit">Go</button>
           </form>
-          <span style={{ fontSize: "0.85rem", color: "#64748b" }}>
+          <span style={{ fontSize: "0.85rem", color: "var(--muted-text)" }}>
             {hFiltered ? (hFrom === hTo ? hFrom : `${hFrom} to ${hTo}`) : "All time"}
             {cityFilters.length > 0 && ` · ${cityFilters.join(", ")}`}
           </span>
@@ -273,7 +273,7 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
           { title: "Overall", data: overallByCity },
         ].map(({ title, data }) => (
           <div key={title} style={{ margin: "0 0 14px" }}>
-            <h3 style={{ fontSize: "0.9rem", margin: "0 0 6px", color: "#334155" }}>{title}</h3>
+            <h3 style={{ fontSize: "0.9rem", margin: "0 0 6px", color: "var(--secondary)" }}>{title}</h3>
             {data.length === 0 ? (
               <p className={styles.muted} style={{ margin: "0 0 6px" }}>
                 {hFiltered ? "No entries for this range." : "No entries."}
@@ -340,7 +340,7 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
           <input key={c} type="hidden" name="city" value={c} />
         ))}
         {q && <input type="hidden" name="q" value={one(sp.q)} />}
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           IC{" "}
           <select name="ic" defaultValue={icFilter}>
             <option value="">All</option>
@@ -351,7 +351,7 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
             ))}
           </select>
         </label>
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           Team member{" "}
           <select name="member" defaultValue={memberFilter}>
             <option value="">All</option>
@@ -373,10 +373,10 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
         ))}
         {icFilter && <input type="hidden" name="ic" value={icFilter} />}
         {memberFilter && <input type="hidden" name="member" value={memberFilter} />}
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           Date from <input type="date" name="from" defaultValue={dateFrom} aria-label="Date from" />
         </label>
-        <label style={{ fontSize: "0.85rem", color: "#334155" }}>
+        <label style={{ fontSize: "0.85rem", color: "var(--secondary)" }}>
           to <input type="date" name="to" defaultValue={dateTo} aria-label="Date to" />
         </label>
         <button type="submit">Filter by date</button>

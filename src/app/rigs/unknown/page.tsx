@@ -20,10 +20,10 @@ import styles from "../../admin/admin.module.css";
 import BackLink from "../../BackLink";
 
 const QC_COLOR: Record<string, string> = {
-  pass: "#15803D",
-  repaired: "#15803D",
-  fail: "#B42318",
-  qc_pending: "#8A4B00",
+  pass: "var(--ok-text)",
+  repaired: "var(--ok-text)",
+  fail: "var(--error-text)",
+  qc_pending: "var(--warn-text)",
 };
 
 // Entries shown per page. The CSV download always holds every matching row.

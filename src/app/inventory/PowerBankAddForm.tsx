@@ -165,7 +165,7 @@ export default function PowerBankAddForm({ hubs = [] }: { hubs?: Hubs }) {
               style={{ ...inputStyle, fontSize: "1.05rem", padding: "12px 14px" }}
             />
             {find.trim() && !/^Power Bank - \d+$/.test(find.trim()) && (
-              <span style={{ fontSize: "0.8rem", color: "#B42318" }}>
+              <span style={{ fontSize: "0.8rem", color: "var(--error-text)" }}>
                 Wrong format — it must be exactly &quot;Power Bank - &quot; then a number, e.g. &quot;Power Bank - 1&quot;.
               </span>
             )}

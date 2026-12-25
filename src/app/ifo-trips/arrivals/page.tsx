@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import { sameCity } from "@/lib/booking-sheet";
 import { requireRole } from "@/lib/authz";
@@ -69,7 +70,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
         {ok && <p className={t.msgOk}>{ok}</p>}
         {error && <p className={t.msgErr}>{error}</p>}
 
-        <form method="get" className={`${styles.card} ${t.filterBar}`} style={{ marginTop: 8 }}>
+        <FilterForm className={`${styles.card} ${t.filterBar}`} style={{ marginTop: 8 }}>
           <label className={t.label}>
             IFO
             <select className={t.input} name="ifo" defaultValue={fIfo}>
@@ -104,7 +105,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
               </Link>
             )}
           </div>
-        </form>
+        </FilterForm>
 
         {gallery.length > 0 && (
           <div className={styles.card} style={{ marginTop: 12 }}>

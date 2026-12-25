@@ -38,7 +38,7 @@ export default async function DebugItemsPage() {
       </p>
       <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
         <thead>
-          <tr style={{ textAlign: "left", borderBottom: "2px solid #333" }}>
+          <tr style={{ textAlign: "left", borderBottom: "2px solid var(--edge)" }}>
             <th style={{ padding: 6 }}>Flag</th>
             <th style={{ padding: 6 }}>Type</th>
             <th style={{ padding: 6 }}>item_id (as displayed)</th>
@@ -51,11 +51,11 @@ export default async function DebugItemsPage() {
             <tr
               key={i}
               style={{
-                borderBottom: "1px solid #ddd",
-                background: r.hasOddChar ? "#fff1f0" : undefined,
+                borderBottom: "1px solid var(--rule)",
+                background: r.hasOddChar ? "var(--error-bg)" : undefined,
               }}
             >
-              <td style={{ padding: 6, color: "#b91c1c", fontWeight: 700 }}>
+              <td style={{ padding: 6, color: "var(--error-text)", fontWeight: 700 }}>
                 {r.hasOddChar ? "ODD" : ""}
               </td>
               <td style={{ padding: 6 }}>{r.item_type}</td>

@@ -55,7 +55,7 @@ await store.upsert("people", [
   // Had a demo rig when the link was shared; has none now.
   { ...person("rsm-gone", "Gone K", "rsm", "bangalore"), active: "false" },
 ]);
-await store.upsert("users", [{ email: "admin@example.com", role: "admin", person_id: "", active: "true", secondary_role: "" } as AppUser]);
+await store.upsert("users", [{ email: "mjoshi@ailabs.instawork.com", role: "admin", person_id: "", active: "true", secondary_role: "" } as AppUser]);
 const rig = (id: string, holder: string, hub: string, status: Item["status"]): Item => ({
   item_id: id,
   item_type: "rig",
@@ -83,7 +83,7 @@ testRequest.cookies = {
   [COOKIE]: await encode({
     secret: process.env.AUTH_SECRET!,
     salt: COOKIE,
-    token: { name: "admin@example.com", email: "admin@example.com", sub: "admin@example.com", role: "admin", roleRaw: "admin", personId: "" },
+    token: { name: "mjoshi@ailabs.instawork.com", email: "mjoshi@ailabs.instawork.com", sub: "mjoshi@ailabs.instawork.com", role: "admin", roleRaw: "admin", personId: "" },
   }),
 };
 testRequest.headers = {

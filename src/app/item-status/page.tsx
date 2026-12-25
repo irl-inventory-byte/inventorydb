@@ -21,7 +21,9 @@ export default async function ItemStatusPage({ searchParams }: PageProps<"/item-
   const view = typeParam(one(sp.type), user.role);
   const allTypes = allowedTypes(user.role);
   const types = view ? [view] : allTypes;
-  const [allItems, hubs] = await Promise.all([storeForAll(user.role).list("items"), storeForAll(user.role).list("hubs")]);
+  const store = storeForAll(user.role);
+  const [{ items: allItems, hidden }, hubs] = await Promise.all([store.inventoryWithDemoCount(), store.list("hubs")]);
+  const hiddenInView = !view || view === "rig" ? hidden : 0;
   const items = view ? allItems.filter((i) => itemType(i) === view) : allItems;
 
   // count[status][type]
@@ -68,12 +70,12 @@ export default async function ItemStatusPage({ searchParams }: PageProps<"/item-
         <h1>Item status</h1>
       </div>
       <p className={styles.muted}>
-        Last status of every item as of {formatIst(new Date().toISOString())}. {num(items.length)} items in all.
+        Last status of every item as of {formatIst(new Date().toISOString())}. {num(items.length + hiddenInView)} items in all.
       </p>
 
       {/* View switch: shows the summary on this page (no download). */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-        {[{ key: "", label: "All items", n: allItems.length }, ...allTypes.map((t) => ({ key: t, label: REPORT_TYPE_LABEL[t] ?? t, n: allItems.filter((i) => itemType(i) === t).length }))].map((b) => (
+        {[{ key: "", label: "All items", n: allItems.length + hidden }, ...allTypes.map((t) => ({ key: t, label: REPORT_TYPE_LABEL[t] ?? t, n: allItems.filter((i) => itemType(i) === t).length + (t === "rig" ? hidden : 0) }))].map((b) => (
           <Link
             key={b.key || "all"}
             href={b.key ? `/item-status?type=${b.key}` : "/item-status"}
@@ -120,17 +122,29 @@ export default async function ItemStatusPage({ searchParams }: PageProps<"/item-
                 ))}
               </tr>
             ))}
+            {hiddenInView > 0 && (
+              <tr>
+                <td>Demo rigs (count only)</td>
+                {!view && <td style={{ textAlign: "right", fontWeight: 600 }}>{num(hiddenInView)}</td>}
+                {types.map((t) => (
+                  <td key={t} style={{ textAlign: "right" }}>{t === "rig" ? num(hiddenInView) : "0"}</td>
+                ))}
+              </tr>
+            )}
             <tr style={{ fontWeight: 700 }}>
               <td>Total</td>
-              {!view && <td style={{ textAlign: "right" }}>{num(items.length)}</td>}
+              {!view && <td style={{ textAlign: "right" }}>{num(items.length + hiddenInView)}</td>}
               {types.map((t) => (
-                <td key={t} style={{ textAlign: "right" }}>{num(typeTotal.get(t) ?? 0)}</td>
+                <td key={t} style={{ textAlign: "right" }}>{num((typeTotal.get(t) ?? 0) + (t === "rig" ? hiddenInView : 0))}</td>
               ))}
             </tr>
           </tbody>
         </table>
       </section>
 
+      {hiddenInView > 0 && (
+        <p className={styles.muted}>Demo rigs are included in totals only, not in city or individual item details.</p>
+      )}
       <section style={{ overflowX: "auto" }}>
         <h2 style={{ fontSize: "1.05rem" }}>By current city</h2>
         <table className={styles.table}>

@@ -6,10 +6,11 @@
 }
 
 .card {
+  background: var(--background);
   width: 100%;
   max-width: 380px;
   padding: 32px;
-  border: 1px solid var(--border, #d9d9d9);
+  border: 1px solid var(--edge);
   border-radius: 12px;
   display: grid;
   gap: 16px;
@@ -35,7 +36,7 @@
 .button {
   padding: 10px 16px;
   border-radius: 8px;
-  border: 1px solid #222;
+  border: 1px solid var(--edge);
   background: var(--btn-bg);
   color: var(--btn-text);
   font-size: 1rem;
@@ -43,7 +44,6 @@
 }
 
 .buttonSecondary {
-  color-scheme: button;
   background: transparent;
   color: inherit;
 }

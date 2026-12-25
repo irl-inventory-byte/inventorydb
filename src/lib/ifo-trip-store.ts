@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sameCity } from "./booking-sheet";
 import { MAP_PINS } from "./hub-pins";
 import { parseLatLng, readHubSheet } from "./hub-sheet";
-import { airportOf, type IfoTrip } from "./ifo-trip";
+import { airportOf, planKey, tripEditError, type TripPlan, type IfoTrip } from "./ifo-trip";
 import { locate, roadTimes } from "./route-time";
 import { getSwitching } from "./store";
 import { refuseIfViewOnly } from "./store/view-only";
@@ -71,18 +71,55 @@ export async function insertTrip(t: NewTrip, back?: Omit<NewTrip, "ifo_id" | "if
  * Only for a going trip that isn't cancelled and has no return yet (a cancelled return can be replaced).
  * Returns the new trip's id, or undefined when that isn't allowed.
  */
-export async function insertReturn(goingId: string, back: Omit<NewTrip, "ifo_id" | "ifo_name">): Promise<string | undefined> {
+export async function insertReturn(going: IfoTrip, back: Omit<NewTrip, "ifo_id" | "ifo_name">): Promise<string | undefined> {
   await refuseIfViewOnly();
   const id = `trip-${randomUUID().slice(0, 8)}`;
   const res = await pool().query(
     `insert into ifo_trips (trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, return_of, created_at, created_by)
-     select $1, g.ifo_id, g.ifo_name, $2, $3, $4, $5, $6, $7, g.trip_id, $8, $9 from ifo_trips g
-     where g.trip_id = $10 and g.return_of = '' and g.cancel_at = ''
+     select $1, g.ifo_id, g.ifo_name, $2, $3, $4, $5, $6, $7, g.trip_id, $8, $9 from (select * from ifo_trips where trip_id=$10 for update) g
+     where g.ifo_id=$11 and g.from_city=$3 and g.to_city=$2 and g.mode=$12 and g.travel_date=$13 and g.travel_time=$14 and g.items=$15::jsonb and g.return_of = '' and g.cancel_at = ''
        and not exists (select 1 from ifo_trips r where r.return_of = g.trip_id and r.cancel_at = '')
      returning trip_id`,
-    [id, back.from_city, back.to_city, back.travel_date, back.travel_time, JSON.stringify(back.items), back.mode, back.created_at, back.created_by, goingId],
+    [id, back.from_city, back.to_city, back.travel_date, back.travel_time, JSON.stringify(back.items), back.mode, back.created_at, back.created_by, going.trip_id, going.ifo_id, going.mode, going.travel_date, going.travel_time, JSON.stringify(going.items)],
   );
   return res.rowCount ? id : undefined;
+}
+
+/** Lock the outbound first for both edits and return creation. Read the return after acquiring that lock. */
+export async function saveTripPlan(id: string, version: string, change: TripPlan): Promise<string> {
+  await refuseIfViewOnly();
+  const client = await pool().connect();
+  const stale = "The trip changed. Refresh and review it before saving again.";
+  try {
+    await client.query("begin");
+    const going = (await client.query<IfoTrip>(
+      `select ${COLS} from ifo_trips where trip_id = (select coalesce(nullif(return_of,''),trip_id) from ifo_trips where trip_id=$1) for update`, [id])).rows[0];
+    const backs = going ? (await client.query<IfoTrip>(
+      `select ${COLS} from ifo_trips where return_of=$1 and cancel_at='' for update`, [going.trip_id])).rows : [];
+    const back = backs[0];
+    const current = going?.trip_id === id ? going : back?.trip_id === id ? back : undefined;
+    const error = !current || !going || backs.length > 1 || planKey(current) !== version ? stale :
+      tripEditError(current, change, current.return_of ? going : back);
+    if (error) {
+      await client.query("rollback");
+      return error;
+    }
+    const c = change;
+    await client.query(`update ifo_trips set ifo_id=$2, ifo_name=$3, from_city=$4, to_city=$5,
+      travel_date=$6, travel_time=$7, mode=$8, items=$9 where trip_id=$1`,
+      [id, c.ifo_id, c.ifo_name, c.from_city, c.to_city, c.travel_date, c.travel_time, c.mode, JSON.stringify(c.items)]);
+    if (back && id === going.trip_id) {
+      await client.query(`update ifo_trips set ifo_id=$2, ifo_name=$3, from_city=$4, to_city=$5, mode=$6 where trip_id=$1`,
+        [back.trip_id, c.ifo_id, c.ifo_name, c.to_city, c.from_city, c.mode === "cab" ? "cab" : back.mode]);
+    }
+    await client.query("commit");
+    return "";
+  } catch (error) {
+    await client.query("rollback").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /** Cancels the trip and its return (if any) that isn't checked by the IM yet. True when the trip itself was cancelled. */
@@ -96,11 +133,12 @@ export async function cancelWithReturn(id: string, at: string, by: string): Prom
 }
 
 /** Sets one item photo, only while the items receipt is not uploaded (a photo can be replaced until then). */
-export async function setItemPhoto(id: string, key: string, value: object): Promise<boolean> {
+export async function setItemPhoto(trip: IfoTrip, key: string, value: object): Promise<boolean> {
   await refuseIfViewOnly();
   const res = await pool().query(
-    `update ifo_trips set photos = photos || jsonb_build_object($2::text, $3::jsonb) where trip_id = $1 and cancel_at = '' and receipt = ''`,
-    [id, key, JSON.stringify(value)],
+    `update ifo_trips set photos = photos || jsonb_build_object($2::text, $3::jsonb) where trip_id = $1 and cancel_at = '' and receipt = ''
+       and ifo_id=$4 and items=$5::jsonb and travel_date=$6 and travel_time=$7 and from_city=$8 and to_city=$9 and mode=$10`,
+    [trip.trip_id, key, JSON.stringify(value), trip.ifo_id, JSON.stringify(trip.items), trip.travel_date, trip.travel_time, trip.from_city, trip.to_city, trip.mode],
   );
   return (res.rowCount ?? 0) > 0;
 }

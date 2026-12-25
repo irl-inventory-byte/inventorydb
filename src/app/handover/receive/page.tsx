@@ -121,7 +121,7 @@ export default async function ReceivePage({
           Waiting for {isRsm ? "you" : `the ${team}`} ({waiting.length})
         </h2>
         {fromRsm > 0 && (
-          <p style={{ color: "#B42318" }}>
+          <p style={{ color: "var(--error-text)" }}>
             <strong>{fromRsm}</strong> faulty demo rig{fromRsm === 1 ? "" : "s"} sent by an RSM: see the fault note under Sent by.
           </p>
         )}
@@ -156,7 +156,7 @@ export default async function ReceivePage({
                       <>
                         {" "}
                         <span
-                          style={{ display: "inline-block", padding: "1px 7px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: "#fde7e5", color: "#B42318" }}
+                          style={{ display: "inline-block", padding: "1px 7px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: "var(--error-bg)", color: "var(--error-text)" }}
                         >
                           RSM · faulty demo rig
                         </span>

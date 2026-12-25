@@ -2,7 +2,7 @@ import type { LostAttachment } from "@/lib/schema";
 
 /** The photos / PDFs attached to one item's Lost, Broken or Retired report, as small thumbnails and links. */
 export default function AttachmentCell({ itemId, files }: { itemId: string; files: LostAttachment[] }) {
-  if (files.length === 0) return <span style={{ color: "#94a3b8" }}>—</span>;
+  if (files.length === 0) return <span style={{ color: "var(--muted-text)" }}>—</span>;
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 4, maxWidth: 190 }}>
       {files.map((f, i) =>
@@ -13,7 +13,7 @@ export default function AttachmentCell({ itemId, files }: { itemId: string; file
               src={f.photo}
               alt={`Photo ${i + 1}`}
               loading="lazy"
-              style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid #e5e7eb", fontSize: "0.7rem" }}
+              style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid var(--rule)", fontSize: "0.7rem" }}
             />
           </a>
         ) : (

@@ -175,6 +175,7 @@ export async function sendCards(formData: FormData) {
     qcBooking = (await getStore().list("qc_tracker")).find((r) => r.booking_id === qcBookingId);
     const why = !qcBooking ? "That QC checkout booking was not found." : qcBooking.cancel_at ? "That QC checkout booking was cancelled." : qcBooking.issued_at ? `The assets for ${qcBooking.fo_name} were already issued by ${qcBooking.issued_by || "someone else"}.` : "";
     if (why) redirect(go("/qc-tracker", { view: "im", error: why }));
+    if (!qcBooking?.fo_id) redirect(go("/qc-tracker", { view: "im", error: "Verify the reporting FO before sending assets." }));
   }
 
   // The person (or a typed "Internal" name) and the location are both required; planSend refuses the

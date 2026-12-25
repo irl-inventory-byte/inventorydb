@@ -359,8 +359,8 @@ export default function AddCardForm({
               style={{
                 margin: 0,
                 fontSize: "0.78rem",
-                color: "#854d0e",
-                background: "#fef9c3",
+                color: "var(--warn-text)",
+                background: "var(--warn-bg)",
                 border: "1px solid #eab308",
                 borderRadius: 6,
                 padding: "6px 10px",

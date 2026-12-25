@@ -15,7 +15,7 @@ const TIMEOUT_MS = 15_000;
 
 export type Place = { latLng: [number, number] } | { address: string };
 /** `rough`: the full address wasn't on the map, so the time is to its area / pin code / street instead. */
-export type RouteResult = { minutes: number; km: number; rough?: boolean } | { error: string };
+export type RouteResult = { minutes: number; km: number; point?: [number, number]; rough?: boolean } | { error: string };
 
 export function hasMapsKey() {
   return Boolean(process.env.GOOGLE_MAPS_API_KEY);
@@ -52,44 +52,48 @@ const SHORT_LINK = /^https:\/\/(maps\.app\.goo\.gl|goo\.gl|g\.co)\//i;
  */
 export async function placeOf(cell: string): Promise<Place | undefined> {
   const text = cell.trim();
-  if (!text) return undefined;
-  const direct = latLngIn(text);
-  if (direct) return { latLng: direct };
-  if (SHORT_LINK.test(text)) {
-    if (shortLinks.has(text)) return shortLinks.get(text);
-    const found = await followShortLink(text);
-    if (shortLinks.size > 5000) shortLinks.clear();
-    shortLinks.set(text, found);
-    return found;
+  if (!text || text.length > 4096) return undefined;
+  const link = text.match(/https?:\/\/[^\s"<>]+/i)?.[0];
+  if (!link) {
+    const direct = latLngIn(text);
+    if (direct) return { latLng: direct };
+    if (/^[+\d.(),;\s-]+$/.test(text) && !/^\d{6}$/.test(text)) return undefined;
+    return { address: text };
   }
-  if (/^https?:\/\//i.test(text)) {
-    const q = /[?&](?:q|query|destination|daddr)=([^&]+)/.exec(text);
-    if (q) return { address: decodeURIComponent(q[1].replace(/\+/g, " ")) };
-    const place = /\/maps\/place\/([^/@]+)/.exec(text);
-    if (place) return { address: decodeURIComponent(place[1].replace(/\+/g, " ")) };
-    return undefined;
-  }
-  return { address: text };
-}
-
-/** Follows a Google Maps short link (a few redirects) to the position or address it points at. */
-async function followShortLink(link: string): Promise<Place | undefined> {
+  if (!SHORT_LINK.test(link)) return mapTarget(link);
+  const cached = shortLinks.get(link);
+  if (cached) return cached;
   let url = link;
   for (let hop = 0; hop < 4; hop++) {
     try {
-      const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+      const u = new URL(url);
+      if (u.protocol !== "https:" || u.port || u.username || u.password ||
+          !/^(maps\.app\.goo\.gl|goo\.gl|g\.co|(?:maps\.|www\.)?google\.(com|co\.in))$/.test(u.hostname)) break;
+      const res = await fetch(u, { redirect: "manual", signal: AbortSignal.timeout(5000) });
       const next = res.headers.get("location");
       if (!next) break;
-      url = new URL(next, url).toString();
-      const found = latLngIn(url);
-      if (found) return { latLng: found };
-      const q = /[?&](?:q|query)=([^&]+)/.exec(url);
-      if (q && !SHORT_LINK.test(url)) return { address: decodeURIComponent(q[1].replace(/\+/g, " ")) };
-    } catch {
-      break;
-    }
+      url = new URL(next, u).href;
+      const found = mapTarget(url);
+      if (found) {
+        if (shortLinks.size > 5000) shortLinks.clear();
+        shortLinks.set(link, found);
+        return found;
+      }
+    } catch { break; }
   }
   return undefined;
+}
+
+function mapTarget(link: string): Place | undefined {
+  try {
+    const u = new URL(link);
+    if (!/^(?:maps\.|www\.)?google\.(com|co\.in)$/.test(u.hostname)) return undefined;
+    const direct = latLngIn(link);
+    if (direct) return { latLng: direct };
+    const part = /\/maps\/(?:place|search)\/([^/@]+)/.exec(u.pathname)?.[1];
+    const address = u.searchParams.get("destination") || u.searchParams.get("daddr") || u.searchParams.get("query") || u.searchParams.get("q") || (part && decodeURIComponent(part.replace(/\+/g, " ")));
+    return address ? { address } : undefined;
+  } catch { return undefined; }
 }
 
 const waypoint = (p: Place) =>
@@ -185,9 +189,9 @@ async function photonTurn<T>(fn: () => Promise<T>): Promise<T> {
 
 /**
  * Address lookups are also kept in the database (table geo_cache), so a business address is looked up on
- * the free map only once, even after a restart. "Not found" answers are kept for a week, then tried again.
+ * the free map only once, even after a restart. "Not found" answers are kept for ten minutes, then tried again.
  */
-const NOT_FOUND_RETRY_MS = 7 * 86_400_000;
+const NOT_FOUND_RETRY_MS = 10 * 60_000;
 async function fromDb(k: string): Promise<[number, number] | null | undefined> {
   const pool = getSwitching()?.pool;
   if (!pool) return undefined;
@@ -213,7 +217,7 @@ function toDb(k: string, hit: [number, number] | null) {
 }
 function remember(k: string, hit: [number, number] | null) {
   if (geocoded.size > 20_000) geocoded.clear();
-  geocoded.set(k, hit);
+  if (hit) geocoded.set(k, hit);
   toDb(k, hit);
 }
 
@@ -238,7 +242,7 @@ async function geocode(address: string, near?: [number, number]): Promise<[numbe
   if (geocoded.has(k)) return geocoded.get(k)!;
   const kept = await fromDb(k);
   if (kept !== undefined) {
-    geocoded.set(k, kept);
+    if (kept) geocoded.set(k, kept);
     return kept;
   }
   if (Date.now() < photonDownUntil) return nominatim(address, k, near);
@@ -253,10 +257,11 @@ async function geocode(address: string, near?: [number, number]): Promise<[numbe
         const data = (await res.json()) as { features?: { geometry?: { coordinates?: [number, number] }; properties?: { countrycode?: string } }[] };
         const f = (data.features ?? []).find((x) => {
           const c = x.geometry?.coordinates;
-          if (!c || (x.properties?.countrycode ?? "IN").toUpperCase() !== "IN") return false;
+          if (!c || !Number.isFinite(c[0]) || !Number.isFinite(c[1]) || (x.properties?.countrycode ?? "IN").toUpperCase() !== "IN") return false;
           return !near || kmApart(near, [c[1], c[0]]) <= NEAR_KM;
         });
         const hit = f ? ([f.geometry!.coordinates![1], f.geometry!.coordinates![0]] as [number, number]) : null;
+        if (!hit && near && /\b(?:bangalore|bengaluru|blr)\b/i.test(address)) return nominatim(address, k, near);
         remember(k, hit);
         return hit;
       }
@@ -297,6 +302,7 @@ async function nominatimNow(address: string, k: string, near?: [number, number])
     }
     const data = (await res.json()) as { lat?: string; lon?: string }[];
     const hit = data[0] && data[0].lat && data[0].lon ? ([Number(data[0].lat), Number(data[0].lon)] as [number, number]) : null;
+    if (hit && (!hit.every(Number.isFinite) || (near && kmApart(near, hit) > NEAR_KM))) return null;
     remember(k, hit);
     return hit;
   } catch {
@@ -326,6 +332,10 @@ async function geocodeLoose(address: string, near?: [number, number]): Promise<{
   if (first && first !== "error") return { at: first, rough: false };
   const parts = address.split(/[,\n]+/).map((x) => cleanPart(x.trim())).filter(Boolean);
   const tries: string[] = [];
+  if (near && /\b(?:bangalore|bengaluru|blr)\b/i.test(address)) {
+    const local = address.replace(/\b(?:bangalore|bengaluru|blr|karnataka|india)\b/gi, "").replace(/[, ]+$/, "").trim();
+    if (local) tries.push(`${local}, Bengaluru`, `${local}, Bangalore`);
+  }
   const pin = /\b([1-9][0-9]{2})\s?([0-9]{3})\b/.exec(address);
   const last = (parts[parts.length - 1] ?? "").replace(/\b[1-9][0-9]{2}\s?[0-9]{3}\b/, "").trim();
   if (pin) tries.push(`${pin[1]}${pin[2]}${last ? `, ${last}` : ""}`);
@@ -393,7 +403,7 @@ async function freeRoadTimes(hub: [number, number], places: Place[]): Promise<Ro
         const sec = data.durations![0][j + 1];
         const m = data.distances?.[0][j + 1];
         if (sec == null) return;
-        out[i] = { minutes: Math.ceil(sec / 60), km: Math.round((m ?? 0) / 100) / 10, ...(rough.has(i) ? { rough: true } : {}) };
+        out[i] = { point: points[i], minutes: Math.ceil(sec / 60), km: Math.round((m ?? 0) / 100) / 10, ...(rough.has(i) ? { rough: true } : {}) };
       });
     } catch (e) {
       const msg = e instanceof Error && e.name === "TimeoutError" ? "The free map service took too long to answer." : "Could not reach the free map service.";

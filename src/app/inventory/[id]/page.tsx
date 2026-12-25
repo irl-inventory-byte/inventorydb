@@ -139,9 +139,9 @@ export default async function ItemPage({ params, searchParams }: InventoryItemPa
   const sortChip = (on: boolean) => ({
     padding: "5px 12px",
     borderRadius: 999,
-    border: "1px solid #cbd5e1",
-    background: on ? "#1e293b" : "#ffffff",
-    color: on ? "#ffffff" : "#334155",
+    border: "1px solid var(--edge)",
+    background: on ? "var(--btn-bg)" : "var(--background)",
+    color: on ? "var(--btn-text)" : "var(--secondary)",
     textDecoration: "none",
     fontWeight: on ? 700 : 500,
     fontSize: "0.82rem",

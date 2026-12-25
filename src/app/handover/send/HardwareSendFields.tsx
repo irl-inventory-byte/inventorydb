@@ -80,7 +80,7 @@ export default function HardwareSendFields({
               <p className={styles.hint}>Scan the rigs first. Each scanned rig then gets a Yes / No here.</p>
             ) : (
               <>
-                <div style={{ border: "1px solid #e5e7eb", borderRadius: 8, overflow: "hidden" }}>
+                <div style={{ border: "1px solid var(--rule)", borderRadius: 8, overflow: "hidden" }}>
                   {rigs.map((rig, n) => (
                     <div
                       key={rig}
@@ -91,8 +91,8 @@ export default function HardwareSendFields({
                         alignItems: "center",
                         gap: 16,
                         padding: "8px 12px",
-                        borderTop: n ? "1px solid #e5e7eb" : "none",
-                        background: sanitized[rig] ? "#ffffff" : "#fffbeb",
+                        borderTop: n ? "1px solid var(--rule)" : "none",
+                        background: sanitized[rig] ? "var(--background)" : "var(--warn-bg)",
                       }}
                     >
                       <code style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{rig}</code>
@@ -111,7 +111,7 @@ export default function HardwareSendFields({
                     {missing > 0 && <b> {missing} still to choose.</b>}
                   </span>
                   {rigs.length > 1 && (
-                    <button type="button" onClick={allYes} style={{ background: "none", border: "none", padding: 0, color: "#1d4ed8", textDecoration: "underline", cursor: "pointer", font: "inherit" }}>
+                    <button type="button" onClick={allYes} style={{ background: "none", border: "none", padding: 0, color: "var(--link-text)", textDecoration: "underline", cursor: "pointer", font: "inherit" }}>
                       Mark all Yes
                     </button>
                   )}

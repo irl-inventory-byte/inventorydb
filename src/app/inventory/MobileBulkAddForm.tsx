@@ -24,11 +24,11 @@ const splitScans = (text: string) =>
 const rupees = (v: string) => (v ? `₹${Number(v).toLocaleString("en-IN")}` : "—");
 
 function checkLabel(row: Row): { text: string; color: string } {
-  if (row.status === "exists") return { text: "Already in inventory", color: "#8A4B00" };
-  if (row.status === "repeated") return { text: "Repeated in list", color: "#8A4B00" };
-  if (row.status === "notfound") return { text: "Not in mobile sheet – use Add a mobile", color: "#B42318" };
-  if (row.status === "noimei") return { text: "No IMEI for this phone in the sheet", color: "#B42318" };
-  return { text: "Ready", color: "#15803D" };
+  if (row.status === "exists") return { text: "Already in inventory", color: "var(--warn-text)" };
+  if (row.status === "repeated") return { text: "Repeated in list", color: "var(--warn-text)" };
+  if (row.status === "notfound") return { text: "Not in mobile sheet – use Add a mobile", color: "var(--error-text)" };
+  if (row.status === "noimei") return { text: "No IMEI for this phone in the sheet", color: "var(--error-text)" };
+  return { text: "Ready", color: "var(--ok-text)" };
 }
 
 /** Add many mobiles at once: scan QR codes one after another. Details from the mobile sheet. */
@@ -179,10 +179,10 @@ export default function MobileBulkAddForm({ homeHubName }: { homeHubName?: strin
       </div>
 
       {rows.length > 0 && (
-        <div style={{ overflowX: "auto", border: "1px solid #ddd", borderRadius: 8 }}>
+        <div style={{ overflowX: "auto", border: "1px solid var(--rule)", borderRadius: 8 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
             <thead>
-              <tr style={{ borderBottom: "1px solid #ddd" }}>
+              <tr style={{ borderBottom: "1px solid var(--rule)" }}>
                 <th style={cellStyle}>#</th>
                 <th style={cellStyle}>IMEI</th>
                 <th style={cellStyle}>Asset Tag</th>
@@ -199,7 +199,7 @@ export default function MobileBulkAddForm({ homeHubName }: { homeHubName?: strin
               {rows.map((row, i) => {
                 const label = checkLabel(row);
                 return (
-                  <tr key={row.key} style={{ borderBottom: "1px solid #eee" }}>
+                  <tr key={row.key} style={{ borderBottom: "1px solid var(--rule)" }}>
                     <td style={cellStyle}>{i + 1}</td>
                     <td style={{ ...cellStyle, fontFamily: "monospace" }}>{row.imei || row.scanned.slice(0, 30)}</td>
                     <td style={cellStyle}>{row.assetTag || "—"}</td>

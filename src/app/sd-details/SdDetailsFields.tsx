@@ -4,8 +4,8 @@ import { useRef, useState, type CSSProperties } from "react";
 import { useFormStatus } from "react-dom";
 import { lookupSdDetailsBySerial } from "./actions";
 
-const field: CSSProperties = { display: "flex", flexDirection: "column", gap: 3, fontSize: "0.78rem", color: "#334155" };
-const input: CSSProperties = { padding: "7px 9px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: "0.88rem", background: "#fff" };
+const field: CSSProperties = { display: "flex", flexDirection: "column", gap: 3, fontSize: "0.78rem", color: "var(--secondary)" };
+const input: CSSProperties = { padding: "7px 9px", borderRadius: 6, border: "1px solid var(--edge)", fontSize: "0.88rem", background: "var(--background)" };
 
 // Hard-coded IC name list (given by the user directly — no admin page to manage this yet).
 const IC_NAMES = [
@@ -27,9 +27,9 @@ function SubmitButton() {
         fontWeight: 600,
         padding: "8px 18px",
         borderRadius: 6,
-        border: "1px solid #1e293b",
-        background: pending ? "#64748b" : "#1e293b",
-        color: "#fff",
+        border: "1px solid var(--edge)",
+        background: pending ? "var(--soft-bg)" : "var(--btn-bg)",
+        color: "var(--btn-text)",
         cursor: pending ? "not-allowed" : "pointer",
       }}
     >
@@ -121,9 +121,9 @@ export default function SdDetailsFields({
         gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
         gap: 10,
         padding: 14,
-        border: "1px solid #cbd5e1",
+        border: "1px solid var(--edge)",
         borderRadius: 10,
-        background: "#f8fafc",
+        background: "var(--soft-bg)",
         maxWidth: 760,
       }}
     >
@@ -272,7 +272,7 @@ export default function SdDetailsFields({
         <p
           role="status"
           aria-live="polite"
-          style={{ gridColumn: "1 / -1", margin: 0, fontSize: "0.78rem", color: "#64748b" }}
+          style={{ gridColumn: "1 / -1", margin: 0, fontSize: "0.78rem", color: "var(--muted-text)" }}
         >
           {looking ? "Looking up this serial's last entry…" : note}
         </p>

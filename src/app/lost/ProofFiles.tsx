@@ -65,7 +65,7 @@ export default function ProofFiles({ required, onCount }: { required?: boolean; 
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      <label htmlFor="proof-file-pick" style={{ fontSize: "0.72rem", color: "#64748b" }}>
+      <label htmlFor="proof-file-pick" style={{ fontSize: "0.72rem", color: "var(--muted-text)" }}>
         Photos or PDFs{required ? " *" : " (optional)"} ({files.length}/{MAX_FILES})
       </label>
       <input
@@ -81,16 +81,16 @@ export default function ProofFiles({ required, onCount }: { required?: boolean; 
         style={{ fontSize: "0.85rem" }}
       />
       <input ref={hidden} type="file" name="file" multiple hidden tabIndex={-1} aria-hidden="true" />
-      {error && <p style={{ margin: 0, fontSize: "0.8rem", color: "#b3261e" }}>{error}</p>}
+      {error && <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--error-text)" }}>{error}</p>}
       {files.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
           {files.map((f) => (
             <div key={f.key} style={{ position: "relative" }} title={`${f.file.name} · ${mb(f.file.size)}`}>
               {f.preview ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={f.preview} alt={f.file.name} style={{ width: 80, height: 80, objectFit: "cover", borderRadius: 8, border: "1px solid #cbd5e1" }} />
+                <img src={f.preview} alt={f.file.name} style={{ width: 80, height: 80, objectFit: "cover", borderRadius: 8, border: "1px solid var(--edge)" }} />
               ) : (
-                <div style={{ display: "flex", width: 80, height: 80, alignItems: "center", justifyContent: "center", textAlign: "center", fontSize: "0.7rem", border: "1px solid #cbd5e1", borderRadius: 8, background: "#fff", padding: 4, overflow: "hidden", wordBreak: "break-all" }}>
+                <div style={{ display: "flex", width: 80, height: 80, alignItems: "center", justifyContent: "center", textAlign: "center", fontSize: "0.7rem", border: "1px solid var(--edge)", borderRadius: 8, background: "var(--background)", padding: 4, overflow: "hidden", wordBreak: "break-all" }}>
                   {isPdf(f.file) ? "📄" : "🖼"} {f.file.name}
                 </div>
               )}
@@ -98,7 +98,7 @@ export default function ProofFiles({ required, onCount }: { required?: boolean; 
                 type="button"
                 aria-label={`Remove ${f.file.name}`}
                 onClick={() => remove(f.key)}
-                style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 999, border: "1px solid #cbd5e1", background: "#fff", cursor: "pointer", fontSize: 12, lineHeight: "18px", padding: 0 }}
+                style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 999, border: "1px solid var(--edge)", background: "var(--background)", cursor: "pointer", fontSize: 12, lineHeight: "18px", padding: 0 }}
               >
                 ✕
               </button>
@@ -106,7 +106,7 @@ export default function ProofFiles({ required, onCount }: { required?: boolean; 
           ))}
         </div>
       )}
-      <p style={{ margin: 0, fontSize: "0.72rem", color: "#64748b" }}>
+      <p style={{ margin: 0, fontSize: "0.72rem", color: "var(--muted-text)" }}>
         {required ? "Required — at least one. " : ""}Any photo format (PNG, JPG, HEIC…) or PDF, kept as uploaded. Up to {MAX_FILES} files, 10 MB each,
         20 MB together. Every file is attached to every item scanned above.
       </p>

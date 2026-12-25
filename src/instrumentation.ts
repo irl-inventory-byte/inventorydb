@@ -39,8 +39,25 @@ export async function register() {
   // read only the listed items' rows (Store.lostAttachments), and old rows can hold whole files inline.
   const tabs = (Object.keys(TABS) as (keyof typeof TABS)[]).filter((t) => t !== "events" && t !== "lost_attachments");
   const started = Date.now();
-  void Promise.allSettled(tabs.map((t) => store.list(t))).then((results) => {
-    const failed = results.filter((r) => r.status === "rejected").length;
+  // Warm login data first. Two workers leave room for real requests during startup.
+  const priority = (t: string) => t === "users" || t === "people" ? 0 : t === "hub_photos" ? 2 : 1;
+  tabs.sort((a, b) => priority(a) - priority(b));
+  let failed = 0;
+  async function warm() {
+    for (let tab = tabs.shift(); tab; tab = tabs.shift()) {
+      try {
+        await store.list(tab);
+      } catch {
+        failed++;
+        console.error("[warm-up] table unavailable", { tab });
+      }
+    }
+  }
+  void Promise.all([warm(), warm()]).then(() => {
     console.log(`[warm-up] all tables loaded in ${Date.now() - started}ms${failed ? `, ${failed} failed` : ""}`);
   });
+  if (process.env.REPLIT_DEPLOYMENT === "1") {
+    void import("./lib/mmt-sheet").then(({ readMmtSheet }) => readMmtSheet())
+      .catch(() => console.error("[warm-up] Travel Desk unavailable"));
+  }
 }

@@ -37,7 +37,7 @@ export default function SearchBox({ defaultValue }: { defaultValue: string }) {
         style={{
           width: "100%",
           padding: "7px 10px",
-          border: "1px solid #c9c9c9",
+          border: "1px solid var(--edge)",
           borderRadius: 6,
           font: "inherit",
           resize: "vertical",
@@ -52,7 +52,7 @@ export default function SearchBox({ defaultValue }: { defaultValue: string }) {
           }} />
       </span>
       {count > 1 && (
-        <span style={{ fontSize: "0.78rem", color: "#64748b" }}>
+        <span style={{ fontSize: "0.78rem", color: "var(--muted-text)" }}>
           {count} items to search · press Filter (or Ctrl + Enter)
         </span>
       )}

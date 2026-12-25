@@ -1,3 +1,4 @@
+import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import { displayName } from "@/lib/actors";
@@ -100,12 +101,12 @@ const STATUS_ORDER: Status[] = ["in_stock", "with_fo", "traveling", "with_rig", 
 const HUB_BARS = 8;
 
 // Shared styles for dark sticky table headers / footers.
-const TH_STYLE: CSSProperties = { position: "sticky", top: 0, zIndex: 2, backgroundColor: "#1e293b", color: "#ffffff" };
+const TH_STYLE: CSSProperties = { position: "sticky", top: 0, zIndex: 2, backgroundColor: "var(--heading-bg)", color: "var(--heading-text)" };
 const TFOOT_STYLE: CSSProperties = {
   position: "static",
   borderTop: "2px solid #64748b",
-  backgroundColor: "#1e293b",
-  color: "#ffffff",
+  backgroundColor: "var(--heading-bg)",
+  color: "var(--heading-text)",
   fontWeight: 700,
 };
 
@@ -318,7 +319,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // everything to a single blended type, which is why this is split in two. Both are started here,
   // before either is awaited, so they still run at the same time — this isn't a return to two round trips.
   const mainFetch = Promise.all([
-    store.list("items"),
+    type === "rig" ? store.rigFleet() : store.list("items").then((items) => ({ items, hidden: 0, demos: 0 })),
     store.list("people"),
     store.list("hubs"),
     showQc ? store.list("qc_checks") : Promise.resolve([] as QcCheck[]),
@@ -334,7 +335,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     reportStore.list("qc_checks").catch(() => [] as QcCheck[]),
     reportStore.list("hardware_updates").catch(() => [] as HardwareUpdate[]),
   ]);
-  const [items, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
+  const [{ items, hidden, demos }, people, hubs, qcChecks, hardwareUpdates, settings, acknowledgments, delayNotes, users] =
     await mainFetch;
   const [allItems, allQc, allHw] = await reportFetch;
   const now = new Date();
@@ -694,7 +695,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   // Split it the same way so "QC pending" and "QC to receive" are non-overlapping too.
   const qcPendingReceiptCount = rigItems.filter((i) => i.status === "pending_qc").length;
   rigCount.qc_pending = Math.max(0, rigCount.qc_pending - qcPendingReceiptCount);
-  const rigTotal = rigItems.length;
+  const rigTotal = rigItems.length + hidden;
   const rigShare = (v: number) => (rigTotal ? `${Math.round((v / rigTotal) * 100)}% of all rigs` : "");
   const RIG_TILE: Record<(typeof RIG_STATES)[number], { icon: IconName; color: string; hint?: string }> = {
     in_stock: { icon: "check", color: "var(--series-3)", hint: "Received by the IM" },
@@ -1562,7 +1563,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
             <div>
               <h1>Inventory Dashboard</h1>
               <p className={styles.subtitle}>
-                {n(d.total)} {mobileView ? "mobiles" : powerBankView ? "power banks" : "items"} · {activeHubs} hubs · the latest known position of every item
+                {n(d.total + hidden)} {mobileView ? "mobiles" : powerBankView ? "power banks" : "items"} · {activeHubs} hubs · the latest known position of every item
               </p>
             </div>
           </div>
@@ -1624,10 +1625,10 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
           </Link>
         </nav>
 
-        <form action="/inventory" method="get" role="search" className={styles.search}>
+        <FilterForm action="/inventory" role="search" className={styles.search}>
           <Icon name="search" size={18} />
           <input name="q" placeholder="Find an item by serial, prism no., brand or model" aria-label="Find an item" />
-        </form>
+        </FilterForm>
 
         <TypeSwitch role={user.role} current={type} path="/dashboard" includeAll={false} />
 
@@ -1637,6 +1638,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
             d={d}
             items={items}
             rigView={rigView}
+            demoCount={type === "rig" ? demos : undefined}
+            hiddenDemos={hidden}
             attentionHref={`/dashboard${rigView ? "?type=rig" : ""}#attention`}
             baselineTotal={rigView ? undefined : brokenBaselineTotal + (retiredBaseline ?? 0)}
             baselineStorage={rigView ? undefined : brokenStorageOverride}
@@ -1685,13 +1688,13 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
         >
           <style>{`
 .kpi-city{position:relative;margin-top:4px;font-size:.82rem}
-.kpi-city > summary{cursor:pointer;color:#1d4ed8;list-style:none;display:inline-block;padding:2px 0}
+.kpi-city > summary{cursor:pointer;color:var(--link-text);list-style:none;display:inline-block;padding:2px 0}
 .kpi-city > summary::-webkit-details-marker{display:none}
 .kpi-city[open] > summary{font-weight:600}
-.kpi-city > div{position:absolute;left:0;top:100%;z-index:30;min-width:220px;max-height:300px;overflow:auto;background:#fff;border:1px solid #d1d5db;border-radius:10px;box-shadow:0 10px 30px rgba(15,23,42,.15);padding:6px}
-.kpi-city a{display:flex;justify-content:space-between;gap:16px;padding:6px 8px;border-radius:6px;color:#0f172a;text-decoration:none;white-space:nowrap}
-.kpi-city a:hover{background:#f1f5f9}
-.kpi-city a span{color:#0f172a}
+.kpi-city > div{position:absolute;left:0;top:100%;z-index:30;min-width:220px;max-height:300px;overflow:auto;background:var(--background);border:1px solid var(--soft-bg);border-radius:10px;box-shadow:0 10px 30px rgba(15,23,42,.15);padding:6px}
+.kpi-city a{display:flex;justify-content:space-between;gap:16px;padding:6px 8px;border-radius:6px;color:var(--foreground);text-decoration:none;white-space:nowrap}
+.kpi-city a:hover{background:var(--soft-bg)}
+.kpi-city a span{color:var(--foreground)}
 .kpi-tile{display:flex}
 .kpi-tile > a{flex:1;min-width:0}
 @media (max-width: 640px) {
@@ -1699,6 +1702,16 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   .kpi-city a{white-space:normal}
 }
 `}</style>
+          {hidden > 0 && (
+            <div className={styles.kpi} style={{ "--kpi": "var(--series-7)" } as CSSProperties}>
+              <span className={styles.kpiIcon}><Icon name="layers" size={22} /></span>
+              <span className={styles.kpiBody}>
+                <span className={styles.kpiLabel}>Demo rigs</span>
+                <span className={styles.kpiValue}>{n(hidden)}</span>
+                <span className={styles.kpiHint}>Count only · included in total</span>
+              </span>
+            </div>
+          )}
           {kpis.map((k) =>
             k.cities || k.routes || k.storage || k.hubs || k.teams || k.baselineKey || k.dupes ? (
               <div key={k.label} className={styles.kpi} style={{ "--kpi": k.color, overflow: "visible" } as CSSProperties}>
@@ -1712,7 +1725,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                     {k.hint && <span className={styles.kpiHint}>{k.hint}</span>}
                   </Link>
                   {k.defn && (
-                    <span style={{ display: "block", fontSize: "0.76rem", color: "#94a3b8", fontStyle: "italic", marginTop: 2 }}>{k.defn}</span>
+                    <span style={{ display: "block", fontSize: "0.76rem", color: "var(--muted-text)", fontStyle: "italic", marginTop: 2 }}>{k.defn}</span>
                   )}
                   {k.cities && k.cities.length > 0 && (
                     <details className="kpi-city" name="kpi-dropdown">
@@ -1723,7 +1736,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             <span>{c.city}</span>
                             <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                               <b>{n(c.count)}</b>
-                              <span style={{ minWidth: 38, textAlign: "right", color: "#64748b", fontSize: "0.8rem" }}>{c.pct}%</span>
+                              <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.8rem" }}>{c.pct}%</span>
                             </span>
                           </Link>
                         ))}
@@ -1739,7 +1752,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             <span>{r.label}</span>
                             <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                               <b>{n(r.count)}</b>
-                              <span style={{ minWidth: 38, textAlign: "right", color: "#64748b", fontSize: "0.8rem" }}>{r.pct}%</span>
+                              <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.8rem" }}>{r.pct}%</span>
                             </span>
                           </Link>
                         ))}
@@ -1755,7 +1768,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             <span>{st.storage}</span>
                             <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                               <b>{n(st.count)}</b>
-                              <span style={{ minWidth: 38, textAlign: "right", color: "#64748b", fontSize: "0.8rem" }}>{st.pct}%</span>
+                              <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.8rem" }}>{st.pct}%</span>
                             </span>
                           </Link>
                         ))}
@@ -1766,7 +1779,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             gap: 16,
                             padding: "6px 8px",
                             marginTop: 4,
-                            borderTop: "1px solid #e2e8f0",
+                            borderTop: "1px solid var(--rule)",
                             fontWeight: 700,
                           }}
                         >
@@ -1786,9 +1799,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                         marginTop: 10,
                         padding: "8px 10px",
                         maxWidth: 220,
-                        border: "1px solid #dbe2ea",
+                        border: "1px solid var(--rule)",
                         borderRadius: 10,
-                        background: "linear-gradient(180deg,#f8fafc,#f1f5f9)",
+                        background: "linear-gradient(180deg,var(--soft-bg),var(--soft-bg))",
                       }}
                     >
                       <input type="hidden" name="back" value={`/dashboard?${new URLSearchParams(keepParams)}`} />
@@ -1799,7 +1812,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                           gap: 5,
                           fontSize: "0.68rem",
                           fontWeight: 700,
-                          color: "#64748b",
+                          color: "var(--muted-text)",
                         }}
                       >
                         <span
@@ -1807,7 +1820,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             width: 6,
                             height: 6,
                             borderRadius: "50%",
-                            background: k.storageOverrideValue ? "#1d4ed8" : "#cbd5e1",
+                            background: k.storageOverrideValue ? "var(--link-text)" : "var(--edge)",
                             display: "inline-block",
                             flexShrink: 0,
                           }}
@@ -1816,25 +1829,25 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                       </span>
                       <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
                         <label style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                          <span style={{ fontSize: "0.68rem", color: "#94a3b8" }}>256 GB</span>
+                          <span style={{ fontSize: "0.68rem", color: "var(--muted-text)" }}>256 GB</span>
                           <input
                             type="number"
                             name="gb256"
                             min={0}
                             placeholder="0"
                             defaultValue={k.storageOverrideValue?.gb256 ?? ""}
-                            style={{ width: 72, fontSize: "0.82rem", padding: "5px 8px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff" }}
+                            style={{ width: 72, fontSize: "0.82rem", padding: "5px 8px", borderRadius: 6, border: "1px solid var(--edge)", background: "var(--background)" }}
                           />
                         </label>
                         <label style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                          <span style={{ fontSize: "0.68rem", color: "#94a3b8" }}>512 GB</span>
+                          <span style={{ fontSize: "0.68rem", color: "var(--muted-text)" }}>512 GB</span>
                           <input
                             type="number"
                             name="gb512"
                             min={0}
                             placeholder="0"
                             defaultValue={k.storageOverrideValue?.gb512 ?? ""}
-                            style={{ width: 72, fontSize: "0.82rem", padding: "5px 8px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff" }}
+                            style={{ width: 72, fontSize: "0.82rem", padding: "5px 8px", borderRadius: 6, border: "1px solid var(--edge)", background: "var(--background)" }}
                           />
                         </label>
                         <button
@@ -1844,9 +1857,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             fontWeight: 600,
                             padding: "6px 16px",
                             borderRadius: 6,
-                            border: "1px solid #1e293b",
-                            background: "#1e293b",
-                            color: "#fff",
+                            border: "1px solid var(--edge)",
+                            background: "var(--btn-bg)",
+                            color: "var(--btn-text)",
                             cursor: "pointer",
                           }}
                         >
@@ -1865,9 +1878,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                         marginTop: 10,
                         padding: "8px 10px",
                         maxWidth: 220,
-                        border: "1px solid #dbe2ea",
+                        border: "1px solid var(--rule)",
                         borderRadius: 10,
-                        background: "linear-gradient(180deg,#f8fafc,#f1f5f9)",
+                        background: "linear-gradient(180deg,var(--soft-bg),var(--soft-bg))",
                       }}
                     >
                       <input type="hidden" name="back" value={`/dashboard?${new URLSearchParams(keepParams)}`} />
@@ -1878,7 +1891,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                           gap: 5,
                           fontSize: "0.68rem",
                           fontWeight: 700,
-                          color: "#64748b",
+                          color: "var(--muted-text)",
                         }}
                       >
                         <span
@@ -1886,7 +1899,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             width: 6,
                             height: 6,
                             borderRadius: "50%",
-                            background: k.baselineValue !== undefined ? "#1d4ed8" : "#cbd5e1",
+                            background: k.baselineValue !== undefined ? "var(--link-text)" : "var(--edge)",
                             display: "inline-block",
                             flexShrink: 0,
                           }}
@@ -1895,14 +1908,14 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                       </span>
                       <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
                         <label style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                          <span style={{ fontSize: "0.68rem", color: "#94a3b8" }}>Already retired</span>
+                          <span style={{ fontSize: "0.68rem", color: "var(--muted-text)" }}>Already retired</span>
                           <input
                             type="number"
                             name="count"
                             min={0}
                             placeholder="0"
                             defaultValue={k.baselineValue ?? ""}
-                            style={{ width: 72, fontSize: "0.82rem", padding: "5px 8px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff" }}
+                            style={{ width: 72, fontSize: "0.82rem", padding: "5px 8px", borderRadius: 6, border: "1px solid var(--edge)", background: "var(--background)" }}
                           />
                         </label>
                         <button
@@ -1912,9 +1925,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             fontWeight: 600,
                             padding: "6px 16px",
                             borderRadius: 6,
-                            border: "1px solid #1e293b",
-                            background: "#1e293b",
-                            color: "#fff",
+                            border: "1px solid var(--edge)",
+                            background: "var(--btn-bg)",
+                            color: "var(--btn-text)",
                             cursor: "pointer",
                           }}
                         >
@@ -1932,7 +1945,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             <span>{dd.label}</span>
                             <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                               <b>{n(dd.count)}</b>
-                              <span style={{ minWidth: 38, textAlign: "right", color: "#64748b", fontSize: "0.8rem" }}>{dd.pct}%</span>
+                              <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.8rem" }}>{dd.pct}%</span>
                             </span>
                           </Link>
                         ))}
@@ -1948,7 +1961,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                             <span>{h.hub}</span>
                             <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                               <b>{n(h.count)}</b>
-                              <span style={{ minWidth: 38, textAlign: "right", color: "#64748b", fontSize: "0.8rem" }}>{h.pct}%</span>
+                              <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.8rem" }}>{h.pct}%</span>
                             </span>
                           </Link>
                         ))}
@@ -1965,15 +1978,15 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                               <span>{t.label}</span>
                               <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                                 <b>{n(t.count)}</b>
-                                <span style={{ minWidth: 38, textAlign: "right", color: "#64748b", fontSize: "0.8rem" }}>{t.pct}%</span>
+                                <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.8rem" }}>{t.pct}%</span>
                               </span>
                             </Link>
                             {t.cardColor.map((cc) => (
-                              <Link key={cc.color} href={cc.href} style={{ paddingLeft: 24, color: "#64748b" }}>
+                              <Link key={cc.color} href={cc.href} style={{ paddingLeft: 24, color: "var(--muted-text)" }}>
                                 <span>{cc.color}</span>
                                 <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                                   <b style={{ fontWeight: 500 }}>{n(cc.count)}</b>
-                                  <span style={{ minWidth: 38, textAlign: "right", color: "#94a3b8", fontSize: "0.78rem" }}>{cc.pct}%</span>
+                                  <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.78rem" }}>{cc.pct}%</span>
                                 </span>
                               </Link>
                             ))}
@@ -1981,12 +1994,12 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                               <Link
                                 key={cs.storage}
                                 href={cs.href}
-                                style={{ paddingLeft: 24, color: "#64748b", ...(idx === 0 && { borderTop: "1px solid #e2e8f0", marginTop: 4, paddingTop: 6 }) }}
+                                style={{ paddingLeft: 24, color: "var(--muted-text)", ...(idx === 0 && { borderTop: "1px solid var(--rule)", marginTop: 4, paddingTop: 6 }) }}
                               >
                                 <span>{cs.storage === "Unknown" ? "Size not set" : cs.storage}</span>
                                 <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
                                   <b style={{ fontWeight: 500 }}>{n(cs.count)}</b>
-                                  <span style={{ minWidth: 38, textAlign: "right", color: "#94a3b8", fontSize: "0.78rem" }}>{cs.pct}%</span>
+                                  <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.78rem" }}>{cs.pct}%</span>
                                 </span>
                               </Link>
                             ))}
@@ -2050,9 +2063,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                         style={{
                           padding: "6px 14px",
                           borderRadius: 999,
-                          border: "1px solid #cbd5e1",
-                          background: on ? "#1e293b" : "#ffffff",
-                          color: on ? "#ffffff" : "#334155",
+                          border: "1px solid var(--edge)",
+                          background: on ? "var(--btn-bg)" : "var(--background)",
+                          color: on ? "var(--btn-text)" : "var(--secondary)",
                           textDecoration: "none",
                           fontWeight: on ? 700 : 500,
                           fontSize: "0.9rem",
@@ -2210,12 +2223,12 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
               <section className={styles.card} aria-label="Power bank history" id="pb-history">
                 <h2>Power bank history</h2>
                 <p className={styles.muted}>Pick a power bank to see its full history right here.</p>
-                <form method="get" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "8px 0" }}>
+                <FilterForm style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "8px 0" }}>
                   <input type="hidden" name="type" value="power_bank" />
                   <select
                     name="pb"
                     defaultValue={selectedId}
-                    style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #cbd5e1", minWidth: 220 }}
+                    style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid var(--edge)", minWidth: 220 }}
                   >
                     <option value="">Choose a power bank…</option>
                     {pbItems
@@ -2235,7 +2248,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                       Clear
                     </Link>
                   )}
-                </form>
+                </FilterForm>
 
                 {selectedId && !selected && <p className={styles.error}>That power bank wasn&apos;t found.</p>}
 
@@ -2423,7 +2436,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                       const forItem = r.items.length === 1 ? r.items[0]?.id : (existing?.item_id ?? r.items[0]?.id);
                       const showInline = distinctNotes.size <= 1;
                       return (
-                      <tr key={r.key} style={r.key === detailKey ? { background: "#eff6ff" } : undefined}>
+                      <tr key={r.key} style={r.key === detailKey ? { background: "var(--selected-bg)" } : undefined}>
                         <td>{r.type}</td>
                         <td style={{ whiteSpace: "normal" }}>
                           <Link href={detailHref(r.key)} title="Show only these delayed items">
@@ -2485,9 +2498,9 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                         </td>
                         <td>
                           {actionTaken ? (
-                            <span style={{ color: "#16a34a", fontWeight: 600 }}>Action taken</span>
+                            <span style={{ color: "var(--ok-text)", fontWeight: 600 }}>Action taken</span>
                           ) : (
-                            <span style={{ color: "#dc2626", fontWeight: 600 }}>Action pending</span>
+                            <span style={{ color: "var(--error-text)", fontWeight: 600 }}>Action pending</span>
                           )}
                         </td>
                       </tr>
@@ -2602,7 +2615,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                                         style={{
                                           padding: "4px 10px",
                                           fontSize: "0.85rem",
-                                          color: "#dc2626",
+                                          color: "var(--error-text)",
                                           border: "1px solid var(--border)",
                                           borderRadius: 6,
                                           background: "var(--surface-1)",
@@ -2674,7 +2687,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                                 style={{
                                   padding: "3px 8px",
                                   fontSize: "0.78rem",
-                                  color: "#dc2626",
+                                  color: "var(--error-text)",
                                   border: "1px solid var(--border)",
                                   borderRadius: 6,
                                   background: "var(--surface-1)",

@@ -26,6 +26,7 @@ import type {
 import { countRows, foUseRows, itemTypeOf, latestRows, matchEvents, receiptRows } from "./event-query";
 import { fieldLeaderboard } from "../rig-metrics";
 import { matchScan, mobileAliases, scanIndex } from "../scan";
+import { isDemoRigId } from "../rsm";
 import { eventTime } from "../time";
 
 // An item's type. Older rows without a type are SD cards. This was missing "power_bank" — every power
@@ -66,6 +67,24 @@ export class Store {
   forTypes(types: readonly string[]): Store {
     const all = types.includes("sd_card") && types.includes("rig") && types.includes("mobile");
     return all && !this.types ? this : new Store(this.backend, new Set(types));
+  }
+
+  /** One inventory snapshot: permitted rows plus only the global count of hidden demo rigs. */
+  async inventoryWithDemoCount() {
+    const types = this.types;
+    if (!this.backend.itemsWithHiddenDemoCount || (types && !types.has("rig"))) {
+      return { items: await this.list("items"), hidden: 0 };
+    }
+    const { visible, hidden } = await this.backend.itemsWithHiddenDemoCount();
+    const items = (types ? visible.filter((r) => types.has(typeOf(r))) : visible) as unknown as Item[];
+    return { items, hidden };
+  }
+
+  async rigFleet() {
+    const { items: visible, hidden } = await this.inventoryWithDemoCount();
+    const items = visible.filter((i) => i.item_type === "rig");
+    const shown = new Set(items.filter((i) => isDemoRigId(i.item_id)).map((i) => i.item_id));
+    return { items, hidden, demos: shown.size + hidden };
   }
 
   init() {

@@ -24,11 +24,11 @@ import {
   type CheckIn,
   type PhotoStep,
 } from "@/lib/ifo-trip";
-import { addCheckIn, addMoreReceipts, airportPosition, cancelWithReturn, getTrip, hubPosition, insertReturn, insertTrip, roadMinutes, setItemPhoto, updateTrip } from "@/lib/ifo-trip-store";
+import { addCheckIn, addMoreReceipts, airportPosition, cancelWithReturn, getTrip, hubPosition, insertReturn, insertTrip, saveTripPlan, roadMinutes, setItemPhoto, updateTrip } from "@/lib/ifo-trip-store";
 import { MAX_TOTAL_BYTES, saveOneFile } from "@/lib/report-files";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
-import { imCity } from "./city";
+import { hubCities, imCity } from "./city";
 
 const field = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
 const go = (path: string, q: Record<string, string>): never => redirect(`${path}?${new URLSearchParams(q)}`);
@@ -51,30 +51,62 @@ async function requireIfoDesk() {
 
 /** IFO DESK: a new trip for an IFO with fixed item counts. */
 export async function createTrip(fd: FormData) {
+  return savePlan(fd);
+}
+
+export async function editTrip(id: string, version: string, fd: FormData) {
+  if (typeof id !== "string" || !/^trip-[a-f0-9]{8}$/.test(id) || typeof version !== "string")
+    return go("/ifo-trips", { error: "Invalid trip." });
+  return savePlan(fd, { id, version });
+}
+
+async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
   const user = await requireIfoDesk();
   const page = "/ifo-trips";
+  const fail = (error: string) => go(page, edit ? { error, edit: edit.id } : { error });
   const people = await getStore().list("people");
   const ifo = people.find((p) => p.person_id === field(fd, "ifo") && p.role === "ifo" && p.active !== "false");
-  if (!ifo) go(page, { error: "Pick the IFO." });
+  if (!ifo) fail("Pick the IFO.");
   const from = field(fd, "from");
   const to = field(fd, "to");
   const date = field(fd, "date");
   const time = field(fd, "time");
-  if (!from || !to) go(page, { error: "Pick both cities." });
-  if (from.toLowerCase() === to.toLowerCase()) go(page, { error: "The two cities must be different." });
-  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) go(page, { error: "Pick the travel date." });
-  if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)) go(page, { error: "Pick the timing." });
+  if (!from || !to) fail("Pick both cities.");
+  if (from.toLowerCase() === to.toLowerCase()) fail("The two cities must be different.");
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) fail("Pick the travel date.");
+  if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)) fail("Pick the timing.");
   // Only a moment later than now (user 2026-12-21).
   const nowLocal = istTimestamp().slice(0, 16);
-  if (`${date}T${time}` <= nowLocal) go(page, { error: "The travel date and time must be later than now." });
+  if (`${date}T${time}` <= nowLocal) fail("The travel date and time must be later than now.");
   let items;
   try {
     items = cleanCounts((k) => fd.get(`n_${k}`));
   } catch (e) {
-    return go(page, { error: (e as Error).message });
+    return fail((e as Error).message);
   }
-  if (!Object.keys(items).length) go(page, { error: "Enter how many of at least one item." });
+  if (!Object.keys(items).length) fail("Enter how many of at least one item.");
   const mode = field(fd, "mode") === "cab" ? "cab" : "flight";
+
+  if (edit) {
+    const cities = await hubCities();
+    if (!cities.includes(from) || !cities.includes(to) || sameCity(from, to)) return fail("Choose two different active hub cities.");
+    const day = new Date(`${date}T00:00:00Z`);
+    if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) return fail("Choose a valid date.");
+    if (!["flight", "cab"].includes(field(fd, "mode"))) return fail("Choose flight or cab.");
+    let error;
+    try {
+      error = await saveTripPlan(edit.id, edit.version, {
+        ifo_id: ifo!.person_id, ifo_name: ifo!.name, from_city: from, to_city: to,
+        travel_date: date, travel_time: time, items, mode,
+      });
+    } catch {
+      console.error("[ifo-trips] edit failed", { tripId: edit.id });
+      return fail("Could not save the trip. Refresh and try again.");
+    }
+    if (error) return fail(error);
+    for (const path of [page, "/ifo-trip", "/ifo-trips/arrivals"]) revalidatePath(path);
+    return go(page, { ok: `Trip updated for ${ifo!.name}: ${from} → ${to}, ${date} at ${time} IST.` });
+  }
 
   // Return to the starting city (user 2026-12-21): its own trip with the same steps. Blank return counts = the same items.
   let back;
@@ -138,7 +170,7 @@ export async function addReturn(fd: FormData) {
   if (!Object.keys(items).length) go(page, { error: "Return: enter how many of at least one item." });
   // Going by cab → back by cab (user 2026-12-21).
   const mode = modeOf(going) === "cab" || field(fd, "ret_mode") === "cab" ? "cab" : "flight";
-  const id = await insertReturn(going.trip_id, {
+  const id = await insertReturn(going, {
     from_city: going.to_city,
     to_city: going.from_city,
     travel_date: rDate,
@@ -183,9 +215,9 @@ export async function uploadItemPhoto(fd: FormData) {
   } catch (e) {
     return go("/ifo-trip", { error: (e as Error).message });
   }
-  const ok = await setItemPhoto(trip.trip_id, key, { url: saved.url, name: saved.name, at: istTimestamp() });
+  const ok = await setItemPhoto(trip, key, { url: saved.url, name: saved.name, at: istTimestamp() });
   revalidatePath("/ifo-trip");
-  go("/ifo-trip", ok ? { ok: "Photo saved." } : { error: "The receipt is already uploaded, so the item photos are locked." });
+  go("/ifo-trip", ok ? { ok: "Photo saved." } : { error: "The trip changed or photos are locked. Refresh before trying again." });
 }
 
 /** The PDFs picked in a receipt form (one or more), checked before any is stored. */

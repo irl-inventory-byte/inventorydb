@@ -55,7 +55,7 @@ function refreshPeoplePages() {
   revalidatePath("/inventory");
   revalidatePath("/handover/send");
   revalidatePath("/handover/receive");
-  // The "Demo rig manager" tick decides the home tile and the Demo rigs page.
+  // Refresh displayed People names, not demo rig permissions.
   revalidatePath("/");
   revalidatePath("/demo-rigs");
 }

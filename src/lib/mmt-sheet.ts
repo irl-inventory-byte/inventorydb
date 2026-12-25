@@ -56,8 +56,11 @@ async function fetchSheet(): Promise<MmtSheet> {
   }
 }
 
-let cache: MmtSheet | undefined;
-let inFlight: Promise<MmtSheet> | undefined;
+// Instrumentation and the route can be bundled separately in production.
+const shared = globalThis as typeof globalThis & {
+  __inventoryMmt?: { cache?: MmtSheet; inFlight?: Promise<MmtSheet> };
+};
+const state = shared.__inventoryMmt ??= {};
 
 /**
  * The MMT bookings, read at most once a minute. If a read fails, the last good copy is kept (with the error).
@@ -65,14 +68,15 @@ let inFlight: Promise<MmtSheet> | undefined;
  * Google read took up to ~2.5 s), so only the very first visit after a restart waits for Google.
  */
 export async function readMmtSheet(): Promise<MmtSheet> {
+  const { cache } = state;
   if (cache && Date.now() - cache.readAt < TTL_MS) return cache;
-  inFlight ??= fetchSheet()
+  const inFlight = state.inFlight ??= fetchSheet()
     .then((d) => {
-      if (!d.error) cache = d;
+      if (!d.error) state.cache = d;
       return d;
     })
     .finally(() => {
-      inFlight = undefined;
+      delete state.inFlight;
     });
   if (cache) {
     inFlight.catch(() => undefined);

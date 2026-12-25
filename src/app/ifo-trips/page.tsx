@@ -5,6 +5,8 @@ import {
   MODE_LABEL,
   TRIP_ITEMS,
   canManageIfoTrips,
+  canEditTrip,
+  planKey,
   hoursText,
   ifoTurns,
   modeOf,
@@ -19,7 +21,7 @@ import { formatIst, istTimestamp } from "@/lib/time";
 import BackLink from "../BackLink";
 import styles from "../dashboard/dashboard.module.css";
 import { Chip } from "../demo-rigs/chips";
-import { addReturn, cancelTrip, createTrip } from "./actions";
+import { addReturn, cancelTrip, createTrip, editTrip } from "./actions";
 import TripFiles from "./TripFiles";
 import WhenInputs from "./WhenInputs";
 import ReturnMode from "./ReturnMode";
@@ -36,14 +38,18 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const [people, cities, trips, forTurns] = await Promise.all([getStore().list("people"), hubCities(), listTrips(), activeTripsForTurns()]);
   const ifos = people.filter((p) => p.role === "ifo" && p.active !== "false").sort((a, b) => a.name.localeCompare(b.name));
-  const turns = ifoTurns(ifos, forTurns, Date.now());
-  const picked = one(sp.ifo);
+  const now = istTimestamp();
+  const turns = ifoTurns(ifos, forTurns, Date.parse(now));
+  const editId = one(sp.edit);
+  const edit = editId ? trips.find((tr) => tr.trip_id === editId && canEditTrip(tr)) : undefined;
+  const going = edit?.return_of ? trips.find((tr) => tr.trip_id === edit.return_of) : undefined;
+  const picked = edit?.ifo_id ?? one(sp.ifo);
   const pickedId = ifos.some((p) => p.person_id === picked) ? picked! : "";
-  const today = istTimestamp().slice(0, 10);
+  const today = now.slice(0, 10);
   // Going trips that already have a (not cancelled) return: no "Add return" button.
   const withReturn = new Set(trips.filter((x) => x.return_of && !x.cancel_at).map((x) => x.return_of));
   const ok = one(sp.ok);
-  const error = one(sp.error);
+  const error = one(sp.error) || (editId && !edit ? "This trip is unavailable or no longer editable." : "");
 
   return (
     <div className={styles.root}>
@@ -113,12 +119,18 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
           )}
         </div>
 
-        <h2 id="create" style={{ marginTop: 24 }}>Create a trip</h2>
-        <form key={pickedId} className={styles.card} action={createTrip} style={{ marginTop: 8 }}>
+        <h2 id="create" style={{ marginTop: 24 }}>{edit ? edit.return_of ? "Edit return trip" : "Edit trip" : "Create a trip"}</h2>
+        <form key={edit ? `${edit.trip_id}:${planKey(edit)}` : pickedId} className={styles.card} action={edit ? editTrip.bind(null, edit.trip_id, planKey(edit)) : createTrip} style={{ marginTop: 8 }}>
+          {edit && <p className={styles.muted}>
+            <strong>{edit.ifo_name}</strong> · {edit.from_city} → {edit.to_city}
+            {edit.return_of ? " · The IFO and cities follow the going trip." : withReturn.has(edit.trip_id) ?
+              " · Changes to the IFO and cities also update the return. Going by cab sets the return to cab. Edit return timing and counts separately." : ""}
+          </p>}
           <div className={t.form}>
             <label className={t.label}>
               IFO
-              <select className={t.input} name="ifo" required defaultValue={pickedId}>
+              {edit?.return_of && <input type="hidden" name="ifo" value={edit.ifo_id} />}
+              <select disabled={!!edit?.return_of} className={t.input} name="ifo" required defaultValue={pickedId}>
                 <option value="" disabled>
                   Pick the IFO
                 </option>
@@ -131,7 +143,8 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
             </label>
             <label className={t.label}>
               From (hub city)
-              <select className={t.input} name="from" required defaultValue={cities.find((c) => /bang|beng/i.test(c)) ?? ""}>
+              {edit?.return_of && <input type="hidden" name="from" value={edit.from_city} />}
+              <select disabled={!!edit?.return_of} className={t.input} name="from" required defaultValue={edit?.from_city ?? cities.find((c) => /bang|beng/i.test(c)) ?? ""}>
                 <option value="" disabled>
                   Pick a city
                 </option>
@@ -142,7 +155,8 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
             </label>
             <label className={t.label}>
               Going to (city)
-              <select className={t.input} name="to" required defaultValue="">
+              {edit?.return_of && <input type="hidden" name="to" value={edit.to_city} />}
+              <select disabled={!!edit?.return_of} className={t.input} name="to" required defaultValue={edit?.to_city ?? ""}>
                 <option value="" disabled>
                   Pick a city
                 </option>
@@ -151,11 +165,11 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                 ))}
               </select>
             </label>
-            <WhenInputs dateName="date" timeName="time" dateLabel="Travel date" timeLabel="Timing (leave the hub at)" required defaultDate={today} />
+            <WhenInputs dateName="date" timeName="time" dateLabel="Travel date" timeLabel="Timing (leave the hub at)" required defaultDate={edit?.travel_date ?? today} defaultTime={edit?.travel_time} />
             <label className={t.label}>
               Travel by
-              <select className={t.input} name="mode" defaultValue="flight">
-                <option value="flight">Flight (cab to airport, flight, cab to hub)</option>
+              <select className={t.input} name="mode" defaultValue={edit ? modeOf(edit) : "flight"}>
+                {going?.mode !== "cab" && <option value="flight">Flight (cab to airport, flight, cab to hub)</option>}
                 <option value="cab">Cab only (hub to hub by road)</option>
               </select>
             </label>
@@ -173,13 +187,13 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                 <tr key={k}>
                   <td>{l}</td>
                   <td>
-                    <input className={`${t.input} ${t.num}`} type="number" name={`n_${k}`} min={0} max={999} step={1} placeholder="0" aria-label={l} />
+                    <input className={`${t.input} ${t.num}`} type="number" name={`n_${k}`} defaultValue={edit?.items[k]} min={0} max={999} step={1} placeholder="0" aria-label={l} />
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <div className={t.returnBox}>
+          {!edit && <div className={t.returnBox}>
             <label className={t.returnTick}>
               <input type="checkbox" name="ret" /> Add the return trip (back to the starting city, usually Bangalore)
             </label>
@@ -208,16 +222,18 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
               </tbody>
             </table>
             <p className={t.rule}>Leave all return counts empty to use the same items as going. Only saved when the box above is ticked.</p>
-          </div>
-          <div style={{ marginTop: 12 }}>
+          </div>}
+          <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
             <button className={t.primary} type="submit">
-              Create trip
+              {edit ? "Save changes" : "Create trip"}
             </button>
+            {edit && <Link href="/ifo-trips#trips" className={t.light}>Discard changes</Link>}
           </div>
         </form>
 
-        <h2 style={{ marginTop: 24 }}>All IFO trips ({trips.length})</h2>
+        <h2 id="trips" style={{ marginTop: 24 }}>All IFO trips ({trips.length})</h2>
         <div className={styles.card} style={{ marginTop: 8 }}>
+          <p className={styles.muted}>You can edit a trip until the first photo, receipt or check-in.</p>
           {trips.length === 0 ? (
             <p className={styles.muted}>No trips yet.</p>
           ) : (
@@ -261,6 +277,11 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                           <span className={styles.muted}> · {tr.created_by}</span>
                         </td>
                         <td>
+                          {canEditTrip(tr) && (
+                            <Link prefetch={false} href={`/ifo-trips?edit=${encodeURIComponent(tr.trip_id)}#create`}
+                              className={t.light} style={{ display: "inline-block", marginBottom: 6 }}
+                              aria-label={`Edit trip for ${tr.ifo_name} on ${tr.travel_date}`}>Edit</Link>
+                          )}
                           {!tr.return_of && !tr.cancel_at && !withReturn.has(tr.trip_id) && (
                             <details className={t.addReturn}>
                               <summary className={t.light}>Add return</summary>

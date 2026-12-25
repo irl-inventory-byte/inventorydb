@@ -39,7 +39,7 @@
 }
 
 .card {
-  border: 1px solid #d9d9d9;
+  border: 1px solid var(--rule);
   border-radius: 10px;
   padding: 12px 14px;
   background: var(--soft-bg);
@@ -65,7 +65,7 @@
 }
 
 .box {
-  border: 1px solid #d9d9d9;
+  border: 1px solid var(--rule);
   border-radius: 10px;
   padding: 12px 14px;
   display: grid;
@@ -96,7 +96,7 @@
 .form select {
   width: 100%;
   padding: 7px 9px;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--edge);
   border-radius: 6px;
   font-weight: 400;
   font: inherit;
@@ -112,7 +112,7 @@
 .btn {
   padding: 8px 16px;
   border-radius: 6px;
-  border: 1px solid #222;
+  border: 1px solid var(--edge);
   background: var(--btn-bg);
   color: var(--btn-text);
   font-weight: 600;
@@ -128,7 +128,7 @@
 
 .scroll {
   overflow-x: auto;
-  border: 1px solid #e3e3e3;
+  border: 1px solid var(--rule);
   border-radius: 8px;
 }
 
@@ -143,7 +143,7 @@
 .table td {
   text-align: left;
   padding: 6px 8px;
-  border-bottom: 1px solid #e3e3e3;
+  border-bottom: 1px solid var(--rule);
 }
 
 .table th {
@@ -169,7 +169,7 @@
 .paste {
   width: 100%;
   padding: 8px;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--edge);
   border-radius: 6px;
   font-family: var(--font-geist-mono, monospace);
   font-size: 0.8rem;

@@ -51,7 +51,25 @@ const squash = (s: string) => s.toLowerCase().replace(/\(.*?\)/g, "").replace(/[
  * name starts with it or contains it as whole words, only when they all have one role. Unknown names add nothing.
  */
 export function travellerRoles(cell: string, people: { name: string; role: string; active?: string }[]): string[] {
-  const active = people.filter((p) => String(p.active ?? "").toLowerCase() !== "false").map((p) => ({ n: squash(p.name), role: p.role }));
+  return matchTraveller(cell, travellerIndex(people));
+}
+
+// One roster per report, not a new normalised roster for every spelling in the sheet.
+function travellerIndex(people: { name: string; role: string; active?: string }[]) {
+  const exact = new Map<string, Set<string>>();
+  const active = [];
+  for (const p of people) {
+    if (String(p.active ?? "").toLowerCase() === "false") continue;
+    const n = squash(p.name);
+    const flat = n.replace(/ /g, "");
+    active.push({ flat, words: ` ${n} `, role: p.role });
+    if (!exact.has(flat)) exact.set(flat, new Set());
+    exact.get(flat)!.add(p.role);
+  }
+  return { active, exact };
+}
+
+function matchTraveller(cell: string, { active, exact }: ReturnType<typeof travellerIndex>): string[] {
   const out = new Set<string>();
   for (const part of cell.split(/[,&\/;+]| and /i)) {
     const tagged = /\(([^)]*)\)/.exec(part);
@@ -63,9 +81,9 @@ export function travellerRoles(cell: string, people: { name: string; role: strin
     const q = squash(part);
     if (!q) continue;
     const flat = q.replace(/ /g, "");
-    let hits = active.filter((p) => p.n.replace(/ /g, "") === flat);
-    if (!hits.length) hits = active.filter((p) => p.n.replace(/ /g, "").startsWith(flat) || ` ${p.n} `.includes(` ${q} `));
-    const roles = new Set(hits.map((p) => p.role));
+    const roles = exact.get(flat) ?? new Set(active
+      .filter((p) => p.flat.startsWith(flat) || p.words.includes(` ${q} `))
+      .map((p) => p.role));
     if (roles.size === 1) out.add([...roles][0]);
   }
   return [...out];
@@ -73,10 +91,11 @@ export function travellerRoles(cell: string, people: { name: string; role: strin
 
 /** Rows with roles filled in from Manage people where the sheet gave none. New objects; the input is not changed. */
 export function withRoles(rows: MmtRow[], people: { name: string; role: string; active?: string }[]): MmtRow[] {
+  const index = travellerIndex(people);
   const memo = new Map<string, string[]>();
   return rows.map((r) => {
     if (r.roles.length) return r;
-    if (!memo.has(r.ifo)) memo.set(r.ifo, travellerRoles(r.ifo, people));
+    if (!memo.has(r.ifo)) memo.set(r.ifo, matchTraveller(r.ifo, index));
     return { ...r, roles: memo.get(r.ifo)! };
   });
 }

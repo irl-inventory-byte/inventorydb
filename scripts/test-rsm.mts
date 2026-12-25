@@ -169,7 +169,8 @@ assert.equal(home.items[0].status, "in_stock");
 assert.ok(!canManageDemoRigs({ role: "admin", email: "someadmin@ailabs.instawork.com" }, people), "other admins don't see demo rigs");
 assert.ok(canManageDemoRigs({ role: "admin", email: "MJoshi@ailabs.instawork.com" }, people));
 assert.ok(canManageDemoRigs({ role: "admin", email: "asaikia@ailabs.instawork.com" }, people));
-assert.ok(canManageDemoRigs({ role: "internal", personId: "varun" }, people));
+assert.ok(canManageDemoRigs({ role: "internal", email: "vkamath@instawork.com" }, people));
+assert.ok(!canManageDemoRigs({ role: "internal", email: "other@example.com", personId: "varun" }, people));
 assert.ok(!canManageDemoRigs({ role: "internal", personId: "other-int" }, people));
 assert.ok(!canManageDemoRigs({ role: "rsm", personId: "rsm-rahul" }, people));
 assert.equal(rigState("pending_rsm", "pass"), "rsm_pending");
@@ -191,7 +192,7 @@ assert.ok(isDemoRigManager(ticked, "meera") && isDemoRigManager(ticked, "anil"))
 assert.ok(!isDemoRigManager(ticked, "left"), "an inactive person is never a manager");
 assert.ok(!isDemoRigManager(ticked, undefined) && !isDemoRigManager(ticked, "nobody"));
 assert.deepEqual(demoRigManagers(ticked).map((p) => p.person_id), ["meera", "anil"]);
-assert.ok(canManageDemoRigs({ role: "im", personId: "meera" }, ticked), "a ticked IM may manage demo rigs");
+assert.ok(!canManageDemoRigs({ role: "im", personId: "meera" }, ticked), "a manager tick cannot grant record access");
 assert.deepEqual(demoRigManagers(people.map((p) => ({ ...p, demo_rig_manager: "" }))), [], "nobody ticked: admins only");
 const tctx = (actor: string, role: Role, qc: Record<string, string> = {}) => ({ ...ctx(actor, role, role, qc), people: ticked });
 // Anil (ticked) can send to an RSM; Varun (unticked) can't.

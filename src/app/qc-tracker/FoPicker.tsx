@@ -91,14 +91,14 @@ export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; ini
             listStyle: "none",
             maxHeight: 280,
             overflowY: "auto",
-            background: "#fff",
-            border: "1px solid #cbd5e1",
+            background: "var(--background)",
+            border: "1px solid var(--edge)",
             borderRadius: 8,
             boxShadow: "0 8px 24px rgba(15,23,42,0.12)",
           }}
         >
           {matches.length === 0 ? (
-            <li style={{ padding: "8px 10px", color: "#64748b" }}>No FO matches. Add them in Manage people.</li>
+            <li style={{ padding: "8px 10px", color: "var(--muted-text)" }}>No FO matches. Add them in Manage people.</li>
           ) : (
             matches.map((f, i) => (
               <li
@@ -114,8 +114,8 @@ export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; ini
                   padding: "8px 10px",
                   borderRadius: 6,
                   cursor: "pointer",
-                  background: i === active ? "#1e293b" : chosen?.id === f.id ? "#f1f5f9" : "transparent",
-                  color: i === active ? "#fff" : "#0f172a",
+                  background: i === active ? "var(--btn-bg)" : chosen?.id === f.id ? "var(--soft-bg)" : "transparent",
+                  color: i === active ? "var(--btn-text)" : "var(--foreground)",
                 }}
               >
                 {f.label}

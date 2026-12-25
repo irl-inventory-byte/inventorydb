@@ -152,6 +152,9 @@ export interface TableBackend {
   /** Read all records in a tab. */
   readAll(tab: TabName): Promise<Row[]>;
 
+  /** Dashboard only: normal visible items plus a single number, never hidden item details. */
+  itemsWithHiddenDemoCount?(): Promise<{ visible: Row[]; hidden: number }>;
+
   /**
    * Optional: a cheap change counter per table (any insert, update or delete moves it). A kept copy whose
    * table's counter has not moved since it was read is still current, so it need not be downloaded again.

@@ -12,19 +12,19 @@
 }
 .input {
   padding: 8px 10px;
-  border: 1px solid var(--border, #ccc);
+  border: 1px solid var(--edge);
   border-radius: 8px;
   font: inherit;
   font-size: 14px;
-  background: var(--card, #fff);
+  background: var(--background);
   color: inherit;
 }
 .num {
   width: 110px;
 }
 .primary {
-  background: #222;
-  color: #fff;
+  background: var(--btn-bg);
+  color: var(--btn-text);
   border: 0;
   padding: 9px 16px;
   border-radius: 8px;
@@ -38,7 +38,7 @@
 }
 .light {
   background: transparent;
-  border: 1px solid var(--border, #ccc);
+  border: 1px solid var(--edge);
   padding: 6px 12px;
   border-radius: 8px;
   font: inherit;
@@ -47,15 +47,15 @@
   color: inherit;
 }
 .msgOk {
-  background: #e6f4ea;
-  color: #15803d;
+  background: var(--ok-bg);
+  color: var(--ok-text);
   padding: 10px 12px;
   border-radius: 8px;
   margin: 10px 0;
 }
 .msgErr {
-  background: #fde7e5;
-  color: #b42318;
+  background: var(--error-bg);
+  color: var(--error-text);
   padding: 10px 12px;
   border-radius: 8px;
   margin: 10px 0;
@@ -70,21 +70,21 @@
   font-size: 12px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: #eee;
-  color: #444;
+  background: var(--soft-bg);
+  color: var(--secondary);
 }
 .pillDone {
   composes: pill;
-  background: #e6f4ea;
-  color: #15803d;
+  background: var(--ok-bg);
+  color: var(--ok-text);
 }
 .pillNow {
   composes: pill;
-  background: #222;
-  color: #fff;
+  background: var(--btn-bg);
+  color: var(--btn-text);
 }
 .step {
-  border-left: 3px solid var(--border, #e5e5e5);
+  border-left: 3px solid var(--rule);
   padding-left: 14px;
   margin-bottom: 14px;
 }
@@ -94,7 +94,7 @@
 }
 .stepNow {
   composes: step;
-  border-color: #222;
+  border-color: var(--edge);
 }
 .stepLater {
   composes: step;
@@ -109,8 +109,8 @@
   margin-top: 8px;
   font-weight: 700;
   font-size: 15px;
-  background: #eef4ff;
-  color: #1f3a8a;
+  background: var(--selected-bg);
+  color: var(--link-text);
   padding: 6px 10px;
   border-radius: 8px;
 }
@@ -126,10 +126,10 @@
   height: 72px;
   object-fit: cover;
   border-radius: 8px;
-  border: 1px solid var(--border, #e5e5e5);
+  border: 1px solid var(--rule);
 }
 .warnNote {
-  color: #8a4b00;
+  color: var(--warn-text);
   font-size: 13px;
   margin-top: 6px;
 }
@@ -156,14 +156,14 @@
   display: grid;
   gap: 6px;
   align-content: start;
-  border: 1px dashed #bbb;
+  border: 1px dashed var(--edge);
   border-radius: 10px;
   padding: 10px;
 }
 .photoBoxOk {
   composes: photoBox;
-  border: 1px solid #9bd3a9;
-  background: #f2fbf4;
+  border: 1px solid var(--edge);
+  background: var(--ok-bg);
 }
 .photoForm {
   display: grid;
@@ -175,7 +175,7 @@
 }
 .returnBox {
   margin-top: 12px;
-  border: 1px solid var(--border, #ddd);
+  border: 1px solid var(--rule);
   border-radius: 10px;
   padding: 10px 12px;
   display: grid;
@@ -208,8 +208,8 @@
   display: grid;
   gap: 8px;
   padding: 12px;
-  background: #fff;
-  border: 1px solid var(--border, #ccc);
+  background: var(--background);
+  border: 1px solid var(--edge);
   border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
   text-align: left;
@@ -245,10 +245,10 @@
   height: 180px;
   object-fit: cover;
   border-radius: 8px;
-  border: 1px solid var(--border, #e5e5e5);
+  border: 1px solid var(--rule);
 }
 .nameLink {
   font-weight: 700;
-  color: #1d4ed8;
+  color: var(--link-text);
   text-decoration: underline;
 }

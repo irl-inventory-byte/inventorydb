@@ -340,3 +340,31 @@ export function minutesText(m: number): string {
   const r = Math.max(1, Math.round(m));
   return r >= 60 ? `${Math.floor(r / 60)} h${r % 60 ? ` ${r % 60} min` : ""}` : `${r} min`;
 }
+
+/** Stop desk edits before they could invalidate evidence supplied by an IFO or IM. */
+export function canEditTrip(t: IfoTrip) {
+  return !t.cancel_at && !t.result && !t.received_at && !t.receipt && !t.more_receipts?.length &&
+    !Object.keys(t.photos ?? {}).length && !Object.keys(t.checkins ?? {}).length;
+}
+
+export type TripPlan = Pick<IfoTrip, "ifo_id" | "ifo_name" | "from_city" | "to_city" | "travel_date" | "travel_time" | "mode" | "items">;
+export function planKey(t: TripPlan) {
+  return JSON.stringify([t.ifo_id, t.ifo_name, t.from_city, t.to_city, t.travel_date, t.travel_time, t.mode,
+    ...TRIP_ITEMS.map(([key]) => t.items[key] ?? 0)]);
+}
+
+export function tripEditError(current: IfoTrip, change: TripPlan, related?: IfoTrip): string {
+  if (!canEditTrip(current)) return "This trip has started, finished or been cancelled and can no longer be edited.";
+  const when = (t: TripPlan) => `${t.travel_date}T${t.travel_time}`;
+  if (current.return_of) {
+    if (!related || related.cancel_at || related.trip_id !== current.return_of) return "The going trip is unavailable.";
+    if (change.ifo_id !== related.ifo_id || change.from_city !== related.to_city || change.to_city !== related.from_city)
+      return "Change the IFO or cities on the going trip, not the return.";
+    if (modeOf(related) === "cab" && change.mode !== "cab") return "A cab trip must return by cab.";
+    if (when(change) <= when(related)) return "The return must leave after the going trip.";
+  } else if (related) {
+    if (!canEditTrip(related)) return "The return has already started. This trip is locked.";
+    if (when(change) >= when(related)) return "The going trip must leave before the return. Edit the return timing first.";
+  }
+  return "";
+}

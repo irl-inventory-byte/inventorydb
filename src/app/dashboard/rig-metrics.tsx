@@ -27,8 +27,8 @@ export const HARDWARE_STAY_DAYS = 2; // with the hardware team for more than thi
 export const NO_HARDWARE_DAYS = 2; // no hardware-team event for more than this → listed
 export const NO_ACTIVITY_DAYS = 2; // "Unknown" tile: rigs with no activity for more than this
 
-const GREEN = "#15803D";
-const RED = "#B42318";
+const GREEN = "var(--ok-text)";
+const RED = "var(--error-text)";
 const SCROLL: CSSProperties = { overflow: "auto", maxHeight: 440 };
 const R: CSSProperties = { textAlign: "right" };
 
@@ -299,7 +299,7 @@ export function RigMetrics({
 .qc-date-filters{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin:2px 0 10px}
 .qc-date-filters label{display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--text-secondary)}
 .qc-date-filters input[type=date]{padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);color:var(--text-primary);font:inherit}
-.qc-date-filters button{padding:7px 16px;border-radius:8px;border:1px solid #1e293b;background:#1e293b;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.qc-date-filters button{padding:7px 16px;border-radius:8px;border:1px solid var(--edge);background:var(--btn-bg);color:var(--btn-text);font:inherit;font-weight:600;cursor:pointer}
 `}</style>
         {qcTeam.length === 0 ? (
           <p className={styles.muted}>{qcFrom || qcTo ? "No QC results recorded in this date range." : "No QC results recorded yet."}</p>

@@ -1,6 +1,25 @@
-/* Christmas theme for the home page (user 2026-12-23, "Deep red tiles" sample): same layout, new colours.
-   The colour variables themselves are set inline on the page root (XMAS_VARS), so they win over the
-   light/dark theme rules. */
+/* Keep festive decorations in both modes; scope the palette to the home page. */
+:root[data-theme="light"] .page {
+  background: linear-gradient(#e1f2eb, #f4f8f6) fixed;
+  --text-primary: #12352b;
+  --text-secondary: #36564a;
+  --text-muted: #456455;
+  --border: #b6cec4;
+  --festive-accent: #94401c;
+}
+:root[data-theme="light"] .page h1 { color: var(--text-primary); }
+:root[data-theme="light"] .tile { background: #fff; border-color: var(--border); }
+:root[data-theme="light"] .tile:hover { border-color: var(--festive-accent); }
+:root[data-theme="light"] .icon, :root[data-theme="light"] .greeting { color: var(--festive-accent); }
+:root[data-theme="dark"] .page {
+  --page: #23463a;
+  --surface-1: rgba(16,38,30,.92);
+  --text-primary: #f6ebdf;
+  --text-secondary: #d2e5d9;
+  --text-muted: #bcd2c7;
+  --grid: rgba(255,255,255,.12);
+  --border: rgba(255,255,255,.28);
+}
 .page {
   background: radial-gradient(ellipse at 50% 0%, #2f5a4b 0%, #23463a 50%, #183329 100%) fixed;
   position: relative;

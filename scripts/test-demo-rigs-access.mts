@@ -4,12 +4,7 @@ import { encode } from "@auth/core/jwt";
 import { readXlsx } from "../src/lib/xlsx-read";
 import type { AppUser, Item, Person, Role } from "../src/lib/schema";
 
-// Demo rigs Excel (/api/demo-rigs) is for Admin and ticked demo rig managers only: every RSM's rigs are in it.
-// Calls the real route handler with real Auth.js session cookies (minted the same way as for browser test
-// logins) and the real users / People rows, so a change to the route's order of checks, to how the login's
-// role and linked person are read, or to the manager tick that lets an RSM, an IM or an unticked internal
-// login download it fails here. Only "next/headers" is replaced (scripts/next-request-stub.mjs): outside the
-// Next.js server it has no request to read cookies and headers from.
+// The Excel route must enforce the three-account rule independently of role and manager ticks.
 process.env.STORE = "memory";
 process.env.AUTH_SECRET = "test-demo-rigs-access-secret-not-used-anywhere-else";
 delete process.env.AUTH_URL;
@@ -50,6 +45,9 @@ await store.upsert("people", [
 ]);
 await store.upsert("users", [
   user("admin@example.com", "admin"),
+  user("mjoshi@ailabs.instawork.com", "admin"),
+  user("asaikia@ailabs.instawork.com", "admin"),
+  user("vkamath@instawork.com", "internal", "varun"),
   user("varun@example.com", "internal", "varun"),
   user("ravi@example.com", "internal", "ravi"),
   user("im@example.com", "im", "im-blr"),
@@ -117,9 +115,11 @@ async function expectRefused(who: string, email: string | null, extraCookies?: R
   return res;
 }
 
-// Allowed: Admin and the ticked demo rig manager.
-await expectWorkbook("Admin", "admin@example.com");
-await expectWorkbook("Ticked demo rig manager", "varun@example.com");
+await expectWorkbook("Approved admin", "mjoshi@ailabs.instawork.com");
+await expectWorkbook("Second approved admin", "asaikia@ailabs.instawork.com");
+await expectWorkbook("Approved internal", "vkamath@instawork.com");
+assert.equal((await expectRefused("Other admin", "admin@example.com")).status, 403);
+assert.equal((await expectRefused("Same linked person", "varun@example.com")).status, 403);
 
 // Refused with 403: RSM, IM and an internal login whose person is not ticked.
 for (const [who, email] of [
@@ -137,13 +137,13 @@ assert.equal((await expectRefused("Signed-out visitor", null)).body.toString(), 
 // Choosing a role the login does not have (role cookie) changes nothing.
 assert.equal((await expectRefused("RSM picking admin", "rahul@example.com", { active_role: "admin" })).status, 403);
 
-// The tick is read live: untick Varun and his next download is refused, without signing out.
+// Changing the manager tick cannot grant access.
 await store.upsert("people", [person("varun", "internal", "varun@example.com", "")]);
 await new Promise((r) => setTimeout(r, 0));
 assert.equal((await expectRefused("Manager after unticking", "varun@example.com")).status, 403);
-// Tick Ravi and he can download.
+// A newly ticked person remains restricted.
 await store.upsert("people", [person("ravi", "internal", "ravi@example.com", "true")]);
-await expectWorkbook("Internal login after ticking", "ravi@example.com");
+assert.equal((await expectRefused("Internal login after ticking", "ravi@example.com")).status, 403);
 
 // A deactivated manager is no longer a manager.
 await store.upsert("people", [{ ...person("ravi", "internal", "ravi@example.com", "true"), active: "false" }]);

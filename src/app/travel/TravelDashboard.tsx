@@ -339,7 +339,7 @@ export default function TravelDashboard({
       const url = await toJpeg(shotRef.current, {
         quality: 0.92,
         pixelRatio: 2,
-        backgroundColor: "#e9eef8",
+        backgroundColor: getComputedStyle(document.documentElement).getPropertyValue("--canvas").trim(),
         // The report box is centred with auto margins; in the image that shifts it off the right edge.
         style: { margin: "0" },
         filter: (n) => !(n instanceof HTMLElement && n.dataset.noshot !== undefined),
@@ -499,7 +499,7 @@ export default function TravelDashboard({
               <span className={s.tag}>Selected range</span>
             </div>
             <div className={s.donutBox}>
-              <div className={s.donut} style={{ background: total ? `conic-gradient(${stops.join(",")})` : "#eef1f6" }}>
+              <div className={s.donut} style={{ background: total ? `conic-gradient(${stops.join(",")})` : "var(--soft-bg)" }}>
                 <div className={s.donutHole}>
                   <span>Total spend</span>
                   <b>{rs(total)}</b>

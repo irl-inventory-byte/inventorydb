@@ -120,7 +120,7 @@ function numberText(v: string): string {
 
 // ---- workbook -------------------------------------------------------------------------------------
 
-export function readXlsx(file: Buffer): XlsxSheet[] {
+export function readXlsx(file: Buffer, mapLinks?: (heading: string) => boolean): XlsxSheet[] {
   const zip = unzip(file);
   const get = (path: string) => zip.get(path)?.toString("utf8");
 
@@ -161,9 +161,24 @@ export function readXlsx(file: Buffer): XlsxSheet[] {
     const xml = rid ? get(rels.get(rid) ?? "") : undefined;
     if (!xml) continue;
 
+    const links = new Map<string, string>();
+    if (mapLinks && rid) {
+      const path = rels.get(rid)?.replace(/([^/]+)$/, "_rels/$1.rels");
+      const targets = new Map<string, string>();
+      for (const [tag] of (path ? get(path) ?? "" : "").matchAll(/<Relationship\s[^>]*>/g)) {
+        const id = attr(tag, "Id");
+        if (id) targets.set(id, attr(tag, "Target") ?? "");
+      }
+      for (const [tag] of xml.matchAll(/<hyperlink\s[^>]*>/g)) {
+        const ref = attr(tag, "ref");
+        const link = targets.get(attr(tag, "r:id") ?? "");
+        if (ref && link) links.set(ref, link);
+      }
+    }
     const values: string[][] = [];
     let datesConverted = 0;
     let nextRow = 0;
+    let heading: string[] | undefined;
     for (const row of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
       const r = attr(row[0].slice(0, row[0].indexOf(">") + 1), "r");
       const ri = r ? Number(r) - 1 : nextRow;
@@ -194,10 +209,12 @@ export function readXlsx(file: Buffer): XlsxSheet[] {
           }
         }
         while (cells.length < ci) cells.push("");
-        cells[ci] = text;
+        const link = mapLinks?.(heading?.[ci] ?? "") && (links.get(ref ?? "") || unescape(body.match(/<f\b[^>]*>([^<]*)<\/f>/)?.[1] ?? "").match(/HYPERLINK\(\s*"([^"]+)"/i)?.[1]);
+        cells[ci] = link && /^https:\/\/(?:maps\.app\.goo\.gl|goo\.gl|g\.co|maps\.google\.(?:com|co\.in)|(?:www\.)?google\.(?:com|co\.in)\/maps)\//i.test(link) ? link : text;
       }
       while (values.length < ri) values.push([]);
       values[ri] = cells;
+      if (!heading && cells.some(v => v.trim())) heading = cells;
     }
     sheets.push({ name, values, datesConverted });
   }

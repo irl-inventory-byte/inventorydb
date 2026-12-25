@@ -15,7 +15,7 @@
 }
 .ok {
   margin: 0;
-  color: #1e6b2f;
+  color: var(--ok-text);
 }
 
 .result {
@@ -23,14 +23,14 @@
 }
 .error {
   margin: 0;
-  color: #b3261e;
+  color: var(--error-text);
 }
 
 /* Label on the left, field on the right, like a classic checkout form. Stacks on phones. */
 .form {
   display: grid;
   gap: 18px;
-  border: 1px solid #d9d9d9;
+  border: 1px solid var(--rule);
   border-radius: 10px;
   padding: 20px;
 }
@@ -54,7 +54,7 @@
 .control input[type="date"],
 .textarea {
   padding: 8px 10px;
-  border: 1px solid #c9c9c9;
+  border: 1px solid var(--edge);
   border-radius: 6px;
   font: inherit;
   width: 100%;
@@ -82,13 +82,13 @@
   display: none !important;
 }
 .control .pair select:disabled {
-  color: #888;
-  background: #f5f5f5;
+  color: var(--muted-text);
+  background: var(--soft-bg);
 }
 
 .hint {
   margin: 0;
-  color: #666;
+  color: var(--muted-text);
   font-size: 0.82rem;
 }
 
@@ -101,9 +101,9 @@
 .actions button {
   padding: 9px 22px;
   border-radius: 6px;
-  border: 1px solid #222;
-  background: #222;
-  color: #fff;
+  border: 1px solid var(--edge);
+  background: var(--btn-bg);
+  color: var(--btn-text);
   font-size: 1rem;
   cursor: pointer;
 }
@@ -123,7 +123,7 @@
 
 .muted {
   margin: 0;
-  color: #666;
+  color: var(--muted-text);
   font-size: 0.88rem;
 }
 
@@ -131,7 +131,7 @@
 .receipt {
   display: grid;
   gap: 16px;
-  border: 1px solid #d9d9d9;
+  border: 1px solid var(--rule);
   border-radius: 10px;
   padding: 24px;
 }
@@ -147,7 +147,7 @@
   font-size: 1.3rem;
 }
 .qr {
-  border: 1px solid #e3e3e3;
+  border: 1px solid var(--rule);
   border-radius: 6px;
   flex: none;
 }
@@ -163,7 +163,7 @@
   margin: 0;
 }
 .facts dt {
-  color: #666;
+  color: var(--muted-text);
 }
 .facts dd {
   margin: 0;
@@ -178,15 +178,15 @@
 .table td {
   text-align: left;
   padding: 6px 8px;
-  border-bottom: 1px solid #e3e3e3;
+  border-bottom: 1px solid var(--rule);
 }
 
 .printButton {
   padding: 9px 22px;
   border-radius: 6px;
-  border: 1px solid #222;
-  background: #222;
-  color: #fff;
+  border: 1px solid var(--edge);
+  background: var(--btn-bg);
+  color: var(--btn-text);
   font-size: 1rem;
   cursor: pointer;
 }

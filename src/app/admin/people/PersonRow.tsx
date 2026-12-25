@@ -63,14 +63,14 @@ export default function PersonRow({
         placeholder="Mobile (required)"
         aria-label={`${person.name} mobile number`}
         defaultValue={person.mobile ? formatMobile(person.mobile) : ""}
-        style={person.mobile ? undefined : { borderColor: "#B42318" }}
+        style={person.mobile ? undefined : { borderColor: "var(--error-text)" }}
         onBlur={(e) => e.target.value.replace(/\D/g, "") !== (person.mobile ?? "") && submit()}
       />
       <label>
         <input type="checkbox" name="active" defaultChecked={person.active !== "false"} onChange={submit} /> Active
       </label>
       {canSetDemoManager && (
-        <label title="May send demo rigs to RSMs and open the Demo rigs page; RSMs send rigs back to them">
+        <label title="RSM return contact. Does not grant access to demo rig records.">
           <input
             type="checkbox"
             name="demo_rig_manager"

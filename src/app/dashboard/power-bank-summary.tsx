@@ -27,9 +27,9 @@ function ageOf(raw: string): string {
 }
 
 const AGE_PALETTE: Record<string, { bg: string; border: string; text: string }> = {
-  New: { bg: "#dcfce7", border: "#16a34a", text: "#14532d" },
-  Old: { bg: "#fef3c7", border: "#d97706", text: "#78350f" },
-  "Not set": { bg: "#e2e8f0", border: "#64748b", text: "#334155" },
+  New: { bg: "var(--ok-bg)", border: "#16a34a", text: "var(--ok-text)" },
+  Old: { bg: "var(--warn-bg)", border: "#d97706", text: "var(--warn-text)" },
+  "Not set": { bg: "var(--soft-bg)", border: "#64748b", text: "var(--secondary)" },
 };
 
 interface Tile {
@@ -125,7 +125,7 @@ export function PowerBankSummary({ d, hubParam, items, attentionHref, brokenCoun
   // Fleet tile — removed per request (see the comment above these functions' old spot, further up).
   const fleetDetails: Tile[] = [
     ...(brokenCount > 0
-      ? [{ label: "Broken power banks", count: brokenCount, pct: unusableShare(brokenCount), bg: "#fee2e2", border: "#dc2626", text: "#7f1d1d" }]
+      ? [{ label: "Broken power banks", count: brokenCount, pct: unusableShare(brokenCount), bg: "var(--error-bg)", border: "#dc2626", text: "var(--error-text)" }]
       : []),
     ...(retiredCount > 0
       ? [
@@ -135,9 +135,9 @@ export function PowerBankSummary({ d, hubParam, items, attentionHref, brokenCoun
             label: "Retired power banks",
             count: retiredCount,
             pct: unusableShare(retiredCount),
-            bg: "#fee2e2",
+            bg: "var(--error-bg)",
             border: "#dc2626",
-            text: "#7f1d1d",
+            text: "var(--error-text)",
           },
         ]
       : []),
@@ -228,7 +228,7 @@ export function PowerBankSummary({ d, hubParam, items, attentionHref, brokenCoun
         {cardTop(byKey.fleet)}
 
         {fleetDetails.length > 0 && (
-          <span style={{ display: "block", flexShrink: 0, width: "100%", marginTop: 12, paddingTop: 12, borderTop: "1px solid #cbd5e1", whiteSpace: "normal" }}>
+          <span style={{ display: "block", flexShrink: 0, width: "100%", marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--edge)", whiteSpace: "normal" }}>
             <span style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
               {fleetDetails.map((detail) => (
                 <span
@@ -258,7 +258,7 @@ export function PowerBankSummary({ d, hubParam, items, attentionHref, brokenCoun
         )}
 
         {ageDetails.length > 0 && (
-          <span style={{ display: "block", flexShrink: 0, width: "100%", marginTop: 12, paddingTop: 12, borderTop: "1px solid #cbd5e1", whiteSpace: "normal" }}>
+          <span style={{ display: "block", flexShrink: 0, width: "100%", marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--edge)", whiteSpace: "normal" }}>
             <span style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
               {ageDetails.map((detail) => (
                 <Link
@@ -293,7 +293,7 @@ export function PowerBankSummary({ d, hubParam, items, attentionHref, brokenCoun
       <div style={{ display: "flex", flexDirection: "column", flex: "1 1 320px", alignSelf: "start", height: "fit-content", gap: 14, minWidth: 0 }}>
         <div className={styles.summary} style={{ display: "flex", flexDirection: "column", height: "fit-content", maxHeight: "none", minHeight: 0, minWidth: 0, overflow: "visible" }}>
           {cardTop(byKey.utilization)}
-          <span style={{ display: "block", width: "100%", marginTop: 12, paddingTop: 12, borderTop: "1px solid #cbd5e1", fontSize: 12, lineHeight: 1.5, color: "#334155", whiteSpace: "normal" }}>
+          <span style={{ display: "block", width: "100%", marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--edge)", fontSize: 12, lineHeight: 1.5, color: "var(--secondary)", whiteSpace: "normal" }}>
             <strong>Utilization</strong> = items in use ÷ usable items.
             <br />
             <strong>In use</strong> = out of the hub: with an FO, IFO, rig team or internal person, or sent and not received yet.

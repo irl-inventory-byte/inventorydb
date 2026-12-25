@@ -14,8 +14,8 @@ import { buildXlsx, type Cell, type SheetData } from "@/lib/xlsx";
 export async function buildInventoryStatus(role: Role, now: Date, only?: ItemType): Promise<Buffer> {
   const store = storeForAll(role);
   const types = only ? allowedTypes(role).filter((t) => t === only) : allowedTypes(role);
-  const [items, hubs, people, qcChecks] = await Promise.all([
-    store.list("items"),
+  const [{ items, hidden }, hubs, people, qcChecks] = await Promise.all([
+    store.inventoryWithDemoCount(),
     store.list("hubs"),
     store.list("people"),
     types.includes("rig") ? store.list("qc_checks").catch(() => [] as QcCheck[]) : Promise.resolve([] as QcCheck[]),
@@ -78,7 +78,9 @@ export async function buildInventoryStatus(role: Role, now: Date, only?: ItemTyp
     });
     sheets.push({ name: REPORT_TYPE_LABEL[type] ?? type, header, rows });
     allRows.push(...rows);
-    summary.push([REPORT_TYPE_LABEL[type] ?? type, "All", ofType.length]);
+    const countOnly = type === "rig" ? hidden : 0;
+    summary.push([REPORT_TYPE_LABEL[type] ?? type, "All", ofType.length + countOnly]);
+    if (countOnly) summary.push(["", "Demo rigs (count only)", countOnly]);
     for (const [s, n] of [...byStatus.entries()].sort((a, b) => b[1] - a[1])) summary.push(["", s, n]);
   }
   summary.unshift([`Downloaded ${formatIst(now.toISOString())}`, "", ""]);

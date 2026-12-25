@@ -107,8 +107,8 @@
   display: inline-block;
   padding: 9px 16px;
   border-radius: 8px;
-  background: var(--series-1);
-  color: #fff;
+  background: var(--btn-bg);
+  color: var(--btn-text);
   font-weight: 600;
   text-decoration: none;
   border: 0;

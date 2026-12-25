@@ -97,8 +97,7 @@ export const canSeeDemoRigsNow = cache(async (): Promise<boolean> => {
   const live = await currentRoles(session.user.email, session.user);
   const chosen = (await cookies()).get(ACTIVE_ROLE_COOKIE)?.value;
   if (activeRole(live.role, live.secondaryRole, chosen) === "rsm") return true;
-  const people = await getStore().list("people");
-  return isDemoRigViewer({ email: session.user.email, personId: live.personId }, people);
+  return isDemoRigViewer({ email: session.user.email });
 });
 
 /** The only login allowed to open the Move database page (switching databases is a one-person job). */
