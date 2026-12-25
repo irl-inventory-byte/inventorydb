@@ -1,5 +1,7 @@
+import PhotoReview from "../PhotoReview";
+import { reviewRole } from "@/lib/ifo-review";
 import PhotoLocationLink from "../PhotoLocationLink";
-import type { PhotoLocation } from "@/lib/ifo-trip";
+import type { PhotoLocation, PhotoReviews } from "@/lib/ifo-trip";
 import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
 import { sameCity } from "@/lib/booking-sheet";
@@ -47,6 +49,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
   const all = mine.filter(
     (tr) => (!fIfo || tr.ifo_id === fIfo) && (!fCity || tr.from_city === fCity || tr.to_city === fCity) && (!fDate || tr.travel_date === fDate),
   );
+  const roles = new Map(await Promise.all(all.map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
   const link = (q: Record<string, string>) => `/ifo-trips/arrivals?${new URLSearchParams(Object.entries({ city: fCity, ...q }).filter(([, v]) => v))}`;
   // Clicking an IFO's name shows every photo of their trips on that day.
   const gallery = showPhotos && fIfo && fDate ? all : [];
@@ -120,16 +123,16 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
               </Link>
             </div>
             {gallery.map((tr) => {
-              const shots: { key: string; label: string; url: string; location?: PhotoLocation | null; at?: string }[] = [
+              const shots: { photo: PhotoReviews; key: string; label: string; url: string; location?: PhotoLocation | null; at?: string }[] = [
                 ...Object.entries(tr.photos ?? {}).map(([k, p]) => ({
-                  key: k,
+                  key: k, photo: p,
                   label: isOtherKey(k) ? "Other items" : `${labelOf(k as TripItem)} (${tr.items[k as TripItem] ?? 0})`,
                   url: p.url,
                   at: p.at,
                   location: p.location,
                 })),
                 ...PHOTO_STEPS.filter((s) => tr.checkins[s]?.photo).map((s) => ({
-                  key: s,
+                  key: s, photo: tr.checkins[s]!,
                   label: STEP_LABEL[s],
                   url: tr.checkins[s]!.photo,
                   at: tr.checkins[s]!.at,
@@ -168,6 +171,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                           <img className={t.bigPhoto} src={x.url} alt={x.label} loading="lazy" />
                           </a>
                           <PhotoLocationLink location={x.location} />
+                          <PhotoReview id={tr.trip_id} slot={x.key} photo={x.photo} url={x.url} role={roles.get(tr.trip_id)} />
                         </div>
                       ))}
                     </div>
@@ -222,6 +226,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                 ))}
               </span>
             </div>
+            {tr.checkins.arrived && <PhotoReview id={tr.trip_id} slot="arrived" photo={tr.checkins.arrived} url={tr.checkins.arrived.photo} role={roles.get(tr.trip_id)} />}
             {tr.checkins.arrived?.note && <p className={t.warnNote}>{tr.checkins.arrived.note}</p>}
             {Object.keys(tr.photos ?? {}).length > 0 && (
               <div className={t.photoGrid}>
@@ -233,6 +238,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                     <img className={t.photo} src={p.url} alt="Item photo from the IFO" />
                     </a>
                     <PhotoLocationLink location={p.location} />
+                    <PhotoReview id={tr.trip_id} slot={k} photo={p} url={p.url} role={roles.get(tr.trip_id)} />
                   </div>
                 ))}
               </div>
@@ -309,7 +315,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                         <td>{tr.travel_date}</td>
                         <td>
                           <Chip tone={w.tone}>{w.text}</Chip>
-                          <TripFiles tr={tr} />
+                          <TripFiles tr={tr} role={roles.get(tr.trip_id)} />
                         </td>
                         <td>{etaText(tr)}</td>
                         <td className={styles.num}>{totalOf(tr.items)}</td>

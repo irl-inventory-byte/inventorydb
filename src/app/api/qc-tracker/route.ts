@@ -1,3 +1,4 @@
+import { currentTicket, EXPIRY_REASON } from "@/lib/qc-cycle";
 import { requireRole } from "@/lib/authz";
 import { QC_TRACKER_ROLES, RECORD_TEXT_FILTERS, buildTrackerXlsx, filterBookings } from "@/lib/qc-tracker";
 import { getStore } from "@/lib/store";
@@ -12,7 +13,9 @@ export async function GET(request: Request) {
   const to = date(p.get("to"));
   const store = getStore();
   const [rows, hubs] = await Promise.all([store.list("qc_tracker"), store.list("hubs")]);
-  const shown = filterBookings(rows, { from, to, hub: p.get("hub") ?? "", q: (p.get("q") ?? "").slice(0, 100),
+  const archive = p.get("archive");
+  const tickets = rows.map(row => currentTicket(row)).filter(row => !archive || (archive === "auto") === (row.cancel_reason === EXPIRY_REASON));
+  const shown = filterBookings(tickets, { from, to, hub: p.get("hub") ?? "", q: (p.get("q") ?? "").slice(0, 100),
     ...Object.fromEntries(RECORD_TEXT_FILTERS.map((k) => [k, (p.get(k) ?? "").slice(0, 100)])),
   });
   const label = `Reporting ${from || "start"} to ${to || "today"}`;

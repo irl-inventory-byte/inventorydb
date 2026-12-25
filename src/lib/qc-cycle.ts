@@ -1,0 +1,68 @@
+import type { QcBooking } from './schema';
+import { isOpen, rigList } from './qc-tracker';
+import { istTimestamp } from './time';
+
+export const EXPIRY_REASON = 'Auto-cancelled: unissued 24 hours after scheduled reporting';
+export function expired(b: QcBooking, now = Date.now()) {
+  return isOpen(b) && !b.issue_batch && now - Date.parse(b.report_at) >= 86_400_000;
+}
+
+// Old versions stamped handover on navigation. No issue means no completed handover.
+export function currentTicket(b: QcBooking, now = Date.now()): QcBooking {
+  const ticket = b.hand_at && !b.issued_at && !b.issue_batch ? {...b, hand_at:'', hand_by:''} : b;
+  if (!expired(ticket, now)) return ticket;
+  const at = istTimestamp(new Date(Date.parse(b.report_at) + 86_400_000));
+  return {...ticket, cancel_at:at, cancel_by:'System', cancel_reason:EXPIRY_REASON, updated_at:at};
+}
+
+export function canIssue(b: QcBooking) {
+  return isOpen(b) && !b.issue_batch && !expired(b) && !!b.reported_at && !!b.fo_id && !!b.ready_at &&
+    Number(b.rigs) > 0 && rigList(b).length === Number(b.rigs);
+}
+
+// Tracker actions, expiry and Send can load through separate Next server bundles.
+const shared = globalThis as typeof globalThis & { qcUpdates?: Map<string, Promise<void>> };
+const updates = shared.qcUpdates ??= new Map();
+export async function withBooking<T>(id: string, action: () => Promise<T>): Promise<T> {
+  const prior = updates.get(id) ?? Promise.resolve();
+  let release!: () => void;
+  const turn = new Promise<void>(resolve => { release = resolve; });
+  updates.set(id, turn);
+  await prior;
+  try { return await action(); }
+  finally {
+    release();
+    if (updates.get(id) === turn) updates.delete(id);
+  }
+}
+
+// A reservation is not an issue. Identify the signed-in account, never the
+// editable sender or a display name (two IMs may have the same name).
+export function handoverOwner(user: {email?: string | null; viewOnly?: boolean}) {
+  return user.viewOnly ? '' : user.email?.trim().toLowerCase() ?? '';
+}
+export function handoverConflict(b: QcBooking, owner: string) {
+  return b.handover_owner && b.handover_owner !== owner
+    ? `Handover in progress by ${b.handover_name || 'another IM'}. Only that person can finish it.` : '';
+}
+
+// An unissued reservation belongs to one QC cycle only. A later failure or
+// return to QC invalidates that rig even when a subsequent check passes again.
+// Never rewrite issued tickets: their IC numbers belong to the historical FO.
+export function currentAllocations(rows: QcBooking[], checks: {item_id:string; recorded_at:string; qc_status:string}[]) {
+  const reset = new Map<string,number>();
+  for (const c of checks) {
+    if (c.qc_status !== 'fail' && c.qc_status !== 'qc_pending') continue;
+    const at = Date.parse(c.recorded_at);
+    if (at > (reset.get(c.item_id) ?? 0)) reset.set(c.item_id, at);
+  }
+  return rows.map(row => {
+    const b = currentTicket(row);
+    if (!isOpen(b) || b.issue_batch || !b.ready_at || !b.rig_ids) return b;
+    const approved = Date.parse(b.ready_at);
+    const ids = rigList(b);
+    const kept = ids.filter(id => !((reset.get(id) ?? 0) > approved));
+    if (kept.length === ids.length) return b;
+    return {...b, rig_ids:kept.join(';'), ready_at:'', ready_by:'', handover_owner:'', handover_name:''};
+  });
+}

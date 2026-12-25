@@ -64,7 +64,7 @@ assert.equal(toIfo.items[0].status, "traveling");
 assert.equal(toIfo.items[0].current_hub, "bangalore"); // recorded at the location that was chosen (Bangalore here)
 
 assert.equal(planSend([item("A")], { recipient: "fo-ravi", toHub: "bangalore", fromHub: "bangalore", note: "" }, ctx).items[0].status, "with_fo");
-assert.equal(planSend([item("A")], { recipient: "rig-s", toHub: "bangalore", fromHub: "bangalore", note: "" }, ctx).items[0].status, "with_rig");
+assert.equal(planSend([item("A")], { recipient: "rig-s", subTeam: "rig", toHub: "bangalore", fromHub: "bangalore", note: "" }, ctx).items[0].status, "with_rig");
 
 // One event per card, one batch, actor recorded, last event linked on the item.
 const batch = planSend([item("A"), item("B"), item("C")], { recipient: "fo-ravi", toHub: "bangalore", fromHub: "bangalore", note: "field trip" }, ctx);
@@ -216,7 +216,7 @@ assert.equal(kadapaFo.items[0].status, "with_fo");
 assert.equal(kadapaFo.items[0].current_hub, "kadapa"); // the location chosen, not the FO's home hub
 assert.equal(kadapaFo.items[0].current_holder, "fo-blr");
 // The rig team and an IM follow the same rule: the location that was chosen.
-assert.equal(planSend([item("K9", { current_hub: "kadapa" })], { toHub: "kadapa", fromHub: "kadapa", recipient: "rig-s", note: "" }, ctx).items[0].current_hub, "kadapa");
+assert.equal(planSend([item("K9", { current_hub: "kadapa" })], { toHub: "kadapa", fromHub: "kadapa", recipient: "rig-s", subTeam: "rig", note: "" }, ctx).items[0].current_hub, "kadapa");
 assert.equal(planSend([item("K9")], { toHub: "kadapa", fromHub: "bangalore", recipient: "im-kad", note: "" }, ctx).items[0].current_hub, "kadapa");
 // Sending to a different location than where the cards left from is allowed: that is the point of the field.
 assert.equal(planSend([item("K9")], { toHub: "kadapa", fromHub: "bangalore", recipient: "fo-ravi", note: "" }, ctx).items[0].current_hub, "kadapa");

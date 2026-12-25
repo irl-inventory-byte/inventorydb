@@ -784,6 +784,8 @@ create table if not exists "qc_tracker" (
   "edit_at" text not null default '',
   "updated_at" text not null default ''
 );
+alter table qc_tracker add column if not exists handover_owner text not null default '',
+  add column if not exists handover_name text not null default '';
 create index if not exists qc_tracker_seq_idx on "qc_tracker" (_seq);
 alter table "qc_tracker" add column if not exists "kit" text not null default '';
 -- Free-map address lookups for the booking sheet upload (lower-case address → position; blank = not found),
@@ -826,6 +828,7 @@ create table if not exists ifo_trips (
 );
 create index if not exists ifo_trips_ifo_idx on ifo_trips (ifo_id);
 -- Time the IFO leaves the hub ("HH:MM"), added 2026-12-19.
+alter table ifo_trips add column if not exists owner_email text not null default '';
 alter table ifo_trips add column if not exists travel_time text not null default '';
 -- Trip by flight or cab, one photo per item type, and the going trip of a return trip (added 2026-12-21).
 alter table ifo_trips add column if not exists mode text not null default 'flight';

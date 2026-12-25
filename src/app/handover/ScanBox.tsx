@@ -45,7 +45,7 @@ export default function ScanBox({
   unknownHint,
 }: {
   id: string;
-  items: { id: string; status: Status; hub: string; type?: string; qc?: string; note?: string; aliases?: string[] }[];
+  items: { id: string; status: Status; hub: string; type?: string; qc?: string; note?: string; confirmReceipt?: boolean; aliases?: string[] }[];
   mode: "send" | "receive";
   allowed?: readonly string[]; // send only: statuses that can be sent, instead of "in stock" (QC / hardware teams)
   rows?: number;
@@ -84,6 +84,7 @@ export default function ScanBox({
     }
   }
 
+  const confirmIds = useMemo(() => new Set(items.filter(i => mode === "send" && i.confirmReceipt).map(i => i.id)), [items, mode]);
   const statuses = useMemo(() => new Map<string, string>(items.map((i) => [i.id, i.status])), [items]);
   const results = useMemo(() => {
     const placeOf = new Map(items.map((i) => [i.id, i.hub]));
@@ -94,13 +95,14 @@ export default function ScanBox({
       // Say so before submitting when a card is at a different hub than the one chosen: a card sent to a
       // hub must be received there, and cards must be in stock at the hub they are sent from.
       const sentTo = r.id ? placeOf.get(r.id) : undefined;
+      if (r.id && confirmIds.has(r.id) && r.state === "wrong") r.state = "ok";
       const elsewhere = mode === "send" || r.status === "pending";
       if (hub && r.state === "ok" && elsewhere && sentTo && sentTo !== hub) {
         return { ...r, state: "wrong" as ScanState, sentTo };
       }
       return { ...r, sentTo: undefined };
     });
-  }, [text, statuses, items, mode, hub, allowed]);
+  }, [text, statuses, items, mode, hub, allowed, confirmIds]);
   // A rig's latest QC result, shown next to it so the rig route is clear while scanning.
   const qcOf = useMemo(
     () =>
@@ -147,6 +149,7 @@ export default function ScanBox({
     const type = ITEM_TYPE_LABELS[item?.type ?? "sd_card"] ?? item?.type;
     const statusText = STATUS_LABELS[r.status as Status] ?? r.status ?? "";
     if (r.status && CRITICAL[r.status]) return { id: r.id, type, ok: false, message: CRITICAL[r.status] };
+    if (confirmIds.has(r.id) && item?.hub === hub) return {id:r.id,type,ok:true,message:"Confirm receipt before sending to FO"};
     if (r.state === "wrong") return { id: r.id, type, ok: false, message: `${statusText}: ${WRONG_HINT[mode]}` };
     const elsewhere = mode === "send" || r.status === "pending";
     if (hub && elsewhere && item?.hub && item.hub !== hub) {
@@ -196,6 +199,12 @@ export default function ScanBox({
         autoComplete="off"
       />
 
+      {results.map(r => r.id && confirmIds.has(r.id) && r.state === "ok" && (
+        <label key={`${hub}:${r.id}`} style={{display:"flex",alignItems:"center",gap:8,minHeight:44,overflowWrap:"anywhere"}}>
+          <input type="checkbox" name="confirmReceipt" value={r.id} required />
+          I physically received {r.id} at {hubNames[hub ?? ""] ?? hub}. Record receipt and send to FO.
+        </label>
+      ))}
       {results.length > 0 && (
         <div className={styles.summary}>
           <strong>{results.length}</strong> scanned · <strong>{ok}</strong> ready

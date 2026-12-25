@@ -14,6 +14,7 @@ import {
   AWAITING_RECEIVE,
   type Sender,
   planSend,
+  planFoSend,
   receivesHeld,
   type HandoverContext,
   type HandoverPlan,
@@ -25,7 +26,9 @@ import { HANDLER_ROLES, RECEIVE_ROLES, SEND_ROLES, handoverStoreFor } from "@/li
 import { getStore } from "@/lib/store";
 import { peopleActingAs } from "@/lib/roles";
 import { istTimestamp } from "@/lib/time";
-import { rigList } from "@/lib/qc-tracker";
+import { currentAllocations, canIssue, expired, withBooking, handoverOwner, handoverConflict } from "@/lib/qc-cycle";
+import { latestQcMap } from "@/lib/rig-state";
+import { rigList, isOpen, QC_TRACKER_IM_ROLES } from "@/lib/qc-tracker";
 import type { QcBooking } from "@/lib/schema";
 import { revalidatePath } from "next/cache";
 
@@ -55,7 +58,7 @@ export async function siteUrl() {
   return `${proto}://${host}`;
 }
 
-const go = (path: string, params: Record<string, string>) => `${path}?${new URLSearchParams(params)}`;
+const go = (path: string, params: Record<string, string>) => `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams(params)}`;
 
 // Shared by both flows (and by /ic/transfer): collect the scanned cards, plan, save all-or-nothing,
 // redirect with the result.
@@ -168,14 +171,53 @@ export async function sendCards(formData: FormData) {
   // action (see handoverToHardware below), not something Fail does on its own.
   if (String(formData.get("qcResult") ?? "") === "fail") return recordQcFail(formData);
 
+  const login = await requireRole(...SEND_ROLES);
+  let id = String(formData.get("qcBooking") ?? "");
+  // Never let a previous reservation replace the FO selected on direct Send.
+  if (id || formData.get("recipientRole") === "fo") {
+    const codes = new Set(collectIds(String(formData.get("scanned") ?? ""), formData.getAll("ids").map(String)).map(v => v.toUpperCase()));
+    const stored = await getStore().list("qc_tracker");
+    const live = currentAllocations(stored, await getStore().list("qc_checks"));
+    const matches = live.filter(b => isOpen(b) && !b.issue_batch && !expired(b) &&
+      rigList(b).some(r => codes.has(r.toUpperCase())));
+    const reserved = matches.find(b => handoverConflict(b, handoverOwner(login)));
+    if (reserved) redirect(go("/handover/send", {error: handoverConflict(reserved, handoverOwner(login))}));
+    if (QC_TRACKER_IM_ROLES.includes(login.role)) {
+      if (matches.length > 1 || (id && matches.some(b => b.booking_id !== id))) {
+        redirect(go("/qc-tracker", {view:"im",error:"Send one booking at a time. Check the reserved rig IDs."}));
+      }
+      if (!id && matches.length) {
+        if (matches[0].fo_id !== formData.get("recipient")) {
+          redirect(go("/handover/send", {error: "The scanned rigs are reserved for a different FO. Ask QC to check the allocation in the tracker. Nothing was sent."}));
+        }
+        id = matches[0].booking_id;
+        formData.set("qcBooking",id);
+      }
+    }
+  }
+  if (id) {
+    await requireRole(...QC_TRACKER_IM_ROLES);
+    return withBooking(id, () => sendChecked(formData, hwOutcome));
+  }
+  return sendChecked(formData, hwOutcome);
+}
+
+async function sendChecked(formData: FormData, hwOutcome: string) {
   // Opened from the QC checkout tracker's "Assets handover" button: this send issues that booking's rigs.
   const qcBookingId = String(formData.get("qcBooking") ?? "");
   let qcBooking: QcBooking | undefined;
   if (qcBookingId) {
-    qcBooking = (await getStore().list("qc_tracker")).find((r) => r.booking_id === qcBookingId);
+    const row = (await getStore().list("qc_tracker")).find(r => r.booking_id === qcBookingId);
+    qcBooking = row && currentAllocations([row], await getStore().list("qc_checks"))[0];
     const why = !qcBooking ? "That QC checkout booking was not found." : qcBooking.cancel_at ? "That QC checkout booking was cancelled." : qcBooking.issued_at ? `The assets for ${qcBooking.fo_name} were already issued by ${qcBooking.issued_by || "someone else"}.` : "";
     if (why) redirect(go("/qc-tracker", { view: "im", error: why }));
-    if (!qcBooking?.fo_id) redirect(go("/qc-tracker", { view: "im", error: "Verify the reporting FO before sending assets." }));
+    const sender = await requireRole(...QC_TRACKER_IM_ROLES);
+    const conflict = qcBooking && handoverConflict(qcBooking, handoverOwner(sender));
+    if (conflict) redirect(go("/qc-tracker", { view: "im", error: conflict }));
+    if (!qcBooking || !canIssue(qcBooking)) redirect(go("/qc-tracker", { view: "im", error: "Check that the ticket is open, the FO has reported and all rigs are ready." }));
+    if (formData.get("recipient") !== qcBooking.fo_id || formData.get("recipientRole") !== "fo" || formData.get("internalName")) {
+      redirect(go("/qc-tracker", {view:"im",error:"This handover is for a different FO. Reopen the correct ticket. Nothing was sent."}));
+    }
   }
 
   // The person (or a typed "Internal" name) and the location are both required; planSend refuses the
@@ -213,22 +255,33 @@ export async function sendCards(formData: FormData) {
 
   await run(
     formData,
-    "/handover/send",
+    qcBookingId ? `/handover/send?${new URLSearchParams({qcBooking:qcBookingId})}` : "/handover/send",
     async (targets, ctx) => {
+      // Use the actual recipient too, not just the category submitted by the form.
+      if (!qcBooking && formData.get("recipientRole") !== "fo" && ctx.people.some(p => p.person_id === input.recipient && p.role === "fo")) {
+        const rigs = new Set(targets.filter(t => t.item_type === "rig").map(t => t.item_id.toUpperCase()));
+        if (rigs.size && currentAllocations(await getStore().list("qc_tracker"), await getStore().list("qc_checks")).some(b => b.handover_owner && isOpen(b) && !expired(b) && rigList(b).some(r => rigs.has(r.toUpperCase())))) {
+          return { events: [], items: [], errors: ["Resume this reserved handover in the checkout tracker."] };
+        }
+      }
       if (qcBooking) {
-        // The send must go to the booked FO and include every rig set aside for them.
-        const sent = new Set(targets.map((t) => t.item_id.toUpperCase()));
-        const left = rigList(qcBooking).filter((r) => !sent.has(r.toUpperCase()));
+        // Match exactly on rigs. Other kit items can still travel in the same batch.
+        const sent = new Set(targets.filter(t => t.item_type === "rig").map(t => t.item_id.toUpperCase()));
+        const assigned = new Set(rigList(qcBooking).map(r => r.toUpperCase()));
+        const left = [...assigned].filter(r => !sent.has(r));
+        const extra = targets.filter(t => t.item_type === "rig" && !assigned.has(t.item_id.toUpperCase()));
         const errors = [
-          ...(input.recipient !== qcBooking.fo_id ? [`This handover is for ${qcBooking.fo_name}. Send to them.`] : []),
+          ...(!ctx.people.some(p => p.person_id === input.recipient && p.role === "fo" && p.active !== "false" &&
+            p.name.trim().toLowerCase() === qcBooking.fo_name.trim().toLowerCase()) ? ["The booked FO no longer matches Manage people. Check the ticket before sending."] : []),
           ...(left.length ? [`Include every rig set aside for ${qcBooking.fo_name}: ${left.join(", ")}.`] : []),
+          ...(extra.length ? [`Not allocated to this ticket: ${extra.map(t => t.item_id).join(", ")}. Ask QC to update the allocation first.`] : []),
         ];
         if (errors.length) return { events: [], items: [], errors };
       }
-      // Latest QC result per rig (rows are oldest first, so the last one wins).
+      // Use the same QC result as the tracker and the scanner.
       const qcStatus = new Map<string, string>();
       if (targets.some((t) => t.item_type === "rig")) {
-        for (const c of await getStore().list("qc_checks")) qcStatus.set(c.item_id, c.qc_status);
+        for (const [id,status] of latestQcMap(await getStore().list("qc_checks"))) qcStatus.set(id,status);
       }
 
       if (ctx.senderRole === "qc" && qcResult === "transfer") {
@@ -343,13 +396,15 @@ export async function sendCards(formData: FormData) {
         }
       }
 
-      return planSend(targets, input, { ...ctx, qcStatus });
+      const confirmed = new Set(formData.getAll("confirmReceipt").map(String));
+      return planFoSend(targets, input, { ...ctx, qcStatus }, confirmed,
+        confirmed.size ? await sendersOf(targets) : new Map());
     },
     (plan): Record<string, string> => ({
       status: plan.items[0]?.status ?? "",
       person: plan.items[0]?.current_holder ?? "",
       hub: plan.items[0]?.current_hub ?? "",
-      batch: plan.events[0]?.batch_id ?? "",
+      batch: plan.events.find(e => e.action === "check_out")?.batch_id ?? "",
     }),
     async (plan) => {
       // Save the rig QC change (QC result, back to QC pending, or repaired) with the handover.
@@ -362,7 +417,7 @@ export async function sendCards(formData: FormData) {
       // Save the receipt PDF to Drive and log it in the "Receipts" tab.
       // This runs after the page has redirected, so the user never waits for it,
       // and a Drive/Sheets problem cannot undo the handover that was just saved.
-      const batchId = plan.events[0]?.batch_id;
+      const batchId = plan.events.find(e => e.action === "check_out")?.batch_id;
       if (batchId) {
         const base = await siteUrl();
         after(() => archiveReceipt(batchId, base));
@@ -372,15 +427,17 @@ export async function sendCards(formData: FormData) {
         const user = await requireRole(...SEND_ROLES);
         const people = await getStore().list("people");
         const now = istTimestamp();
+        const by = displayName(people, user.personId ?? "") || user.name || user.email || "";
         await getStore().upsert("qc_tracker", [{
           ...qcBooking,
-          issued_at: now,
-          issued_by: displayName(people, user.personId ?? "") || user.name || user.email || "",
+          handover_owner: "", handover_name: "",
+          hand_at: now, hand_by: by,
+          issued_at: now, issued_by: by,
           issue_batch: batchId ?? "",
           updated_at: now,
         }]);
         revalidatePath("/qc-tracker");
-        redirect(go("/qc-tracker", { view: "im", ok: `Assets issued to ${qcBooking.fo_name}. The handover is complete.` }));
+        redirect(go("/qc-tracker", { view: "im", ok: `Assets issued to ${qcBooking.fo_name}. The handover is complete.`, ticket: qcBooking.booking_id }));
       }
     },
     { roles: SEND_ROLES, actorRoles: ["im", "rig", "qc", "hardware", "internal", "rsm"] },

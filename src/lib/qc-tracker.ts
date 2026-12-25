@@ -147,7 +147,7 @@ export function awaitingRigs(b: QcBooking) {
 }
 
 export function preparationOrder(a: QcBooking, b: QcBooking) {
-  const first = awaitingRigs(a), second = awaitingRigs(b);
+  const first = isOpen(a) && !!a.reported_at, second = isOpen(b) && !!b.reported_at;
   return Number(second) - Number(first) ||
     (first && second ? t(a.reported_at) - t(b.reported_at) : 0) || t(a.report_at) - t(b.report_at);
 }

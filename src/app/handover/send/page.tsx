@@ -7,7 +7,9 @@ import { SEND_ROLES, canSeeType, handoverStoreFor } from "@/lib/access";
 import styles from "../form.module.css";
 import { sendCards } from "../actions";
 import SendScanFields from "./SendScanFields";
-import { rigCondition } from "@/lib/rig-state";
+import { currentAllocations, canIssue, handoverConflict, handoverOwner } from "@/lib/qc-cycle";
+import { redirect } from "next/navigation";
+import { rigCondition, latestQcMap } from "@/lib/rig-state";
 import { rigHomeHub, rigTeamHub, productivityTeamHub } from "@/lib/rig-hub";
 import HardwareSendFields from "./HardwareSendFields";
 import QcSendFields from "./QcSendFields";
@@ -64,9 +66,7 @@ export default async function SendPage({
     store.list("items"),
     seesRigs ? store.list("qc_checks") : Promise.resolve([] as QcCheck[]),
   ]);
-  // Latest QC result per rig (rows are oldest first, so the last one wins).
-  const latestQc = new Map<string, string>();
-  for (const c of qcChecks) latestQc.set(c.item_id, c.qc_status);
+  const latestQc = latestQcMap(qcChecks);
   const held = HELD[user.role as Role];
   // Power Bank: Brand, Model, Capacity, saved as JSON on `attributes` (see PowerBankAddForm). Shown
   // while scanning the same way a rig's condition is, below.
@@ -89,6 +89,7 @@ export default async function SendPage({
     const demo = demoToRsm && i.status !== "in_stock" && sendableToRsm(i);
     return {
     id: i.item_id,
+    confirmReceipt: ["im","admin"].includes(user.role) && i.item_type === "rig" && i.status === "pending" && ["pass","repaired"].includes(latestQc.get(i.item_id) ?? ""),
     status: demo ? ("in_stock" as Status) : i.status,
     hub: demo ? "" : i.current_hub,
     type:
@@ -162,12 +163,17 @@ export default async function SendPage({
   // Opened from the QC checkout tracker ("Assets handover"): the booking's rigs, its FO and the FO's hub are
   // filled in; the send then marks the booking "Assets issued" (sendCards).
   const qcBooking = !held && one(sp.qcBooking)
-    ? (await getStore().list("qc_tracker")).find((r) => r.booking_id === one(sp.qcBooking) && !r.cancel_at && !r.issued_at)
+    ? currentAllocations(await getStore().list("qc_tracker"), qcChecks).find((r) => r.booking_id === one(sp.qcBooking) && !r.cancel_at && !r.issued_at)
     : undefined;
+  if (one(sp.qcBooking) && (!qcBooking || !canIssue(qcBooking))) redirect("/qc-tracker?view=im&error=Booking+is+no+longer+ready+to+issue");
+  const conflict = qcBooking && handoverConflict(qcBooking, handoverOwner(user));
+  if (conflict) redirect(`/qc-tracker?${new URLSearchParams({ view: "im", error: conflict })}`);
   const qcRigs = qcBooking ? rigList(qcBooking) : [];
   const qcFromHub = items.find((i) => i.item_id === qcRigs[0])?.current_hub;
-  const qcFo = qcBooking ? people.find((p) => p.person_id === qcBooking.fo_id) : undefined;
-  const qcInitial = qcBooking ? { role: "fo", person: qcBooking.fo_id, hub: (isActive(qcFo?.hub) ? qcFo?.hub : qcBooking.hub) ?? "" } : undefined;
+  const qcFo = qcBooking ? recipients.find(p => p.person_id === qcBooking.fo_id && personHasRole(p, "fo", secondary)) : undefined;
+  if (qcBooking && (!qcFo || qcFo.name.trim().toLowerCase() !== qcBooking.fo_name.trim().toLowerCase())) {
+    redirect(`/qc-tracker?${new URLSearchParams({view:"im", error:"The booked FO does not match an active field officer. Check the ticket and Manage people before sending."})}`);
+  }
 
   const toPerson = people.find((p) => p.person_id === one(sp.person))?.name ?? one(sp.person);
   const toHubName = hubName.get(one(sp.hub)) ?? one(sp.hub);
@@ -176,14 +182,14 @@ export default async function SendPage({
   return (
     <main className={styles.page}>
       <p className={styles.back}>
-        <BackLink />
+        {qcBooking ? <Link href={`/qc-tracker?view=im#im-${encodeURIComponent(qcBooking.booking_id)}`}>← Back to this ticket</Link> : <BackLink />}
       </p>
       <h1>Send items</h1>
 
       {qcBooking && (
         <p className={styles.hint} style={{ fontWeight: 600 }}>
-          QC checkout handover for {qcBooking.fo_name}: the rigs and the FO are filled in. Press Send items to
-          issue them; the booking is then marked &ldquo;Assets issued&rdquo;.
+          Ticket {qcBooking.booking_id} · {qcBooking.fo_name} · {qcRigs.join(", ")}.
+          Only these rigs can be issued on this ticket. If QC changed the allocation, update the ticket first.
         </p>
       )}
       <form action={sendCards} className={styles.form}>
@@ -227,6 +233,7 @@ export default async function SendPage({
         </div>
 
         <SendScanFields
+          key={qcBooking?.booking_id ?? "regular"}
           hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))}
           defaultHub={isActive(qcFromHub) ? qcFromHub! : defaultFromHub}
           initialScan={qcRigs.length ? `${qcRigs.join("\n")}\n` : undefined}
@@ -236,12 +243,34 @@ export default async function SendPage({
           unknownHint={isRsm ? "not with you: Admin or a demo rig manager must send it to you, and you receive it first" : undefined}
         />
 
-        {user.role === "qc" ? (
+        {qcBooking && qcFo ? (
+          <>
+            <div className={styles.field}>
+              <span className={styles.label}>Send to (FO)</span>
+              <div className={styles.control}>
+                <strong>{qcFo.name}</strong>
+                <input type="hidden" name="recipientRole" value="fo" />
+                <input type="hidden" name="recipient" value={qcFo.person_id} />
+                <p className={styles.hint}>Recipient locked to this checkout ticket.</p>
+              </div>
+            </div>
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor="hub">Send to (location)</label>
+              <div className={styles.control}>
+                <select name="hub" id="hub" required defaultValue={isActive(qcFo.hub) ? qcFo.hub : qcBooking.hub}>
+                  <option value="">Select a location</option>
+                  {activeHubs.map(h => <option key={h.hub_id} value={h.hub_id}>{h.name}</option>)}
+                </select>
+              </div>
+            </div>
+          </>
+        ) : user.role === "qc" ? (
           <QcSendFields groups={personGroups} hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))} bangalore={bangalore} />
         ) : user.role === "hardware" ? (
           <HardwareSendFields groups={personGroups} hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))} bangalore={bangalore} />
         ) : (
           <SendToFields
+            key={qcBooking?.booking_id ?? "regular"}
             groups={personGroups}
             hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))}
             allowInternal={!held && !isRsm}
@@ -249,7 +278,6 @@ export default async function SendPage({
             rigTeam={rigTeam}
             productivityTeam={productivityTeam}
             alwaysBangalore={false}
-            initial={qcInitial}
           />
         )}
 
@@ -274,7 +302,7 @@ export default async function SendPage({
         </div>
 
         <div className={styles.actions}>
-          <button type="submit">Send items</button>
+          <button type="submit">{qcBooking ? `Send items to ${qcBooking.fo_name}` : "Send items"}</button>
           <Link href="/handover/receive">Receive items instead →</Link>
         </div>
 

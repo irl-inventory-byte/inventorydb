@@ -499,3 +499,20 @@ export function planHardwareOutcome(
   }
   return plan;
 }
+
+/** One validated plan: a physical receipt at the assigned hub, then a separate FO checkout batch. */
+export function planFoSend(targets: Item[], input: SendInput, ctx: HandoverContext,
+  confirmed: Set<string>, sentBy: ReadonlyMap<string,Sender>): HandoverPlan {
+  const pending = targets.filter(t => t.item_type === 'rig' && t.status === 'pending');
+  if (!pending.length || !['im','admin'].includes(ctx.loginRole ?? '') ||
+      !['im','admin'].includes(ctx.senderRole ?? '') || input.internalName?.trim() ||
+      !ctx.people.some(p => p.person_id === input.recipient && p.role === 'fo')) return planSend(targets,input,ctx);
+  const missing = pending.filter(t => !READY_FOR_FIELD.has(ctx.qcStatus?.get(t.item_id) ?? '') || !confirmed.has(t.item_id));
+  if (missing.length) return {items:[],events:[],errors:[`Confirm physical receipt of QC-passed or RTD rigs before sending: ${missing.map(t => t.item_id).join(', ')}.`]};
+  const receive = planReceive(pending,{hub:input.fromHub, note:'Received before FO checkout', sentBy},ctx);
+  if (receive.errors.length) return receive;
+  const received = new Map(receive.items.map(t => [t.item_id,t]));
+  const send = planSend(targets.map(t => received.get(t.item_id) ?? t),input,ctx);
+  if (send.errors.length) return send;
+  return {...send,events:[...receive.events,...send.events]};
+}

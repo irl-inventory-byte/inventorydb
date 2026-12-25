@@ -127,7 +127,13 @@ export function rigState(status: Status | string, qc: string | undefined): RigSt
 /** Latest QC result per rig (rows are stored oldest first, so the last one wins). */
 export function latestQcMap(checks: QcCheck[]): Map<string, string> {
   const map = new Map<string, string>();
-  for (const c of checks) map.set(c.item_id, c.qc_status);
+  const times = new Map<string,number>();
+  for (const c of checks) {
+    const time = Date.parse(c.recorded_at) || 0;
+    if (time < (times.get(c.item_id) ?? 0)) continue;
+    times.set(c.item_id,time);
+    map.set(c.item_id,c.qc_status);
+  }
   return map;
 }
 

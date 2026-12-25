@@ -264,6 +264,8 @@ export const TABS = {
     "reported_by",
     "hand_at",
     "hand_by",
+    "handover_owner",
+    "handover_name",
     "issued_at",
     "issued_by",
     "issue_batch",
@@ -617,6 +619,8 @@ export interface QcBooking extends Row {
   reported_by: string;
   hand_at: string;
   hand_by: string;
+  handover_owner: string;
+  handover_name: string;
   issued_at: string;
   issued_by: string;
   issue_batch: string;

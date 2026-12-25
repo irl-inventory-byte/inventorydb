@@ -250,7 +250,7 @@
 
 /* ---- Ticket cards (QC and IM), in a grid ---- */
 .secHead { margin: 10px 0 0; padding-bottom: 8px; border-bottom: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); }
-.cardGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+.cardGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; align-items: start; }
 .tk {
   background: var(--background);
   border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
@@ -265,6 +265,21 @@
 .tkLine { display: block; font-size: 0.86rem; color: var(--muted-text); line-height: 1.45; }
 .tkLine b { color: var(--foreground); }
 .tkForm { display: grid; gap: 8px; margin-top: 4px; }
+.icField {
+  display: flex; align-items: center; min-width: 0; min-height: 44px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 20%, transparent);
+  border-radius: 10px; background: var(--background); overflow: hidden;
+  font: 1rem ui-monospace, monospace;
+}
+.icField:focus-within { outline: 2px solid var(--btn-bg); outline-offset: 1px; }
+.icField span {
+  align-self: stretch; display: grid; place-items: center; padding: 0 14px;
+  font-weight: 700; background: var(--soft-bg); user-select: none;
+}
+.icField input {
+  flex: 1; width: 0; min-width: 0; padding: 10px 12px; border: 0;
+  outline: none; background: transparent; font: inherit; color: inherit;
+}
 .tkInput {
   width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; text-align: center;
   border: 1px solid color-mix(in srgb, var(--foreground) 15%, transparent); background: var(--background);
@@ -312,3 +327,36 @@
 .priorityNotice strong { display: block; font-size: 1rem; }
 .priorityNotice a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .tk.priorityTicket { border: 2px solid var(--error-text); }
+
+.issuedDialog {
+  margin: auto;
+  width: min(440px, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: var(--background);
+  color: var(--foreground);
+  padding: 20px;
+}
+.issuedDialog::backdrop { background: rgb(0 0 0 / 58%); }
+.issuedContent { display: grid; gap: 12px; }
+.issuedContent button { min-height: 44px; width: 100%; }
+.tk:target, .tk:focus-visible { outline: 3px solid var(--btn-bg); outline-offset: 3px; }
+
+.ticketDetails { min-width: 0; margin-top: 4px; }
+.ticketDetails > summary {
+  display: flex; align-items: center; justify-content: space-between;
+  min-height: 44px; padding: 8px 12px; border-radius: 10px;
+  background: var(--soft-bg); color: var(--foreground);
+  font-size: .88rem; font-weight: 600; cursor: pointer; list-style: none;
+}
+.ticketDetails > summary::-webkit-details-marker { display: none; }
+.ticketDetails > summary::after {
+  content: ""; width: 8px; height: 8px; margin: 0 4px 4px 12px;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.ticketDetails[open] > summary::after { transform: rotate(225deg); margin-block: 4px 0; }
+.ticketDetails > summary:focus-visible { outline: 2px solid var(--btn-bg); outline-offset: 2px; }
+.ticketBody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-top: 10px; overflow-wrap: anywhere; }

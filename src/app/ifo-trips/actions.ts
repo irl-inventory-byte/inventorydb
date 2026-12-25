@@ -141,6 +141,7 @@ async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
       mode,
       created_at: istTimestamp(),
       created_by: await whoIs(user),
+      owner_email: user.email!.trim().toLowerCase(),
     },
     back,
   );
@@ -180,6 +181,7 @@ export async function addReturn(fd: FormData) {
     mode,
     created_at: istTimestamp(),
     created_by: await whoIs(user),
+    owner_email: user.email!.trim().toLowerCase(),
   });
   revalidatePath(page);
   go(page, id ? { ok: `Return trip added for ${going.ifo_name}.` } : { error: "That trip already has a return, or was cancelled." });

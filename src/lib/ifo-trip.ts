@@ -75,7 +75,17 @@ export function parsePhotoLocation(latitude: string, longitude: string): PhotoLo
   return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
 }
 
-export interface ItemPhoto {
+export type PhotoRole = "owner" | "admin";
+export type PhotoApproval = { email: string; name: string; at: string };
+export interface PhotoReviews {
+  owner?: PhotoApproval;
+  admin?: PhotoApproval;
+}
+export function photoVerified(photo: PhotoReviews) {
+  return !!photo.owner && !!photo.admin && photo.owner.email !== photo.admin.email;
+}
+
+export interface ItemPhoto extends PhotoReviews {
   location?: PhotoLocation | null;
   url: string;
   name: string;
@@ -92,7 +102,7 @@ export function photosDone(t: Pick<IfoTrip, "items" | "photos" | "receipt">): bo
   return !!t.receipt || photoKeys(t).every((k) => !!t.photos?.[k]);
 }
 
-export interface CheckIn {
+export interface CheckIn extends PhotoReviews {
   at: string;
   lat: number;
   lng: number;
@@ -136,6 +146,7 @@ export interface IfoTrip {
   result: "" | "ok" | "short";
   created_at: string;
   created_by: string;
+  owner_email?: string;
   cancel_at: string;
   cancel_by: string;
 }

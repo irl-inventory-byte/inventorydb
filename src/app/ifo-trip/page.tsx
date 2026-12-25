@@ -1,3 +1,4 @@
+import { PhotoStatus } from "../ifo-trips/PhotoReview";
 import { requireRole } from "@/lib/authz";
 import {
   MODE_LABEL,
@@ -34,20 +35,18 @@ import SubmitButton from "./SubmitButton";
 import PhotoLocationLink from "../ifo-trips/PhotoLocationLink";
 import ItemPhotoForm from "./ItemPhotoForm";
 import t from "../ifo-trips/trip.module.css";
+import ViewPhoto from "./ViewPhoto";
 import PhotoCheckIn from "./PhotoCheckIn";
 
 const mapLink = (p: [number, number]) => `https://www.google.com/maps/search/?api=1&query=${p[0]},${p[1]}`;
 const routeLink = (from: [number, number], to: [number, number]) =>
   `https://www.google.com/maps/dir/?api=1&origin=${from[0]},${from[1]}&destination=${to[0]},${to[1]}`;
 
-function Done({ c, target }: { c: CheckIn; target?: string }) {
+function Done({ c, target, label }: { c: CheckIn; target?: string; label: string }) {
   return (
     <>
       <div className={t.shot}>
-        <a href={c.photo} target="_blank" rel="noreferrer">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className={t.photo} src={c.photo} alt="Check-in photo" />
-        </a>
+        <ViewPhoto key={c.photo} url={c.photo} label={label} />
         <div>
           <b>{formatIst(c.at)}</b> ·{" "}
           <a href={mapLink([c.lat, c.lng])} target="_blank" rel="noreferrer">
@@ -56,6 +55,7 @@ function Done({ c, target }: { c: CheckIn; target?: string }) {
           {c.away !== undefined && c.away <= 1500 && <Chip tone="green">At the right place ✓</Chip>}
         </div>
       </div>
+      <PhotoStatus photo={c} />
       {c.note && <p className={t.warnNote}>{c.note}</p>}
       {c.eta_label && <span className={t.eta}>{c.eta_label}</span>}
       {c.target && (
@@ -155,12 +155,12 @@ function PhotoBox({ trip, k, label, photo, now }: { trip: IfoTrip; k: string; la
     <div className={photo ? t.photoBoxOk : t.photoBox}>
       <b>{label}</b>
       {photo && (
-        <a href={photo.url} target="_blank" rel="noreferrer" className={t.shot}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className={t.photo} src={photo.url} alt={`${label} photo`} />
+        <div className={t.shot}>
+          <ViewPhoto key={photo.url} url={photo.url} label={label} />
           <span className={styles.muted}>{formatIst(photo.at)}</span>
-        </a>
+        </div>
       )}
+      {photo && <PhotoStatus photo={photo} />}
       <PhotoLocationLink location={photo?.location} />
       {!locked && now && (
         <ItemPhotoForm tripId={trip.trip_id} k={k} replace={!!photo} />
@@ -286,7 +286,7 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
               {i + 3}. {info.title(trip)} {c && <Chip tone="green">Done</Chip>}
             </h3>
             <p className={styles.muted}>{info.help(trip)}</p>
-            {c ? <Done c={c} target={info.target(trip)} /> : now === s ? <PhotoCheckIn tripId={trip.trip_id} step={s} button={info.button} /> : null}
+            {c ? <Done c={c} label={info.title(trip)} target={info.target(trip)} /> : now === s ? <PhotoCheckIn tripId={trip.trip_id} step={s} button={info.button} /> : null}
           </div>
         );
       })}

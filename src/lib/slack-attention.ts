@@ -19,24 +19,18 @@ type Delayed = AttentionReport["delayed"][number];
 
 /** Rows per Slack message: long cities are split over several messages. */
 const ROWS_PER_MESSAGE = 50;
-/** Longest a cell can be; longer values are cut with an ellipsis so one long name can't stretch the table. */
-const MAX_CELL = 28;
+type CityMessage = { city: string; text: string; blocks: Record<string, unknown>[] };
 
-const pad = (v: string, w: number) => (v.length > w ? v.slice(0, w - 1) + "…" : v.padEnd(w));
-
-/**
- * One table per city, one row per late item held by an FO or IFO:
- *   FO/IFO | Contact | Item type | Asset Tag (item ID when there is none) | Delay
- * Long cities are split into several messages. Pure.
- */
+/** Keep totals and numbering city-wide, including when the table spans messages. */
 export function cityMessages(
   delayed: Delayed[],
   mobileOfItem: Map<string, string>,
   when: string,
   baseUrl: string,
   /** Asset Tag per item (mobiles); shown instead of the IMEI. Items without one show their ID. */
-  assetTagOf: Map<string, string> = new Map(),
-): { city: string; text: string }[] {
+  assetTagOf: Map<string, string>,
+  holderOf: Map<string, string>,
+): CityMessage[] {
   const byCity = new Map<string, Delayed[]>();
   for (const r of delayed) {
     if (r.role !== "FO" && r.role !== "IFO") continue;
@@ -45,34 +39,29 @@ export function cityMessages(
     if (list) list.push(r);
     else byCity.set(c, [r]);
   }
-  const out: { city: string; text: string }[] = [];
+  const out: CityMessage[] = [];
   const cities = [...byCity.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
   for (const [city, rows] of cities) {
     rows.sort((a, b) => a.person.localeCompare(b.person) || b.hours - a.hours || a.id.localeCompare(b.id));
-    // City | FO/IFO | Contact | Item type | Asset Tag / ID | Delay, every column as wide as its longest
-    // value in the message, so the columns line up in Slack's fixed-width block.
-    const cells = rows.map((r) => [
-      city,
-      `${r.person} (${r.role})`,
+    const people = new Set(rows.map(r => holderOf.get(r.id) || `${r.role}:${r.person}`));
+    const cells = rows.map((r, index) => [
+      String(index + 1), r.person, r.role,
       mobileOfItem.get(r.id) ? formatMobile(mobileOfItem.get(r.id)!) : "-",
-      r.type,
-      assetTagOf.get(r.id) || r.id,
-      howLong(r.hours),
+      r.type, assetTagOf.get(r.id) || r.id, howLong(r.hours),
     ]);
-    const head = ["City", "FO/IFO", "Contact", "Item type", "Asset Tag / ID", "Delay"];
+    const head = ["S.No.", "FO/IFO Name", "Role", "Contact", "Item Type", "Asset Tag / ID", "Delay"];
     const parts = Math.ceil(cells.length / ROWS_PER_MESSAGE);
+    const label = city.replace(/[<>|\r\n]/g, " ").slice(0, 90);
+    const link = baseUrl ? `\n\n<${baseUrl}/attention?${new URLSearchParams({ city })}|View ${label} Need Attention Report>` : "";
     for (let i = 0; i < parts; i++) {
       const chunk = cells.slice(i * ROWS_PER_MESSAGE, (i + 1) * ROWS_PER_MESSAGE);
-      const widths = head.map((h, c) => Math.min(MAX_CELL, Math.max(h.length, ...chunk.map((row) => row[c].length))));
-      const line = (row: string[]) => row.map((v, c) => pad(v, widths[c])).join(" | ").trimEnd();
-      const rule = widths.map((w) => "-".repeat(w)).join("-+-");
-      const tableText = [line(head), rule, ...chunk.map(line)].join("\n");
-      const title =
-        i === 0
-          ? `*${city}* – ${rows.length} item${rows.length === 1 ? "" : "s"} with FO/IFO need attention (${when})`
-          : `*${city}* (continued ${i + 1}/${parts})`;
-      const link = i === parts - 1 && baseUrl ? `\n<${baseUrl}/attention?${new URLSearchParams({ city })}|Open in app>` : "";
-      out.push({ city, text: `${title}\n\`\`\`\n${tableText}\n\`\`\`${link}` });
+      const title = `🔴 Need Attention | ${label}${parts > 1 ? ` (${i + 1}/${parts})` : ""}`;
+      out.push({ city, text: `${title} — ${rows.length} delayed items, ${people.size} FOs/IFOs (${when})`, blocks: [
+        { type: "header", text: { type: "plain_text", text: title } },
+        { type: "section", text: { type: "mrkdwn", text: `${when}\n\nHi Team,\n\nThe following inventory items are overdue for return. Please follow up with the respective FOs and IFOs and ensure the items are returned.` } },
+        { type: "table", rows: [head, ...chunk].map(row => row.map(value => ({ type: "raw_text", text: value.slice(0, 500) || "—" }))) },
+        { type: "section", text: { type: "mrkdwn", verbatim: true, text: `*Total delayed items:* ${rows.length}\n*Total FOs/IFOs:* ${people.size}${link}` } },
+      ] });
     }
   }
   return out;
@@ -110,20 +99,22 @@ export async function postAttentionToSlack(now = new Date()): Promise<number> {
   const [items, people, hubs] = await Promise.all([store.list("items"), store.list("people"), store.list("hubs")]);
   const report = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
   const host = (process.env.REPLIT_DOMAINS ?? "").split(",")[0];
-  const when = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(now);
+  const date = now.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+  const time = now.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase();
+  const when = `*Date:* ${date} | *Time:* ${time} IST`;
   const holderOf = new Map(items.map((i) => [i.item_id, i.current_holder]));
   const mobileOf = new Map(people.map((p) => [p.person_id, p.mobile]));
   const mobileOfItem = new Map(report.delayed.map((r) => [r.id, mobileOf.get(holderOf.get(r.id) ?? "") ?? ""]));
   const assetTagOf = new Map(items.map((i) => [i.item_id, assetTag(i.attributes)]));
-  const messages = cityMessages(report.delayed, mobileOfItem, when, host ? `https://${host}` : "", assetTagOf);
+  const messages = cityMessages(report.delayed, mobileOfItem, when, host ? `https://${host}` : "", assetTagOf, holderOf);
   const connectors = new ReplitConnectors();
   const channel = SLACK_CHANNEL.replace(/^#/, "");
   if (messages.length === 0) {
-    await slack(connectors, "/chat.postMessage", { channel, text: `No FO/IFO items need attention right now (${when}).`, mrkdwn: true });
+    await slack(connectors, "/chat.postMessage", { channel, text: `No FO/IFO items need attention right now (${date}, ${time} IST).`, mrkdwn: true });
     return 1;
   }
   for (const m of messages) {
-    await slack(connectors, "/chat.postMessage", { channel, text: m.text, mrkdwn: true, unfurl_links: false });
+    await slack(connectors, "/chat.postMessage", { channel, text: m.text, blocks: m.blocks, mrkdwn: true, unfurl_links: false });
     await new Promise((r) => setTimeout(r, 1100)); // Slack asks for about one message per second
   }
   return messages.length;

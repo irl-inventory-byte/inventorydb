@@ -252,3 +252,54 @@
   color: var(--link-text);
   text-decoration: underline;
 }
+
+.viewPhoto {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--link-text);
+  cursor: pointer;
+  font: inherit;
+}
+.viewPhoto span {
+  background: var(--selected-bg);
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 12px 9px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.photoViewer {
+  margin: auto;
+  padding: 14px;
+  width: min(94vw, 820px);
+  max-height: 94dvh;
+  box-sizing: border-box;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--background);
+  color: var(--foreground);
+  overflow: auto;
+}
+.photoViewer::backdrop { background: rgb(0 0 0 / 75%); }
+.viewerBar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.viewerBar button { min-height: 44px; }
+.fullPhoto { display: block; width: 100%; max-height: 68dvh; object-fit: contain; margin: 10px auto; }
+.photoViewer a { display: inline-block; padding: 10px 0; color: var(--link-text); }
+
+.review, .reviewList {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-top: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.review button { min-height: 44px; white-space: normal; }
+.reviewList { width: min(255px, 68vw); }
+.reviewList > div { width: 100%; border-top: 1px solid var(--edge); padding: 8px 0; }
+.reviewToggle { cursor: pointer; padding: 8px 0; font-weight: 600; }

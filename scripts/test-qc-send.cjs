@@ -1,0 +1,91 @@
+// Run with node --import tsx. Stub external writes, not the handover planner or action.
+const assert = require('node:assert/strict');
+const stub=(path,exports)=>{require.cache[require.resolve(path)]={exports}};
+const now=new Date().toISOString();
+let email='first@example.test';
+const booking={handover_owner:email,handover_name:'Manager',booking_id:'visit',report_at:now,reported_at:now,ready_at:now,rigs:'1',rig_ids:'IC-104',fo_id:'fo',fo_name:'Officer'};
+const item={item_id:'IC-104',item_type:'rig',status:'pending',current_hub:'blr',current_holder:'im',last_event_id:'incoming'};
+const data={qc_tracker:[booking],people:[{person_id:'fo',role:'fo',name:'Officer'},{person_id:'im',role:'im',name:'Manager'}],users:[],hubs:[{hub_id:'blr',name:'Bangalore'},{hub_id:'other',name:'Other'}],qc_checks:[{item_id:'IC-104',qc_status:'repaired',recorded_at:now}]};
+const batches=[];
+const store={forTypes:()=>store,list:async tab=>data[tab],events:async()=>[],getItemsByIds:async()=>new Map([[item.item_id,item]]),
+  upsert:async(tab,rows)=>{assert.equal(tab,'qc_tracker');data[tab]=rows},appendRows:async()=>{},commitBatch:async(events,items)=>batches.push({events,items})};
+stub('../src/lib/store',{getStore:()=>store});
+stub('../src/lib/authz',{requireRole:async(...roles)=>{assert(roles.includes('im'));return {email,role:'im',personId:'im',name:'Manager'}}});
+stub('../src/lib/receipt-archive',{});
+stub('next/server',{after:()=>{}});
+stub('next/headers',{headers:async()=>new Headers()});
+stub('next/cache',{revalidatePath:()=>{}});
+stub('next/navigation',{redirect:path=>{throw Error(decodeURIComponent(path.replaceAll('+',' ')))}});
+require.extensions['.css']=m=>m.exports={};
+stub('../src/app/CameraScanButton',()=>null);
+const {createElement}=require('react');
+const {renderToStaticMarkup}=require('react-dom/server');
+const ScanBox=require('../src/app/handover/ScanBox').default;
+function scan(hub){return renderToStaticMarkup(createElement(ScanBox,{mode:'send',id:'scanned',hub,initialText:'IC-104',items:[{id:'IC-104',type:'rig',status:'pending',hub:'blr',confirmReceipt:true}]}))}
+assert.match(scan('blr'),/name="confirmReceipt"/);
+assert.doesNotMatch(scan('other'),/name="confirmReceipt"/);
+const {sendCards}=require('../src/app/handover/actions');
+function send(extra={}) {
+ const form=new FormData();for(const [k,v] of Object.entries({qcBooking:'visit',scanned:'IC-104',fromHub:'blr',hub:'blr',recipientRole:'fo',recipient:'fo',...extra}))form.set(k,v);
+ return sendCards(form);
+}
+(async()=>{
+ email='second@example.test';
+ await assert.rejects(send({confirmReceipt:'IC-104'}),/Only that person/);
+ await assert.rejects(send({qcBooking:'',confirmReceipt:'IC-104'}),/Only that person/);
+ email=booking.handover_owner;
+ await assert.rejects(send(),/send\?qcBooking=visit&error=Confirm physical receipt/);
+ await assert.rejects(send({confirmReceipt:'IC-104',fromHub:'other'}),/different hub/);
+ await assert.rejects(send({recipient:'wrong'}),/This handover is for/);
+ await assert.rejects(send({qcBooking:'',recipient:'wrong'}),/handover\/send\?error=.*different FO/);
+ const other={...item,item_id:'IC-105',status:'in_stock'};
+ store.getItemsByIds=async()=>new Map([[item.item_id,item],[other.item_id,other]]);
+ await assert.rejects(send({scanned:'IC-104\nIC-105',confirmReceipt:'IC-104'}),/Not allocated to this ticket: IC-105/);
+ data.qc_checks[0].qc_status='fail';
+ await assert.rejects(send({confirmReceipt:'IC-104'}),/error=/);
+ data.qc_checks[0].qc_status='repaired';
+ assert.equal(batches.length,0);assert(!booking.hand_at);
+ await assert.rejects(send({qcBooking:'',confirmReceipt:'IC-104'}),/qc-tracker\?view=im&ok=Assets issued.*ticket=visit/);
+ assert.equal(data.qc_tracker[0].handover_owner,'');
+ assert.deepEqual(batches[0].events.map(e=>e.action),['receive','check_out']);
+ assert.equal(batches[0].items[0].status,'with_fo');
+ assert.equal(data.qc_tracker[0].issue_batch,batches[0].events[1].batch_id);
+ assert(data.qc_tracker[0].hand_at && data.qc_tracker[0].issued_at);
+ await assert.rejects(send(),/already issued/);assert.equal(batches.length,1);
+ data.qc_tracker=[booking];item.status='in_stock';
+ await assert.rejects(send(),/qc-tracker\?view=im&ok=Assets issued.*ticket=visit/);
+ assert.deepEqual(batches[1].events.map(e=>e.action),['check_out']);
+ // After reconciliation the old ticket is historical, even before FO clear out.
+ const old={...booking,booking_id:'old',fo_id:'previous',fo_name:'Previous',issued_at:now,issue_batch:'old-batch'};
+ const fresh={...booking,booking_id:'new',rig_ids:'IC-104;IC-105',rigs:'2'};
+ data.people.push({person_id:'previous',role:'fo',name:'Previous'});
+ data.qc_tracker=[old,fresh];
+ data.items=[item,other];
+ const SendPage=require('../src/app/handover/send/page').default;
+ const page=await SendPage({searchParams:Promise.resolve({qcBooking:'new'})});
+ const markup=renderToStaticMarkup(page);
+ assert.match(markup,/Send items to Officer/);
+ assert.match(markup,/name="recipient" value="fo"/);
+ assert.doesNotMatch(markup,/Previous|aria-label="Person"/);
+ data.qc_checks.push({item_id:other.item_id,qc_status:'pass',recorded_at:now});
+ await assert.rejects(send({qcBooking:'old'}),/one booking|already issued/);
+ await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105',recipient:'previous'}),/different FO/);
+ assert.equal(batches.length,2);
+ await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105'}),/ticket=new/);
+ assert.deepEqual(batches[2].items.map(i=>i.current_holder),['fo','fo']);
+ assert.deepEqual(batches[2].events.map(e=>e.to_id),['fo','fo']);
+ assert.equal(data.qc_tracker[0].booking_id,'new');
+ assert.equal(old.issue_batch,'old-batch');
+ const prior={...old,ready_at:new Date(Date.now()-60000).toISOString(),issue_batch:'',issued_at:''};
+ const returned={...fresh,rig_ids:'IC-104;IC-105;IC-106',rigs:'3'};
+ const third={...item,item_id:'IC-106'};
+ data.qc_tracker=[prior,returned];
+ data.qc_checks.push({item_id:third.item_id,qc_status:'pass',recorded_at:now},
+   {item_id:item.item_id,qc_status:'qc_pending',recorded_at:new Date(Date.now()-30000).toISOString()});
+ store.getItemsByIds=async()=>new Map([item,other,third].map(r=>[r.item_id,r]));
+ await assert.rejects(send({qcBooking:'old',recipient:'previous'}),/one booking|no longer ready/);
+ await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105\nIC-106'}),/ticket=new/);
+ assert.deepEqual(batches[3].events.map(e=>e.to_id),['fo','fo','fo']);
+ assert.equal(prior.issued_at,'');
+ console.log('QC Send receipt, validation, matching, checkout and redirect passed');
+})();

@@ -1,3 +1,4 @@
+import { reviewRole } from "@/lib/ifo-review";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/authz";
@@ -37,6 +38,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
   if (!canManageIfoTrips(user)) redirect("/?denied=1");
   const sp = await searchParams;
   const [people, cities, trips, forTurns] = await Promise.all([getStore().list("people"), hubCities(), listTrips(), activeTripsForTurns()]);
+  const roles = new Map(await Promise.all(trips.map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
   const ifos = people.filter((p) => p.role === "ifo" && p.active !== "false").sort((a, b) => a.name.localeCompare(b.name));
   const now = istTimestamp();
   const turns = ifoTurns(ifos, forTurns, Date.parse(now));
@@ -270,7 +272,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                         <td className={styles.num}>{totalOf(tr.items)}</td>
                         <td>
                           <Chip tone={w.tone}>{w.text}</Chip>
-                          <TripFiles tr={tr} />
+                          <TripFiles tr={tr} role={roles.get(tr.trip_id)} />
                         </td>
                         <td>
                           {formatIst(tr.created_at)}

@@ -1,11 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { currentAllocations, currentTicket, handoverOwner, handoverConflict, withBooking } from "@/lib/qc-cycle";
 import { redirect } from "next/navigation";
-import { after } from "next/server";
 import { displayName } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
-import { planSend, type HandoverPlan } from "@/lib/handover";
 import { newId } from "@/lib/new-id";
 import {
   KIT_PER_RIG,
@@ -28,11 +27,9 @@ import {
   duplicateVisit,
   isQcCity,
 } from "@/lib/qc-tracker";
-import { archiveReceipt } from "@/lib/receipt-archive";
 import type { QcBooking } from "@/lib/schema";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
-import { run, siteUrl } from "../handover/actions";
 import {
   sheetPicks,
   MAX_SHEET_ROWS,
@@ -70,7 +67,9 @@ async function whoIs(user: User) {
 }
 
 async function loadBooking(view: string, id: string) {
-  const all = await getStore().list("qc_tracker");
+  const store = getStore();
+  const [rows, checks] = await Promise.all([store.list("qc_tracker"), store.list("qc_checks")]);
+  const all = currentAllocations(rows, checks);
   const b = all.find((r) => r.booking_id === id);
   if (!b) back(view, { error: "That booking was not found. Refresh the page." });
   return { b: b!, all };
@@ -81,22 +80,8 @@ async function save(row: QcBooking) {
   revalidatePath(PAGE);
 }
 
-// QC and IM may now update the same booking at once. Since the store writes whole
-// rows, serialize their read/modify/write cycles per booking on this single server.
-const bookingUpdates = new Map<string, Promise<void>>();
 async function updateOne(fd: FormData, action: (data: FormData) => Promise<void>) {
-  const id = field(fd, "id");
-  const prior = bookingUpdates.get(id) ?? Promise.resolve();
-  let release!: () => void;
-  const turn = new Promise<void>(resolve => { release = resolve; });
-  bookingUpdates.set(id, turn);
-  await prior;
-  try {
-    await action(fd);
-  } finally {
-    release();
-    if (bookingUpdates.get(id) === turn) bookingUpdates.delete(id);
-  }
+  return withBooking(field(fd, "id"), () => action(fd));
 }
 
 /* ---------------- Ops (IC login): book, edit, cancel ---------------- */
@@ -156,7 +141,7 @@ type Fields = Awaited<ReturnType<typeof bookingFields>>;
 function newRow(f: Fields, by: { email: string; name: string }): QcBooking {
   const now = istTimestamp();
   const empty = Object.fromEntries(
-    ["rig_ids", "prep_at", "prep_by", "ready_at", "ready_by", "reported_at", "reported_by", "hand_at", "hand_by", "issued_at",
+    ["rig_ids", "prep_at", "prep_by", "ready_at", "ready_by", "reported_at", "reported_by", "hand_at", "hand_by", "handover_owner", "handover_name", "issued_at",
       "issued_by", "issue_batch", "exit_at", "exit_by", "leave_at", "leave_by", "cancel_at", "cancel_by", "cancel_reason",
       "edit_reason", "edit_at", "late_comment", "late_comment_at", "late_comment_by"].map((k) => [k, ""]),
   );
@@ -177,7 +162,7 @@ function newRow(f: Fields, by: { email: string; name: string }): QcBooking {
 export async function createBooking(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   const f = await bookingFields(fd, "ops");
-  const all = await getStore().list("qc_tracker");
+  const all = (await getStore().list("qc_tracker")).map(row => currentTicket(row));
   if (duplicateVisit(all, f)) {
     back("ops", { error: `${f.fo_name} already has an open booking for this business location and day. Edit that one instead.` });
   }
@@ -200,7 +185,7 @@ class RowError extends Error {}
 export async function createBulkBookings(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   const count = Math.min(50, Number(field(fd, "rows")) || 0);
-  const all = await getStore().list("qc_tracker");
+  const all = (await getStore().list("qc_tracker")).map(row => currentTicket(row));
   const by = { email: (user.email ?? "").toLowerCase(), name: await whoIs(user) };
   const made: QcBooking[] = [];
   const failed: string[] = [];
@@ -239,7 +224,7 @@ async function editBookingLocked(fd: FormData) {
   if (b.cancel_at || b.reported_at || b.leave_at) back("ops", { error: "This booking can't be edited any more: the FO has reported, or it was closed." });
   const reason = field(fd, "reason").slice(0, 300);
   const f = await bookingFields(fd, "ops", b);
-  if (duplicateVisit(await getStore().list("qc_tracker"), f, b.booking_id)) {
+  if (duplicateVisit((await getStore().list("qc_tracker")).map(row => currentTicket(row)), f, b.booking_id)) {
     back("ops", { error: `${f.fo_name} already has an open booking for this business location and day.` });
   }
   // Save only when something really changed.
@@ -317,7 +302,7 @@ export async function cancelSelected(fd: FormData) {
   const keep = Object.fromEntries(["from", "to", "hub", "q", "fo", "ops", "ic", "qc", "im"].map((k) => [k, field(fd, k)]).filter(([, v]) => v));
   if (!ids.length) back("records", { ...keep, error: "Tick at least one booking." });
   const reason = cancelReason(fd, "records", keep);
-  const all = await getStore().list("qc_tracker");
+  const all = (await getStore().list("qc_tracker")).map(row => currentTicket(row));
   const now = istTimestamp();
   const name = await whoIs(user);
   const done: QcBooking[] = [];
@@ -413,18 +398,34 @@ async function startPrepLocked(fd: FormData) {
 }
 
 export async function prepareBooking(fd: FormData) {
-  return updateOne(fd, prepareBookingLocked);
+  // Competing tickets must re-read reservations after the other allocation saves.
+  if (!field(fd, "id")) return back("qc", {error: "Select a booking first."});
+  return withBooking("", () => updateOne(fd, prepareBookingLocked));
 }
 
 async function prepareBookingLocked(fd: FormData) {
   const { user, b, all, v } = await preparer(fd);
-  const markReady = field(fd, "ready") === "1";
+  const replace = field(fd, "replace") === "1";
+  const reason = field(fd, "reason").slice(0, 300);
+  const markReady = replace || field(fd, "ready") === "1";
+  if (b.issue_batch) return back(v, {error: "This ticket already has an issue receipt."});
+  if (replace) {
+    if (!b.ready_at || field(fd, "previous") !== b.rig_ids || field(fd, "foId") !== b.fo_id || field(fd, "readyAt") !== b.ready_at)
+      return back(v, {error: "The allocation changed. Refresh the ticket before replacing rigs."});
+    if (b.handover_owner) return back(v, {error: "Release the unfinished handover before changing rigs."});
+    if (!reason) return back(v, {error: "Enter a reason for changing the rig allocation."});
+  }
   if (!isOpen(b) || b.hand_at) back(v, { error: "This booking is closed or the handover has started." });
   if (!needsQc(b)) back(v, { error: "This booking has no rigs, so it doesn't need preparing." });
   if (!b.prep_at) back(v, { error: `Click "Prepare rigs" for ${b.fo_name} first.` });
-  if (b.ready_at) back(v, { error: `${b.fo_name}'s rigs are already ready. To change them, pull them back first.` });
+  if (b.ready_at && !replace) back(v, { error: `${b.fo_name}'s rigs are already ready. To change them, pull them back first.` });
 
-  const typed = fd.getAll("rig").map((v) => String(v).trim()).filter(Boolean);
+  const entered = fd.getAll("rig").map((value) => String(value).trim()).filter(Boolean);
+  // The QC form supplies the numeric part. Older open forms may send a full ID.
+  if ((replace || v === "qc") && entered.some(value => !/^(?:IC-)?[0-9]+$/i.test(value))) {
+    return back(v, { error: "Enter only digits after IC- for each rig." });
+  }
+  const typed = (replace || v === "qc") ? entered.map(value => `IC-${value.replace(/^IC-/i, "")}`) : entered;
   const need = Number(b.rigs) || 0;
   if (!typed.length) back(v, { error: `Enter the rig IDs for ${b.fo_name}.` });
   if (markReady && typed.length !== need) back(v, { error: `${b.fo_name} needs ${need} rig${need === 1 ? "" : "s"}. Enter all of them before marking ready.` });
@@ -440,7 +441,7 @@ async function prepareBookingLocked(fd: FormData) {
   const ids: string[] = [];
   const problems: string[] = [];
   const takenBy = new Map<string, string>();
-  for (const o of all) if (o.booking_id !== b.booking_id && isOpen(o)) for (const r of rigList(o)) takenBy.set(r, o.fo_name);
+  for (const o of all) if (o.booking_id !== b.booking_id && isOpen(o) && !o.issue_batch) for (const r of rigList(o)) takenBy.set(r, o.fo_name);
   for (const t of typed) {
     const item = found.get(t);
     if (!item || item.item_type !== "rig") { problems.push(`${t}: not a rig in the inventory`); continue; }
@@ -449,7 +450,8 @@ async function prepareBookingLocked(fd: FormData) {
     if (takenBy.has(id)) { problems.push(`${id}: already set aside for ${takenBy.get(id)}`); continue; }
     // QC passed or RTD (repaired by hardware, ready to deploy) can both be set aside.
     if (!["pass", "repaired"].includes(latestQc.get(id)?.status ?? "")) { problems.push(`${id}: not QC passed or RTD`); continue; }
-    if (!["in_stock", "with_qc", "pending", "pending_qc"].includes(item.status)) { problems.push(`${id}: not in stock (${item.status.replace(/_/g, " ")})`); continue; }
+    if (markReady && !["in_stock", "pending"].includes(item.status)) { problems.push(`${id}: send the rig to the IM before marking ready`); continue; }
+    if (!["in_stock", "with_qc", "pending"].includes(item.status)) { problems.push(`${id}: not in stock (${item.status.replace(/_/g, " ")})`); continue; }
     ids.push(id);
   }
   if (problems.length) back(v, { error: `Not saved. ${problems.join("; ")}.` });
@@ -458,6 +460,11 @@ async function prepareBookingLocked(fd: FormData) {
   const name = await whoIs(user);
   await save({
     ...b,
+    ...(replace && {
+      edit_count: String((Number(b.edit_count) || 0) + 1),
+      edit_at: now,
+      edit_reason: `Allocation ${b.rig_ids} → ${ids.join(";")} by ${name}: ${reason}`,
+    }),
     rig_ids: ids.join(";"),
     prep_at: b.prep_at || now,
     prep_by: b.prep_by || name,
@@ -478,7 +485,7 @@ async function pullBackLocked(fd: FormData) {
   if (!reason) back(v, { error: "Give a reason for pulling the rigs back." });
   await save({
     ...b,
-    rig_ids: "", prep_at: "", prep_by: "", ready_at: "", ready_by: "",
+    rig_ids: "", prep_at: "", prep_by: "", ready_at: "", ready_by: "", handover_owner: "", handover_name: "",
     edit_reason: `Rigs pulled back (${rigList(b).join(", ")}) by ${await whoIs(user)}: ${reason}`,
     edit_at: istTimestamp(),
   });
@@ -511,27 +518,39 @@ async function imStepLocked(fd: FormData) {
       const person = (await getStore().list("people")).find(p => id && p.person_id === id && p.active !== "false" && (p.role === "fo" || p.role === "ifo"));
       if (!person) return back("im", { error: "Select the reporting FO from Manage people before handover." });
       linked = { ...b, fo_id: person.person_id, fo_name: person.name, fo_phone: person.mobile ?? "" };
-      if (duplicateVisit(await getStore().list("qc_tracker"), linked, b.booking_id)) return back("im", { error: "This FO already has an open booking for this business visit." });
+      if (duplicateVisit((await getStore().list("qc_tracker")).map(row => currentTicket(row)), linked, b.booking_id)) return back("im", { error: "This FO already has an open booking for this business visit." });
     }
     await save({ ...linked, reported_at: now, reported_by: name });
     back("im", { ok: `${linked.fo_name} reported at ${now.slice(11, 16)}.${b.ready_at ? "" : " Rig preparation is now a priority."}` });
   }
   if (step === "leave") {
+    if (b.handover_owner) back("im", { error: "Handover is in progress. Release it before marking leave." });
     if (b.issued_at || b.hand_at) back("im", { error: "The handover has started; FO on leave can't be recorded now." });
     await save({ ...b, leave_at: now, leave_by: name });
     back("im", { ok: `${b.fo_name} marked on leave.` });
+  }
+  if (step === "release") {
+    if (!isOpen(b) || !b.handover_owner || (b.handover_owner !== handoverOwner(user) && user.role !== "admin"))
+      return back("im", { error: "Only the assigned IM or an admin can release an open handover." });
+    await save({ ...b, handover_owner: "", handover_name: "" });
+    return back("im", { ok: `Handover released for ${b.fo_name}. No assets issued.` });
   }
   if (step === "handover") {
     if (!b.fo_id) return back("im", { error: "Verify the reporting FO first." });
     if (!b.reported_at) back("im", { error: "Record FO reported first." });
     if (!b.ready_at) back("im", { error: "The rigs are not marked ready yet." });
-    if (b.hand_at) back("im", { error: `Handover was already started by ${b.hand_by || "someone else"}.` });
+    if (!isOpen(b) || b.hand_at) back("im", { error: `Handover was already started by ${b.hand_by || "someone else"}.` });
     if (!needsQc(b)) {
       // No rigs to send: nothing goes through the Send window, so the handover also completes the issue.
       await save({ ...b, hand_at: now, hand_by: name, issued_at: now, issued_by: name, issue_batch: "" });
-      back("im", { ok: `Items issued to ${b.fo_name}.` });
+      return back("im", { ok: `Items issued to ${b.fo_name}.`, ticket: b.booking_id });
     }
-    await save({ ...b, hand_at: now, hand_by: name });
+    const owner = handoverOwner(user);
+    if (!owner) return back("im", { error: "Sign in with your IM account to start handover." });
+    const conflict = handoverConflict(b, owner);
+    if (conflict) return back("im", { error: conflict });
+    // Keep the reservation through Back and validation errors. Do not stamp completion.
+    if (!b.handover_owner) await save({ ...b, handover_owner: owner, handover_name: name });
     // The rigs are sent in the normal Send window; that send marks the booking "Assets issued" by itself.
     redirect(`/handover/send?${new URLSearchParams({ qcBooking: b.booking_id })}`);
   }
@@ -542,71 +561,6 @@ async function imStepLocked(fd: FormData) {
     back(view, { ok: `${b.fo_name} cleared out. Receive the returned rigs on Receive items as usual.` });
   }
   back("im", { error: "Unknown step." });
-}
-
-/**
- * Assets issued: the rigs are sent to the FO the normal way (same rules, event and receipt as Send items),
- * from the hub they are in stock at, then the booking is stamped. Nothing is stamped if the send is refused.
- */
-export async function issueAssets(fd: FormData) {
-  const user = await requireRole(...QC_TRACKER_IM_ROLES);
-  const { b } = await loadBooking("im", field(fd, "id"));
-  if (!b.ready_at) back("im", { error: "The rigs are not marked ready yet, so nothing can be issued." });
-  if (!b.fo_id || !b.hand_at) back("im", { error: "Verify the FO and start the handover first." });
-  if (b.issued_at) back("im", { error: "Already issued." });
-  const name0 = await whoIs(user);
-  if (!needsQc(b)) {
-    // No rigs: the other items aren't tracked one by one, so just record that they were issued.
-    await save({ ...b, issued_at: istTimestamp(), issued_by: name0, issue_batch: "" });
-    back("im", { ok: `Items issued to ${b.fo_name}.` });
-  }
-  const rigs = rigList(b);
-  if (!rigs.length) back("im", { error: "No rigs are set aside for this booking yet." });
-
-  const form = new FormData();
-  form.set("scanned", rigs.join("\n"));
-  form.set("recipient", b.fo_id);
-  form.set("by", field(fd, "by"));
-  const name = name0;
-  const checks = await getStore().list("qc_checks");
-  const latest = new Map<string, { at: string; status: string }>();
-  for (const c of checks) {
-    const prev = latest.get(c.item_id);
-    if (!prev || Date.parse(c.recorded_at) >= Date.parse(prev.at)) latest.set(c.item_id, { at: c.recorded_at, status: c.qc_status });
-  }
-  const qcStatus = new Map([...latest].map(([k, v]) => [k, v.status]));
-
-  await run(
-    form,
-    `${PAGE}`,
-    (targets, ctx): HandoverPlan => {
-      const hubs = [...new Set(targets.map((t) => t.current_hub))];
-      if (hubs.length > 1) {
-        return { events: [], items: [], errors: ["The rigs are at different hubs. Receive them into one hub's stock first."] };
-      }
-      const fo = ctx.people.find((p) => p.person_id === b.fo_id);
-      return planSend(
-        targets,
-        {
-          fromHub: hubs[0] ?? "",
-          recipient: b.fo_id,
-          toHub: fo?.hub || b.hub,
-          note: `QC checkout tracker: issued to ${b.fo_name}.`,
-        },
-        { ...ctx, qcStatus },
-      );
-    },
-    () => ({ view: "im", ok: `Assets issued to ${b.fo_name}. The rigs are now recorded as sent to the FO.` }),
-    async (plan) => {
-      const batchId = plan.events[0]?.batch_id ?? "";
-      await save({ ...b, issued_at: istTimestamp(), issued_by: name, issue_batch: batchId });
-      if (batchId) {
-        const base = await siteUrl();
-        after(() => archiveReceipt(batchId, base));
-      }
-    },
-    { roles: QC_TRACKER_IM_ROLES, actorRoles: ["im"] },
-  );
 }
 
 /* ---------------- Ops: book from an uploaded Excel / CSV sheet ---------------- */
@@ -784,7 +738,7 @@ export async function bookSheetRows(fd: FormData): Promise<BookResult> {
     return { booked: [], failed: [], message: "Nothing to book. Upload the sheet again." };
   }
   const store = getStore();
-  const [all, people, users] = await Promise.all([store.list("qc_tracker"), store.list("people"), store.list("users")]);
+  const [all, people, users] = await Promise.all([store.list("qc_tracker").then(rows => rows.map(row => currentTicket(row))), store.list("people"), store.list("users")]);
   const ics = icNames(people, users);
   const email = (user.email ?? "").toLowerCase();
   const eligibleFos = people.filter(p => (p.role === "fo" || p.role === "ifo") && p.active !== "false");

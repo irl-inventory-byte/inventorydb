@@ -7,8 +7,14 @@ export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   // Need attention to Slack at fixed IST times: published app only, so the dev server never posts as well.
   if (process.env.NODE_ENV === "production" && process.env.REPLIT_DEPLOYMENT === "1") {
+    const { expireTickets } = await import("./lib/qc-expiry");
+    void expireTickets();
+    setInterval(() => void expireTickets(), 60_000).unref();
     const { slackTick } = await import("./lib/slack-attention");
     setInterval(() => void slackTick(), 60_000).unref();
+    const { hardwareTick } = await import("./lib/hardware-alert");
+    void hardwareTick();
+    setInterval(() => void hardwareTick(), 60_000).unref();
   }
   if (process.env.NODE_ENV !== "production" || process.env.STORE !== "supabase") return;
   // Memory use every 10 minutes, so a slow climb towards the heap limit shows in the deployment logs.
