@@ -1,3 +1,4 @@
+import { SHARED_CITY, SHARED_HUBS } from "@/lib/ifo-cities";
 import { getStore } from "@/lib/store";
 
 /** An IM's city: the city of their hub in Manage people ("" when not linked or no hub). */
@@ -18,6 +19,9 @@ export async function hubCities(): Promise<string[]> {
     if (h.active === "false") continue;
     const c = (h.city || "").trim();
     if (c && !seen.has(c.toLowerCase())) seen.set(c.toLowerCase(), c);
+  }
+  if (SHARED_HUBS.every(city => seen.has(city.toLowerCase()))) {
+    seen.set(SHARED_CITY.toLowerCase(), SHARED_CITY);
   }
   return [...seen.values()].sort();
 }

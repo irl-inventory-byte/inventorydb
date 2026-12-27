@@ -21,15 +21,13 @@ type Delayed = AttentionReport["delayed"][number];
 const ROWS_PER_MESSAGE = 50;
 type CityMessage = { city: string; text: string; blocks: Record<string, unknown>[] };
 
-/** Keep totals and numbering city-wide, including when the table spans messages. */
+/** Keep numbering city-wide, including when the table spans messages. */
 export function cityMessages(
   delayed: Delayed[],
   mobileOfItem: Map<string, string>,
   when: string,
-  baseUrl: string,
   /** Asset Tag per item (mobiles); shown instead of the IMEI. Items without one show their ID. */
   assetTagOf: Map<string, string>,
-  holderOf: Map<string, string>,
 ): CityMessage[] {
   const byCity = new Map<string, Delayed[]>();
   for (const r of delayed) {
@@ -43,7 +41,6 @@ export function cityMessages(
   const cities = [...byCity.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
   for (const [city, rows] of cities) {
     rows.sort((a, b) => a.person.localeCompare(b.person) || b.hours - a.hours || a.id.localeCompare(b.id));
-    const people = new Set(rows.map(r => holderOf.get(r.id) || `${r.role}:${r.person}`));
     const cells = rows.map((r, index) => [
       String(index + 1), r.person, r.role,
       mobileOfItem.get(r.id) ? formatMobile(mobileOfItem.get(r.id)!) : "-",
@@ -52,15 +49,13 @@ export function cityMessages(
     const head = ["S.No.", "FO/IFO Name", "Role", "Contact", "Item Type", "Asset Tag / ID", "Delay"];
     const parts = Math.ceil(cells.length / ROWS_PER_MESSAGE);
     const label = city.replace(/[<>|\r\n]/g, " ").slice(0, 90);
-    const link = baseUrl ? `\n\n<${baseUrl}/attention?${new URLSearchParams({ city })}|View ${label} Need Attention Report>` : "";
     for (let i = 0; i < parts; i++) {
       const chunk = cells.slice(i * ROWS_PER_MESSAGE, (i + 1) * ROWS_PER_MESSAGE);
       const title = `🔴 Need Attention | ${label}${parts > 1 ? ` (${i + 1}/${parts})` : ""}`;
-      out.push({ city, text: `${title} — ${rows.length} delayed items, ${people.size} FOs/IFOs (${when})`, blocks: [
+      out.push({ city, text: `${title} (${when})`, blocks: [
         { type: "header", text: { type: "plain_text", text: title } },
-        { type: "section", text: { type: "mrkdwn", text: `${when}\n\nHi Team,\n\nThe following inventory items are overdue for return. Please follow up with the respective FOs and IFOs and ensure the items are returned.` } },
+        { type: "section", text: { type: "mrkdwn", text: `${when}\n\nHi Team,` } },
         { type: "table", rows: [head, ...chunk].map(row => row.map(value => ({ type: "raw_text", text: value.slice(0, 500) || "—" }))) },
-        { type: "section", text: { type: "mrkdwn", verbatim: true, text: `*Total delayed items:* ${rows.length}\n*Total FOs/IFOs:* ${people.size}${link}` } },
       ] });
     }
   }
@@ -98,7 +93,6 @@ export async function postAttentionToSlack(now = new Date()): Promise<number> {
   const store = getStore();
   const [items, people, hubs] = await Promise.all([store.list("items"), store.list("people"), store.list("hubs")]);
   const report = buildAttentionReport(items, await loadAttentionFacts(store, items, now), people, hubs, now);
-  const host = (process.env.REPLIT_DOMAINS ?? "").split(",")[0];
   const date = now.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
   const time = now.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase();
   const when = `*Date:* ${date} | *Time:* ${time} IST`;
@@ -106,7 +100,7 @@ export async function postAttentionToSlack(now = new Date()): Promise<number> {
   const mobileOf = new Map(people.map((p) => [p.person_id, p.mobile]));
   const mobileOfItem = new Map(report.delayed.map((r) => [r.id, mobileOf.get(holderOf.get(r.id) ?? "") ?? ""]));
   const assetTagOf = new Map(items.map((i) => [i.item_id, assetTag(i.attributes)]));
-  const messages = cityMessages(report.delayed, mobileOfItem, when, host ? `https://${host}` : "", assetTagOf, holderOf);
+  const messages = cityMessages(report.delayed, mobileOfItem, when, assetTagOf);
   const connectors = new ReplitConnectors();
   const channel = SLACK_CHANNEL.replace(/^#/, "");
   if (messages.length === 0) {

@@ -137,6 +137,13 @@ export class SwitchingBackend implements TableBackend {
     return this.active.ensureTabs();
   }
 
+  async hasAcknowledgment(batchId: string): Promise<boolean> {
+    await this.ready;
+    const backend = this.active;
+    if (backend.hasAcknowledgment) return backend.hasAcknowledgment(batchId);
+    return (await backend.readAll("acknowledgments")).some(row => row.batch_id === batchId);
+  }
+
   async readAll(tab: TabName): Promise<Row[]> {
     await this.ready;
     return this.active.readAll(tab);
@@ -146,6 +153,13 @@ export class SwitchingBackend implements TableBackend {
   async changeMarks(): Promise<Map<string, string>> {
     await this.ready;
     return this.state === "postgres" ? this.postgres.changeMarks() : new Map();
+  }
+
+  commitQcIssue(events: Row[], items: Row[], issue: Row) {
+    return this.write(async (b) => {
+      if (!b.commitQcIssue) throw new Error("Storage does not support atomic QC checkout.");
+      await b.commitQcIssue(events, items, issue);
+    });
   }
 
   append(tab: TabName, rows: Row[]) {

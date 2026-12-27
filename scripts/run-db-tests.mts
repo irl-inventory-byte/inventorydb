@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { parseSlowMoment, type ParsedSlowMoment } from "./save-waits";
 
-const TESTS = ["test-pool-errors", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-hold-watcher", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save", "test-spans-cost", "test-fo-refresh-cost"];
+const TESTS = ["test-pool-errors", "test-qc-send", "test-event-totals", "test-fo-checkouts", "test-item-summaries", "test-receipts", "test-hold-watcher", "test-rebuild-saves", "test-rebuild-fail", "test-rebuild-final-fail", "test-rebuild-kill", "test-totals-kill", "test-rebuilds-together", "test-hold-slow-save", "test-spans-cost", "test-fo-refresh-cost"];
 const PREFIX = "inventorydb_test_";
 const STALE_MS = 6 * 3600_000;
 
@@ -82,10 +82,10 @@ const ran: string[] = [];
 
 /** Runs one script under tsx with DATABASE_URL set to the scratch database; resolves with its exit code. */
 function run(name: string): Promise<number> {
-  const file = fileURLToPath(new URL(`./${name}.mts`, import.meta.url));
+  const file = fileURLToPath(new URL(`./${name}.${name === "test-qc-send" ? "cjs" : "mts"}`, import.meta.url));
   ran.push(name);
   return new Promise((resolve) => {
-    child = spawn(process.execPath, ["--import", "tsx", file], {
+    child = spawn(process.execPath, ["--import", "tsx", file, ...(name === "test-qc-send" ? ["--scratch"] : [])], {
       stdio: ["inherit", "pipe", "inherit"],
       env: { ...process.env, DATABASE_URL: scratchUrl },
     });

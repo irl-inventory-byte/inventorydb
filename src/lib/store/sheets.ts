@@ -149,6 +149,45 @@ export class SheetsBackend implements TableBackend {
     );
   }
 
+  async commitQcIssue(events: Row[], items: Row[], issue: Row) {
+    // Resolve existing row positions first (including blank lines), then send
+    // exactly one atomic Sheets request. Append events without reading history.
+    const spreadsheetId = this.id;
+    const [meta, values] = await Promise.all([
+      withRetry(() => this.api.spreadsheets.get({ spreadsheetId, fields: "sheets.properties(sheetId,title)" })),
+      withRetry(() => this.api.spreadsheets.values.batchGet({ spreadsheetId,
+        ranges: ["items!A:A", `qc_tracker!A:${columnLetter(TABS.qc_tracker.length)}`] })),
+    ]);
+    const sheetId = (tab: TabName) => {
+      const id = meta.data.sheets?.find(s => s.properties?.title === tab)?.properties?.sheetId;
+      if (id == null) throw new Error(`Missing sheet: ${tab}`);
+      return id;
+    };
+    const cells = (tab: TabName, row: Row) => ({
+      values: TABS[tab].map(c => ({ userEnteredValue: { stringValue: String(row[c] ?? "") } })),
+    });
+    const requests: sheets_v4.Schema$Request[] = [
+      { appendCells: { sheetId: sheetId("events"), rows: events.map(e => cells("events", e)), fields: "userEnteredValue" } },
+    ];
+    const update = (tab: "items" | "qc_tracker", rows: Row[], index: number) => {
+      const stored = values.data.valueRanges?.[index].values ?? [];
+      const positions = new Map(stored.map((r, i) => [String(r[0]), i]));
+      for (const row of rows) {
+        const rowIndex = positions.get(row[TABS[tab][0]]);
+        if (!rowIndex) throw new Error(`Missing ${tab} row for QC checkout.`);
+        if (tab === "qc_tracker" && TABS.qc_tracker.some((key, i) =>
+          ["issued_at", "issue_batch", "cancel_at"].includes(key) && stored[rowIndex][i])) {
+          throw new Error("QC ticket no longer available.");
+        }
+        requests.push({ updateCells: { start: { sheetId: sheetId(tab), rowIndex, columnIndex: 0 },
+          rows: [cells(tab, row)], fields: "userEnteredValue" } });
+      }
+    };
+    update("items", items, 0);
+    update("qc_tracker", [issue], 1);
+    await withRetry(() => this.api.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } }), true);
+  }
+
   async append(tab: TabName, rows: Row[]) {
     if (!rows.length) return;
 

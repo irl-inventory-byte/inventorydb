@@ -63,6 +63,7 @@
   cursor: pointer;
 }
 .ghost { background: transparent; color: inherit; border: 1px solid color-mix(in srgb, var(--foreground) 25%, transparent); }
+.bulkAdd .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .danger { background: transparent; color: var(--error-text); border: 1px solid color-mix(in srgb, var(--error-text) 40%, transparent); }
 .sm { padding: 5px 10px; font-size: 0.82rem; }
 
@@ -152,8 +153,36 @@
 .bandHead { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
 .eyebrow { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.25em; text-transform: uppercase; color: var(--muted-text); }
 .bandTitle { margin: 4px 0 0; font-size: 1.9rem; font-weight: 800; letter-spacing: -0.01em; color: var(--foreground); }
+.page .imTitle { font-size: clamp(2rem, 3.4vw, 2.65rem); line-height: 1.1; }
+.page .queueHeading { font-size: clamp(1.35rem, 2.2vw, 1.75rem); font-weight: 800; scroll-margin-top: 16px; }
 .chooseTitle { margin: 6px 0 0; font-size: 2.4rem; font-weight: 800; letter-spacing: -0.02em; color: var(--foreground); }
 .bandSub { margin: 4px 0 0; color: var(--secondary); }
+.teamSteps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: .94rem;
+  font-weight: 600;
+}
+.teamSteps li { display: flex; align-items: center; gap: 8px; }
+.teamSteps span { margin-right: 6px; color: var(--secondary); }
+.teamSteps b {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  font-size: .82rem;
+  color: var(--btn-text);
+  background: var(--btn-bg);
+}
+@media (max-width: 680px) {
+  .teamSteps { display: grid; grid-template-columns: repeat(auto-fit, minmax(142px, 1fr)); font-size: .86rem; }
+  .teamSteps span { display: none; }
+}
 .bandTabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px; border-radius: 999px; background: var(--background); border: 1px solid var(--rule); }
 .bandTab { padding: 6px 14px; border-radius: 999px; color: var(--secondary); text-decoration: none; font-weight: 600; font-size: 0.88rem; }
 .bandTab:hover { color: var(--link-text); }
@@ -251,6 +280,14 @@
 /* ---- Ticket cards (QC and IM), in a grid ---- */
 .secHead { margin: 10px 0 0; padding-bottom: 8px; border-bottom: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); }
 .cardGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; align-items: start; }
+.hourHeading {
+  grid-column: 1 / -1;
+  margin: 4px 0 -6px;
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--link-text);
+  font-size: .95rem;
+  line-height: 1.5;
+}
 .tk {
   background: var(--background);
   border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
@@ -360,3 +397,37 @@
 .ticketDetails[open] > summary::after { transform: rotate(225deg); margin-block: 4px 0; }
 .ticketDetails > summary:focus-visible { outline: 2px solid var(--btn-bg); outline-offset: 2px; }
 .ticketBody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-top: 10px; overflow-wrap: anywhere; }
+
+.moveForm { display: grid; gap: 12px; max-width: 100%; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.moveForm .field { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.moveForm select { width: 100%; min-width: 0; min-height: 44px; }
+
+.ticketQueue { display: contents; }
+.ticketQueue[aria-busy="true"] form[data-ticket-action] button { opacity: .55; pointer-events: none; }
+.ticketNotice { position: fixed; z-index: 60; top: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(92vw, 36rem); overflow-wrap: anywhere; }
+.ticketNotice > div { display: flex; align-items: center; gap: 8px; box-shadow: 0 4px 18px #0003; }
+.ticketNotice button { background: none; color: inherit; border: none; min-width: 36px; min-height: 36px; font-size: 20px; cursor: pointer; }
+
+.reportPopup {
+  position: fixed; z-index: 55; right: 16px; top: max(16px, env(safe-area-inset-top));
+  width: min(380px, calc(100vw - 32px)); max-height: 65dvh; padding: 14px;
+  display: flex; flex-direction: column; gap: 10px; background: var(--background);
+  border: 1px solid var(--edge); border-top: 4px solid var(--warn-text); border-radius: 14px;
+  color: var(--foreground); box-shadow: 0 10px 36px #0003; overflow-wrap: anywhere;
+}
+.reportHeader, .reportPopup li > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.reportHeader button { border: 0; background: transparent; color: inherit; font-size: 24px; min-width: 44px; height: 44px; cursor: pointer; }
+.reportPopup ul { margin: 0; list-style: none; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+.reportPopup li { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--edge); }
+.reportPopup li b { white-space: nowrap; color: var(--warn-text); font-size: .9rem; }
+.reportPopup li span { color: var(--muted-text); font-size: .875rem; }
+.reportPopup > button { height: auto; min-height: 44px; flex-shrink: 0; }
+@media (max-width: 550px) { .reportPopup { max-height: 50dvh; } }
+
+.prepDialog { width: min(500px, 94vw); overscroll-behavior: contain; padding: 0 18px 18px; }
+.prepHeading { display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; background: var(--background); padding: 6px 0; border-bottom: 1px solid var(--edge); z-index: 1; }
+.prepHeading button { width: 44px; height: 44px; font-size: 24px; background: transparent; color: inherit; border: none; cursor: pointer; }
+.prepDialog .tkGhost { height: auto; min-height: 44px; }
+.prepDialog .ticketBody { min-width: 0; }
+.shell:has(.prepDialog[open]) .ticketQueue[aria-busy="true"] .prepDialog form { pointer-events: none; }
+.prepFeedback { position: sticky; top: 57px; z-index: 1; }

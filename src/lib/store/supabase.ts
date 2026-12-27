@@ -59,7 +59,7 @@ export class SupabaseBackend implements TableBackend {
 
   private async call(
     method: "GET" | "POST" | "DELETE",
-    tab: TabName | "table_versions" | "events_cache",
+    tab: TabName | "table_versions" | "events_cache" | "rpc/commit_qc_issue",
     query: string,
     body?: unknown,
     extra: Record<string, string> = {},
@@ -382,6 +382,11 @@ export class SupabaseBackend implements TableBackend {
     return total;
   }
 
+  async hasAcknowledgment(batchId: string): Promise<boolean> {
+    const result = await this.call("GET", "acknowledgments", `batch_id=eq.${encodeURIComponent(batchId)}&select=ack_id&limit=1`);
+    return ((await result.json()) as unknown[]).length > 0;
+  }
+
   /** All rows, oldest first; reuses the kept copy when the table has not changed since. */
   async readAll(tab: TabName): Promise<Row[]> {
     // Events (~350K rows): a new array but the SAME row objects, not a copy of every row. Copying every
@@ -515,6 +520,15 @@ export class SupabaseBackend implements TableBackend {
 
     const rows = pages.flatMap(toRows);
     return { rows, maxSeq };
+  }
+
+  async commitQcIssue(events: Row[], items: Row[], issue: Row) {
+    // PostgREST runs a single RPC in one transaction. Never retry as separate POSTs.
+    await this.writing(["events", "items", "qc_tracker"], async () => {
+      await this.call("POST", "rpc/commit_qc_issue", "", {
+        movements: this.clean("events", events), custody: this.clean("items", items), ticket: issue,
+      });
+    }, false);
   }
 
   async append(tab: TabName, rows: Row[]) {

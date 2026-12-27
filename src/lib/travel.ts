@@ -1,4 +1,5 @@
 import type { Role } from "./schema";
+import { isIfoReviewer } from "./ifo-access";
 
 /**
  * TRAVEL DESK: bookings for IFO trips and stays, the kit they carry, and travel spend by where it was paid
@@ -28,7 +29,7 @@ export function canImportTravelSheet(user: { email?: string | null }): boolean {
 
 /** Can open the Travel Desk (editors, plus admins to view). */
 export function canUseTravelDesk(user: { role: Role; email?: string | null }): boolean {
-  return canEditTravelDesk(user) || TRAVEL_ROLES.includes(user.role);
+  return canEditTravelDesk(user) || TRAVEL_ROLES.includes(user.role) || isIfoReviewer(user);
 }
 
 /** Where money for travel is paid from. */

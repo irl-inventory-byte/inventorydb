@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { istDay } from "@/lib/time";
+import { BookingNow } from "./BookingClock";
 import s from "./tracker.module.css";
 
 const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -20,27 +22,24 @@ export default function DateTimeField({
   name,
   label,
   initial,
-  today,
   required,
 }: {
   name: string;
   label: string;
   /** "YYYY-MM-DDTHH:mm" or "" */
   initial: string;
-  /** today's IST date, the earliest date that can be picked */
-  today: string;
   required?: boolean;
 }) {
   const [date, setDate] = useState(initial.slice(0, 10));
   const [time, setTime] = useState(initial.slice(11, 16));
-  const [past, setPast] = useState(false);
+  const now = useContext(BookingNow);
+  if (now === null) throw new Error("DateTimeField requires BookingClock");
+  const today = istDay(now);
+  const originalDate = initial.slice(0, 10);
+  const missingDate = !!time && !date;
   const full = date && TIME.test(time) ? `${date}T${time}` : "";
-
-  const check = (d: string, t: string) => {
-    const v = d && TIME.test(t) ? `${d}T${t}` : "";
-    // Keeping the time a booking already had is fine, even if it has passed.
-    setPast(!!v && v !== initial && Date.parse(`${v}:00+05:30`) <= Date.now());
-  };
+  // Keeping the time a booking already had is fine, even if it has passed.
+  const past = !!full && full !== initial && Date.parse(`${full}:00+05:30`) <= now;
 
   return (
     <div className={s.field}>
@@ -49,10 +48,11 @@ export default function DateTimeField({
         <input
           type="date"
           aria-label={`${label}: date`}
-          min={initial && initial.slice(0, 10) < today ? initial.slice(0, 10) : today}
+          min={originalDate && originalDate < today ? originalDate : today}
           value={date}
-          required={required}
-          onChange={(e) => { setDate(e.target.value); check(e.target.value, time); }}
+          required={required || !!time}
+          aria-invalid={missingDate}
+          onChange={(e) => setDate(e.target.value)}
           style={{ flex: "1 1 auto" }}
         />
         <input
@@ -65,11 +65,16 @@ export default function DateTimeField({
           title="Time in 24-hour HH:mm, e.g. 09:30 or 17:35"
           value={time}
           required={required || !!date}
-          onChange={(e) => { const t = tidy(e.target.value); setTime(t); check(date, t); }}
+          onChange={(e) => setTime(tidy(e.target.value))}
           style={{ width: 80, flex: "0 0 auto" }}
         />
       </div>
       <input type="hidden" name={name} value={full} />
+      {missingDate && (
+        <span role="alert" style={{ color: "var(--error-text)", fontWeight: 600 }}>
+          Choose a date for this time{required ? "." : " or clear the time."}
+        </span>
+      )}
       {past && <span style={{ color: "var(--error-text)", fontWeight: 600 }}>Time must be later than now</span>}
     </div>
   );

@@ -68,11 +68,20 @@ export function toLocalInput(v: string): string {
   return Number.isNaN(ms) ? "" : new Date(ms + IST_MS).toISOString().slice(0, 16);
 }
 
+function reportingMidnight(ms: number) {
+  return Math.floor((ms + IST_MS) / 86_400_000) * 86_400_000 - IST_MS;
+}
+
+/** First IST midnight strictly after scheduled reporting, independent of server timezone. */
+export function reportingCutoff(reportAt: string) {
+  return reportingMidnight(t(reportAt)) + 86_400_000;
+}
+
 export function isLateBooking(createdAt: string, reportAt: string): boolean {
   const c = t(createdAt);
   const r = t(reportAt);
   if (Number.isNaN(c) || Number.isNaN(r)) return false;
-  const dayStart = Math.floor((r + IST_MS) / 86_400_000) * 86_400_000 - IST_MS; // IST midnight of reporting day
+  const dayStart = reportingMidnight(r);
   const deadline = dayStart - (24 - BOOKING_DEADLINE_HOUR) * 3_600_000;
   return c > deadline;
 }
@@ -335,7 +344,7 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     "Booking", "Status", "Business", "Road (min)", "Road (km)", "Total time (min)", "FO", "FO phone", "Location", "Rigs", "Rig IDs", "Reporting time", "Business start",
     "Booked at", "Booked by (Ops)", "Late booking", "QC prepared at", "Prepared by", "Ready at", "Ready by",
     "FO reported at", "Reported by", "Late FO", "Handover started", "Handover by", "Issued at", "Issued by",
-    "Cleared out at", "Cleared by", "FO on leave", "Cancelled at", "Cancelled by", "Cancel reason",
+    "Physical handover confirmed at", "Confirmed by", "Cleared out at", "Cleared by", "FO on leave", "Cancelled at", "Cancelled by", "Cancel reason",
     "IC late comment", "Comment by", "Comment at",
     "Edits", "Last edit reason", "Note",
     ...KIT_PER_RIG.map((k) => k.name),
@@ -346,7 +355,7 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     rigList(b).join(", "), when(b.report_at), when(b.business_at),
     when(b.created_at), b.created_by_name, b.late_booking === "yes" ? "Yes" : "", when(b.prep_at), b.prep_by, when(b.ready_at), b.ready_by,
     when(b.reported_at), b.reported_by, isLateFo(b) ? "Yes" : "", when(b.hand_at), b.hand_by, when(b.issued_at), b.issued_by,
-    when(b.exit_at), b.exit_by, b.leave_at ? formatIst(b.leave_at) : "", when(b.cancel_at), b.cancel_by, b.cancel_reason,
+    when(b.confirmed_at), b.confirmed_by, when(b.exit_at), b.exit_by, b.leave_at ? formatIst(b.leave_at) : "", when(b.cancel_at), b.cancel_by, b.cancel_reason,
     b.late_comment, b.late_comment_by, when(b.late_comment_at),
     Number(b.edit_count) || 0, b.edit_reason, b.note,
     ...kitCounts(b),

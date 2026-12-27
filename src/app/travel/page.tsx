@@ -5,6 +5,7 @@ import { withRoles } from "@/lib/mmt";
 import { readMmtSheet } from "@/lib/mmt-sheet";
 import { getStore } from "@/lib/store";
 import { canUseTravelDesk } from "@/lib/travel";
+import { travelIfoTile } from "@/lib/ifo-access";
 import TravelDashboard from "./TravelDashboard";
 
 /**
@@ -14,7 +15,8 @@ import TravelDashboard from "./TravelDashboard";
  */
 export default async function TravelDeskPage({ searchParams }: PageProps<"/travel">) {
   const user = await requireRole();
-  if (!canUseTravelDesk(user)) redirect("/?denied=1");
+  const fullAccess = canUseTravelDesk(user);
+  if (!fullAccess && !travelIfoTile(user, "/travel")) redirect("/?denied=1");
   const sp = await searchParams;
   const [sheet, people, hubs] = await Promise.all([readMmtSheet(), getStore().list("people"), getStore().list("hubs")]);
   const activeCities = [...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city || h.name).trim()).filter(Boolean))];
@@ -24,7 +26,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
       readAt={sheet.readAt}
       undated={sheet.undated}
       error={sheet.error}
-      canSeeLog
+      fullAccess={fullAccess}
       activeCities={activeCities}
       initialFrom={one(sp.from) ?? ""}
       initialTo={one(sp.to) ?? ""}

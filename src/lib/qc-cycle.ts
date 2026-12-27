@@ -1,18 +1,24 @@
 import type { QcBooking } from './schema';
-import { isOpen, rigList } from './qc-tracker';
+import { isOpen, reportingCutoff, rigList } from './qc-tracker';
 import { istTimestamp } from './time';
 
-export const EXPIRY_REASON = 'Auto-cancelled: unissued 24 hours after scheduled reporting';
+const LEGACY_EXPIRY_REASON = 'Auto-cancelled: unissued 24 hours after scheduled reporting';
+export const EXPIRY_REASON = 'Auto-cancelled: not issued by midnight IST at the end of the scheduled reporting day';
+export function autoCancelled(b: QcBooking) {
+  return !!b.cancel_at && b.cancel_by === 'System' &&
+    (b.cancel_reason === EXPIRY_REASON || b.cancel_reason === LEGACY_EXPIRY_REASON);
+}
+
 export function expired(b: QcBooking, now = Date.now()) {
-  return isOpen(b) && !b.issue_batch && now - Date.parse(b.report_at) >= 86_400_000;
+  return isOpen(b) && !b.issue_batch && now >= reportingCutoff(b.report_at);
 }
 
 // Old versions stamped handover on navigation. No issue means no completed handover.
 export function currentTicket(b: QcBooking, now = Date.now()): QcBooking {
   const ticket = b.hand_at && !b.issued_at && !b.issue_batch ? {...b, hand_at:'', hand_by:''} : b;
   if (!expired(ticket, now)) return ticket;
-  const at = istTimestamp(new Date(Date.parse(b.report_at) + 86_400_000));
-  return {...ticket, cancel_at:at, cancel_by:'System', cancel_reason:EXPIRY_REASON, updated_at:at};
+  const at = istTimestamp(new Date(reportingCutoff(b.report_at)));
+  return {...ticket, handover_owner:'', handover_name:'', cancel_at:at, cancel_by:'System', cancel_reason:EXPIRY_REASON, updated_at:at};
 }
 
 export function canIssue(b: QcBooking) {
@@ -36,6 +42,11 @@ export async function withBooking<T>(id: string, action: () => Promise<T>): Prom
   }
 }
 
+// Always acquire overlapping batches in the same order.
+export function withBookings(ids: Set<string>, action: () => Promise<void>) {
+  return [...ids].sort().reduceRight<() => Promise<void>>((next,id) => () => withBooking(id,next), action)();
+}
+
 // A reservation is not an issue. Identify the signed-in account, never the
 // editable sender or a display name (two IMs may have the same name).
 export function handoverOwner(user: {email?: string | null; viewOnly?: boolean}) {
@@ -49,7 +60,7 @@ export function handoverConflict(b: QcBooking, owner: string) {
 // An unissued reservation belongs to one QC cycle only. A later failure or
 // return to QC invalidates that rig even when a subsequent check passes again.
 // Never rewrite issued tickets: their IC numbers belong to the historical FO.
-export function currentAllocations(rows: QcBooking[], checks: {item_id:string; recorded_at:string; qc_status:string}[]) {
+export function currentAllocations(rows: QcBooking[], checks: {item_id:string; recorded_at:string; qc_status:string}[], now = Date.now()) {
   const reset = new Map<string,number>();
   for (const c of checks) {
     if (c.qc_status !== 'fail' && c.qc_status !== 'qc_pending') continue;
@@ -57,7 +68,7 @@ export function currentAllocations(rows: QcBooking[], checks: {item_id:string; r
     if (at > (reset.get(c.item_id) ?? 0)) reset.set(c.item_id, at);
   }
   return rows.map(row => {
-    const b = currentTicket(row);
+    const b = currentTicket(row, now);
     if (!isOpen(b) || b.issue_batch || !b.ready_at || !b.rig_ids) return b;
     const approved = Date.parse(b.ready_at);
     const ids = rigList(b);
@@ -65,4 +76,13 @@ export function currentAllocations(rows: QcBooking[], checks: {item_id:string; r
     if (kept.length === ids.length) return b;
     return {...b, rig_ids:kept.join(';'), ready_at:'', ready_by:'', handover_owner:'', handover_name:''};
   });
+}
+
+export function allocationVersion(b: QcBooking) {
+  return JSON.stringify([b.booking_id, b.fo_id, b.fo_name, b.hub, b.report_at, b.rigs, b.rig_ids, b.ready_at, b.updated_at]);
+}
+
+export function canReassign(b: QcBooking) {
+  return isOpen(b) && !expired(b) && !b.issue_batch && !b.handover_owner && !b.hand_at &&
+    !!b.fo_id && !!b.hub && Number(b.rigs) > 0 && rigList(b).length <= Number(b.rigs);
 }

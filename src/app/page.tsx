@@ -18,6 +18,7 @@ import { TRAVEL_DESK_EMAILS, TRAVEL_ROLES } from "@/lib/travel";
 import { canManageDemoRigs } from "@/lib/rsm";
 import { readEmailSettingsProblem, type EmailSettingsProblem } from "@/lib/receipt-email-alert";
 import { IFO_DESK_EMAILS } from "@/lib/ifo-trip";
+import { travelIfoTile } from "@/lib/ifo-access";
 import styles from "./dashboard/dashboard.module.css";
 import { Icon, type IconName } from "./dashboard/icons";
 
@@ -439,7 +440,7 @@ export default async function Home({
 
   // An IFO sees only their trip tile (user, 2026-12-19).
   const workTiles =
-    user.role === "ifo" ? WORK.filter((t) => t.href === "/ifo-trip") : user.role === "rsm" ? WORK.filter((t) => RSM_TILES.includes(t.href)) : WORK;
+    user.role === "ifo" ? WORK.filter((t) => t.href === "/ifo-trip" || travelIfoTile(user, t.href)) : user.role === "rsm" ? WORK.filter((t) => RSM_TILES.includes(t.href)) : WORK;
 
   // Admins see when receipt emails can't go out because of a settings mistake (only in the server log
   // otherwise, since a handover still saves when its email fails). A read problem just hides the notice.
@@ -455,7 +456,7 @@ export default async function Home({
   const visibleWork = workTiles.filter(
     // In the IC role only the IC tiles show, even for logins named in a tile's emails (e.g. Travel Desk).
     (t) => t.demoRigOnly ? canManageDemoRigs(user) :
-      t.roles.includes(user.role) ||
+      t.roles.includes(user.role) || travelIfoTile(user, t.href) ||
       (user.role !== "ic" && user.role !== "ifo" && (t.emails?.includes(email.toLowerCase()) ?? false)),
   );
   // Admins: related tiles sit behind group tiles (ADMIN_GROUPS); `?open=<group>` shows one group's tiles.

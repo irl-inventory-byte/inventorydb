@@ -176,7 +176,7 @@ export default function TravelDashboard({
   readAt,
   undated,
   error,
-  canSeeLog,
+  fullAccess,
   activeCities,
   initialFrom,
   initialTo,
@@ -190,7 +190,7 @@ export default function TravelDashboard({
   readAt: number;
   undated: string[];
   error?: string;
-  canSeeLog: boolean;
+  fullAccess: boolean;
   /** Cities with an active hub: only these are offered in the City filter (user 2026-12-21). */
   activeCities: string[];
   initialFrom: string;
@@ -360,7 +360,7 @@ export default function TravelDashboard({
       <div className={s.wrap} ref={shotRef}>
         <p className={s.links} data-noshot>
           <Link href="/">← Home</Link>
-          {canSeeLog && <Link href="/travel/log">Old booking log</Link>}
+          {fullAccess && <Link href="/travel/log">Old booking log</Link>}
         </p>
         <header className={s.header}>
           <div className={s.logo}>
@@ -454,12 +454,14 @@ export default function TravelDashboard({
               ))}
             </select>
           </label>
-          <a className={s.download} href={excel} data-noshot>
-            Download Excel
-          </a>
-          <button type="button" className={s.download} style={{ marginLeft: 8, border: 0, cursor: "pointer" }} onClick={downloadJpg} disabled={shooting} data-noshot>
-            {shooting ? "Making image…" : "Download JPG"}
-          </button>
+          {fullAccess && <>
+            <a className={s.download} href={excel} data-noshot>
+              Download Excel
+            </a>
+            <button type="button" className={s.download} style={{ marginLeft: 8, border: 0, cursor: "pointer" }} onClick={downloadJpg} disabled={shooting} data-noshot>
+              {shooting ? "Making image…" : "Download JPG"}
+            </button>
+          </>}
         </div>
 
         {undated.length > 0 && (

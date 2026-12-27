@@ -5,7 +5,7 @@ import { STATUS_LABELS, one } from "@/lib/labels";
 import type { QcCheck, Role, Status } from "@/lib/schema";
 import { SEND_ROLES, canSeeType, handoverStoreFor } from "@/lib/access";
 import styles from "../form.module.css";
-import { sendCards } from "../actions";
+import SendForm from "./SendForm";
 import SendScanFields from "./SendScanFields";
 import { currentAllocations, canIssue, handoverConflict, handoverOwner } from "@/lib/qc-cycle";
 import { redirect } from "next/navigation";
@@ -17,7 +17,8 @@ import SendToFields from "./SendToFields";
 import { personHasRole, secondaryByPerson } from "@/lib/roles";
 import { mobileAliases } from "@/lib/scan";
 import BackLink from "../../BackLink";
-import { rigList } from "@/lib/qc-tracker";
+import { reportingCutoff, rigList } from "@/lib/qc-tracker";
+import QcSendActions from "./QcSendActions";
 import { getStore } from "@/lib/store";
 import { canManageDemoRigs, demoRigManagers, isDemoRigManager, sendableToRsm } from "@/lib/rsm";
 
@@ -192,7 +193,7 @@ export default async function SendPage({
           Only these rigs can be issued on this ticket. If QC changed the allocation, update the ticket first.
         </p>
       )}
-      <form action={sendCards} className={styles.form}>
+      <SendForm desk={!qcBooking && !user.viewOnly && (user.role === "im" || user.role === "admin")}>
         {qcBooking && <input type="hidden" name="qcBooking" value={qcBooking.booking_id} />}
         <div className={styles.field}>
           <label className={styles.label} htmlFor="by">
@@ -301,10 +302,19 @@ export default async function SendPage({
           </div>
         </div>
 
-        <div className={styles.actions}>
-          <button type="submit">{qcBooking ? `Send items to ${qcBooking.fo_name}` : "Send items"}</button>
-          <Link href="/handover/receive">Receive items instead →</Link>
-        </div>
+        {qcBooking ? (
+          <QcSendActions
+            key={qcBooking.booking_id}
+            cutoff={reportingCutoff(qcBooking.report_at)}
+            initialNow={new Date().getTime()}
+            foName={qcBooking.fo_name}
+          />
+        ) : (
+          <div className={styles.actions}>
+            <button type="submit">Send items</button>
+            <Link href="/handover/receive">Receive items instead →</Link>
+          </div>
+        )}
 
         {one(sp.done) && one(sp.outcome) && (
           <p className={`${styles.ok} ${styles.result}`}>
@@ -324,7 +334,11 @@ export default async function SendPage({
           </p>
         )}
         {one(sp.error) && <p className={`${styles.error} ${styles.result}`}>{one(sp.error)}</p>}
-      </form>
+        {["im","admin","qc"].includes(user.role) && !user.viewOnly && /^IC-\d{1,32}$/.test(one(sp.move) || "") &&
+          <Link href={`/qc-tracker?view=${user.role === "qc" ? "qc" : "im"}&move=${encodeURIComponent(one(sp.move) || "")}#reassign`}>
+            Review and reassign {one(sp.move)} in the tracker →
+          </Link>}
+      </SendForm>
     </main>
   );
 }

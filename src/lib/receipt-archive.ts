@@ -21,6 +21,7 @@ import { foBagAuthorizationTemplate } from "./handover-docs/fo-bag-authorization
 import { clearEmailSettingsProblem, noteEmailSettingsProblem } from "./receipt-email-alert";
 import { createAcknowledgment } from "./acknowledgment";
 import { getStore } from "./store";
+import { withBooking } from "./qc-cycle";
 import { formatIst } from "./time";
 
 /**
@@ -709,6 +710,33 @@ async function ensureReceiptsTab(
   }
 }
 
+// Automatic Send and manual recovery share a per-batch queue, separate from
+// the booking lock so that Google and SMTP never hold up FO clear out.
+export async function prepareQcReceipt(
+  batchId: string, baseUrl: string, foId: string, recovery: boolean, deps: SaveReceiptDeps = {},
+) {
+  if (!batchId.trim() || !foId.trim()) throw new Error("Missing QC batch or FO");
+  return withBooking(`receipt:${batchId}`, async () => {
+    // Even an unanswered acknowledgment means email may already have gone
+    // out. Never treat a failed lookup as permission to send.
+    const claimed = await getStore().hasAcknowledgment(batchId);
+    if (claimed && !recovery) return "claimed";
+    if (recovery) {
+      // Older archives may have a sheet entry but no acknowledgment.
+      const { sheets } = (deps.google ?? googleClients)();
+      const spreadsheetId = process.env.RECEIPTS_SHEET_ID || DEFAULT_SHEET_ID;
+      const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: "sheets.properties.title" });
+      if (meta.data.sheets?.some(s => s.properties?.title === RECEIPTS_TAB)) {
+        const rows = await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${RECEIPTS_TAB}'!A2:A` });
+        if (rows.data.values?.some(([id]) => String(id).trim() === batchId)) return "existing";
+      }
+      if (claimed) return "claimed";
+    }
+    const result = await saveReceipt(batchId, baseUrl, { qcFo: foId }, deps);
+    return result.emailError || !result.emailedTo.length ? "notSent" : "prepared";
+  });
+}
+
 /**
  * Build the receipt PDF for one batch, save it to Drive and log it in the
  * "Receipts" tab. Errors are logged and never thrown, so a Drive or Sheets
@@ -717,12 +745,13 @@ async function ensureReceiptsTab(
 export async function archiveReceipt(
   batchId: string,
   baseUrl: string,
-  options?: { extraRecipients?: { id: string; name: string }[] },
+  options?: { extraRecipients?: { id: string; name: string }[]; qcFo?: string },
 ) {
   try {
     // An email failure is already logged inside saveReceipt (and a settings mistake raises the admin
     // notice); the receipt is still archived, so there is nothing more to do with result.emailError.
-    await saveReceipt(batchId, baseUrl, options);
+    if (options?.qcFo) await prepareQcReceipt(batchId, baseUrl, options.qcFo, false);
+    else await saveReceipt(batchId, baseUrl, options);
   } catch (error) {
     console.error(`[receipt-archive] Could not archive batch ${batchId}:`, error);
   }
@@ -739,7 +768,7 @@ export async function archiveReceipt(
 export async function saveReceipt(
   batchId: string,
   baseUrl: string,
-  options?: { extraRecipients?: { id: string; name: string }[] },
+  options?: { extraRecipients?: { id: string; name: string }[]; qcFo?: string },
   deps: SaveReceiptDeps = {},
 ) {
   let step = "reading the batch";
@@ -805,7 +834,9 @@ export async function saveReceipt(
     // PDF still goes to Drive and the row still goes to the Receipts sheet. Each recipient group is
     // tried on its own, so one failing send does not skip the others.
     const allReturned = summary.items.length > 0 && penalties.returnedCount === summary.items.length;
-    const toRole = roleOf.get(summary.toId);
+    // QC checkout establishes the FO role even for a secondary-role FO.
+    // Validate every event against the booked recipient before claiming.
+    const toRole = options?.qcFo ? "fo" : roleOf.get(summary.toId);
     const fromRole = roleOf.get(summary.fromId);
     // Receipt emails (and the acknowledgment ask) only go to FO / IFO / internal — the people actually
     // taking custody of physical kit. Every other role (admin, IM, QC, hardware, rig) still gets the
@@ -842,19 +873,33 @@ export async function saveReceipt(
       }
     };
 
+    // The acknowledgment primary key is the cross-worker claim. Insert
+    // (never upsert) before SMTP; a competing worker must stop here, not
+    // continue to Drive/Sheets. The actual answer token stays random.
+    const makeAck = (claimId?: string) => createAcknowledgment({
+      batchId,
+      action: summary.action,
+      toId: summary.toId,
+      toPerson: summary.toName,
+      fromId: summary.fromId,
+      fromPerson: summary.fromName,
+      itemCount: summary.items.length,
+    }, claimId);
+    let qcAck: Awaited<ReturnType<typeof makeAck>> | undefined;
+    if (options?.qcFo) {
+      step = "checking the issued QC batch";
+      if (!canAcknowledge ||
+          events.some(e => e.batch_id !== batchId || e.action !== "check_out" || e.to_id !== options.qcFo)) {
+        throw new Error("Batch does not match this FO checkout");
+      }
+      step = "reserving the QC receipt";
+      qcAck = await makeAck(`ack-qc-${batchId}`);
+    }
     if (toCanEmail) {
       await tryEmail("emailing the receipt to the person who now holds the items", async () => {
         let acknowledgment: { yesUrl: string } | undefined;
         if (canAcknowledge) {
-          const ack = await createAcknowledgment({
-            batchId,
-            action: summary.action,
-            toId: summary.toId,
-            toPerson: summary.toName,
-            fromId: summary.fromId,
-            fromPerson: summary.fromName,
-            itemCount: summary.items.length,
-          });
+          const ack = qcAck ?? await makeAck();
           // One click marks it acknowledged immediately — no second "Confirm" step, no "No" option.
           acknowledgment = { yesUrl: `${baseUrl}/handover/ack/${encodeURIComponent(ack.token)}` };
         }

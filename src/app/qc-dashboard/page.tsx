@@ -16,17 +16,17 @@ const font = Albert_Sans({ subsets: ["latin"], variable: "--font-qc" });
  * Two parts: 1 Dashboard, 2 QC Record (`?view=entries`).
  */
 export default async function QcDashboardPage({ searchParams }: PageProps<"/qc-dashboard">) {
-  await requireRole("admin", "qc");
+  const user = await requireRole("admin", "qc");
   const data = await readQcSheet();
   const today = istDate(new Date());
   const view = one((await searchParams).view) === "entries" ? "entries" : "dashboard";
   return (
     <div className={`${styles.root} ${qc.report} ${font.variable}`}>
-      <main className={styles.wrap}>
+      <main className={`${styles.wrap} ${qc.wide}`}>
         <p className={styles.back}>
           <BackLink />
         </p>
-        <QcPage data={data} today={today} view={view} />
+        <QcPage data={data} today={today} view={view} userName={user.name?.trim() || ""} />
       </main>
     </div>
   );

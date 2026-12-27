@@ -4,8 +4,10 @@ import PhotoLocationLink from "../PhotoLocationLink";
 import type { PhotoLocation, PhotoReviews } from "@/lib/ifo-trip";
 import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
-import { sameCity } from "@/lib/booking-sheet";
+import { destinationMatches, includesHub } from "@/lib/ifo-cities";
 import { requireRole } from "@/lib/authz";
+import { redirect } from "next/navigation";
+import { allArrivalCities, canAccessIfoRecords, travelIfoTile } from "@/lib/ifo-access";
 import { MODE_LABEL, PHOTO_STEPS, STEP_LABEL, TRIP_ITEMS, isOtherKey, labelOf, mismatches, modeOf, receiptsOf, totalOf, whereNow, type IfoTrip, type TripItem } from "@/lib/ifo-trip";
 import { listTrips } from "@/lib/ifo-trip-store";
 import { one } from "@/lib/labels";
@@ -13,8 +15,9 @@ import { formatIst, istTimestamp } from "@/lib/time";
 import BackLink from "../../BackLink";
 import styles from "../../dashboard/dashboard.module.css";
 import { Chip } from "../../demo-rigs/chips";
-import { confirmArrival } from "../actions";
-import { imCity } from "../city";
+import { returnOptions } from "../return-options";
+import { confirmArrival, createImReturn } from "../actions";
+import { hubCities, imCity } from "../city";
 import t from "../trip.module.css";
 import TripFiles from "../TripFiles";
 
@@ -35,19 +38,30 @@ function etaText(tr: IfoTrip): string {
  * When an IFO has reached the hub, the IM counts each item and confirms "all correct" or "short" (with a note).
  */
 export default async function ArrivalsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const user = await requireRole("im", "admin");
+  const user = await requireRole();
+  const canCheckAll = allArrivalCities(user);
+  const readOnly = !canCheckAll && user.role !== "im";
+  if (readOnly && !travelIfoTile(user, "/ifo-trips/arrivals")) redirect("/?denied=1");
+  const allCities = canCheckAll || readOnly;
   const sp = await searchParams;
-  const city = user.role === "im" ? await imCity(user.personId ?? "") : "";
-  const mine = (await listTrips()).filter((tr) => !tr.cancel_at && (user.role === "admin" || (!!city && sameCity(city, tr.to_city))));
+  const canReturn = user.role === "im" && !user.viewOnly && !!user.email;
+  const [home, trips, cities] = await Promise.all([
+    !allCities || canReturn ? imCity(user.personId ?? "") : "", listTrips(), hubCities(),
+  ]);
+  const city = allCities ? "" : home;
+  const options = canReturn ? returnOptions(trips, home) : [];
+  const ownReturns = canReturn && !allCities ? trips.filter(tr => tr.return_of && !tr.cancel_at &&
+    tr.owner_email?.trim().toLowerCase() === user.email?.trim().toLowerCase()) : [];
+  const mine = trips.filter((tr) => !tr.cancel_at && (allCities || (!!city && destinationMatches(city, tr.to_city))));
   // Filters (user 2026-12-21): IFO, city (either end of the trip) and travel date, kept in the address.
   const fIfo = one(sp.ifo) ?? "";
   const fCity = one(sp.city) ?? "";
   const fDate = one(sp.date) ?? "";
   const showPhotos = one(sp.photos) === "1";
   const ifoOptions = [...new Map(mine.map((tr) => [tr.ifo_id, tr.ifo_name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  const cityOptions = [...new Set(mine.flatMap((tr) => [tr.from_city, tr.to_city]))].sort();
+  const cityOptions = [...new Set([...cities, ...mine.flatMap((tr) => [tr.from_city, tr.to_city])])].sort();
   const all = mine.filter(
-    (tr) => (!fIfo || tr.ifo_id === fIfo) && (!fCity || tr.from_city === fCity || tr.to_city === fCity) && (!fDate || tr.travel_date === fDate),
+    (tr) => (!fIfo || tr.ifo_id === fIfo) && (!fCity || includesHub(tr.from_city, fCity) || includesHub(tr.to_city, fCity)) && (!fDate || tr.travel_date === fDate),
   );
   const roles = new Map(await Promise.all(all.map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
   const link = (q: Record<string, string>) => `/ifo-trips/arrivals?${new URLSearchParams(Object.entries({ city: fCity, ...q }).filter(([, v]) => v))}`;
@@ -68,12 +82,39 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
         </p>
         <h1 id="top">IFO arrivals{city ? `: ${city}` : ""}</h1>
         <p className={styles.muted}>
-          {user.role === "admin" ? "IFOs travelling to every city." : "IFOs coming to your hub city."} When one reaches the hub,
-          count the items and confirm.
+          {allCities ? "IFOs travelling to every city." : "IFOs coming to your hub city."}
+          {!readOnly && " When one reaches the hub, count the items and confirm."}
         </p>
-        {user.role === "im" && !city && <p className={t.msgErr}>Your login isn&apos;t linked to an IM with a hub in Manage people, so no city is known.</p>}
+        {!allCities && !city && <p className={t.msgErr}>Your login isn&apos;t linked to an IM with a hub in Manage people, so no city is known.</p>}
         {ok && <p className={t.msgOk}>{ok}</p>}
         {error && <p className={t.msgErr}>{error}</p>}
+
+        {canReturn && home && <section className={styles.card} style={{ marginTop: 12 }}>
+          <h2>Create return trip</h2>
+          {options.length ? <form action={createImReturn} className={t.quickReturn}>
+            <label className={t.label}>IFO
+              <select name="arrival" required className={t.input} defaultValue="">
+                <option value="" disabled>Choose an IFO</option>
+                {options.map(tr => <option key={tr.trip_id} value={tr.trip_id}>{tr.ifo_name} · {tr.to_city} → {tr.from_city}</option>)}
+              </select>
+            </label>
+            <div className={t.form}>
+              {TRIP_ITEMS.map(([key, label]) => <label key={key} className={t.label}>{label}
+                <input className={t.input} type="number" inputMode="numeric" min={0} max={999} step={1} placeholder="0" name={`n_${key}`} />
+              </label>)}
+            </div>
+            <p className={styles.muted}>Departure is recorded when you submit (IST). The return uses the original travel mode.</p>
+            <button type="submit" className={t.primary}>Create return trip</button>
+          </form> : <p className={styles.muted}>No IFOs at {home} are waiting for a return trip.</p>}
+          {ownReturns.length > 0 && <details>
+            <summary className={t.reviewToggle}>Returns I created ({ownReturns.length})</summary>
+            {ownReturns.map(tr => <div key={tr.trip_id} style={{marginTop:12}}>
+              <strong>{tr.ifo_name} · {tr.from_city} → {tr.to_city}</strong>
+              <p className={styles.muted}>{tr.travel_date} · {tr.travel_time} IST · {totalOf(tr.items)} items</p>
+              <TripFiles tr={tr} role="owner" />
+            </div>)}
+          </details>}
+        </section>}
 
         <FilterForm className={`${styles.card} ${t.filterBar}`} style={{ marginTop: 8 }}>
           <label className={t.label}>
@@ -104,6 +145,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
             <button className={t.primary} type="submit">
               Show
             </button>
+            {!readOnly && canAccessIfoRecords(user) && <a className={t.light} href={`/api/ifo-trips?${new URLSearchParams({view:"arrivals",ifo:fIfo,city:fCity,date:fDate})}`} download>Download Excel</a>}
             {(fIfo || fCity || fDate) && (
               <Link className={t.light} href="/ifo-trips/arrivals">
                 Clear
@@ -153,6 +195,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                         <a href={r.url} target="_blank" rel="noreferrer">
                           Items receipt PDF{all.length > 1 ? ` ${i + 1}` : ""}
                         </a>
+                        {" · "}<a href={r.url} download>Download PDF</a>
                       </span>
                     ))}
                   </span>
@@ -201,7 +244,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
           </div>
         </div>
 
-        {toCheck.map((tr) => (
+        {!readOnly && toCheck.map((tr) => (
           <form key={tr.trip_id} action={confirmArrival} className={styles.card} style={{ marginTop: 12 }}>
             <input type="hidden" name="id" value={tr.trip_id} />
             <h3 className={t.stepTitle}>

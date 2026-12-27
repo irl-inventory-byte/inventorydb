@@ -41,6 +41,20 @@ async function test() {
     const after = await read();
     assert.deepEqual(after.photos.rigs,{url:'/replacement'});
     assert(photoVerified(after.checkins.airport));
+    const reviewer={role:'qc',email:'reviewer@example.test',name:'Desk reviewer'};
+    const previous=process.env.IFO_REVIEWER_EMAILS;
+    try {
+      process.env.IFO_REVIEWER_EMAILS=`${owner.email},${reviewer.email}`;
+      assert(await review(owner,'admin','rigs','/replacement'));
+      assert(await review(reviewer,'owner','rigs','/replacement'));
+      assert.equal(await review(reviewer,'admin','rigs','/replacement'),'');
+      assert(!photoVerified((await read()).photos.rigs));
+      assert.equal(await review(owner,'owner','rigs','/replacement'),'');
+      assert(photoVerified((await read()).photos.rigs));
+    } finally {
+      if(previous===undefined) delete process.env.IFO_REVIEWER_EMAILS;
+      else process.env.IFO_REVIEWER_EMAILS=previous;
+    }
     console.log('IFO approval permissions, both orders, replacement and stale reviews passed');
   } finally { await db.end(); }
 }

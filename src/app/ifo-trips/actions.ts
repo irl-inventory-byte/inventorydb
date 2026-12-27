@@ -3,8 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { displayName } from "@/lib/actors";
+import { destinationMatches, SHARED_CITY } from "@/lib/ifo-cities";
 import { sameCity } from "@/lib/booking-sheet";
 import { requireRole } from "@/lib/authz";
+import { allArrivalCities, canAccessIfoRecords } from "@/lib/ifo-access";
 import {
   AIRPORT_WAIT_MIN,
   MAX_RECEIPTS,
@@ -25,7 +27,8 @@ import {
   type CheckIn,
   type PhotoStep,
 } from "@/lib/ifo-trip";
-import { addCheckIn, addMoreReceipts, airportPosition, cancelWithReturn, getTrip, hubPosition, insertReturn, insertTrip, saveTripPlan, roadMinutes, setItemPhoto, updateTrip } from "@/lib/ifo-trip-store";
+import { returnOptions } from "./return-options";
+import { listTrips, addCheckIn, addMoreReceipts, airportPosition, cancelWithReturn, getTrip, hubPosition, insertReturn, insertTrip, saveTripPlan, roadMinutes, setItemPhoto, updateTrip } from "@/lib/ifo-trip-store";
 import { MAX_TOTAL_BYTES, saveOneFile } from "@/lib/report-files";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
@@ -44,9 +47,9 @@ const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
 /** The IFO desk logins only (IFO_DESK_EMAILS), whatever their role. */
-async function requireIfoDesk() {
+async function requireIfoDesk(editOnly = false) {
   const user = await requireRole();
-  if (!canManageIfoTrips(user)) redirect("/?denied=1");
+  if (user.viewOnly || !(editOnly ? canAccessIfoRecords(user) : canManageIfoTrips(user))) redirect("/?denied=1");
   return user;
 }
 
@@ -62,7 +65,7 @@ export async function editTrip(id: string, version: string, fd: FormData) {
 }
 
 async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
-  const user = await requireIfoDesk();
+  const user = await requireIfoDesk(!!edit);
   const page = "/ifo-trips";
   const fail = (error: string) => go(page, edit ? { error, edit: edit.id } : { error });
   const people = await getStore().list("people");
@@ -88,9 +91,9 @@ async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
   if (!Object.keys(items).length) fail("Enter how many of at least one item.");
   const mode = field(fd, "mode") === "cab" ? "cab" : "flight";
 
+  const cities = await hubCities();
+  if (!cities.includes(from) || !cities.includes(to) || sameCity(from, to)) return fail("Choose two different active hub cities.");
   if (edit) {
-    const cities = await hubCities();
-    if (!cities.includes(from) || !cities.includes(to) || sameCity(from, to)) return fail("Choose two different active hub cities.");
     const day = new Date(`${date}T00:00:00Z`);
     if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) return fail("Choose a valid date.");
     if (!["flight", "cab"].includes(field(fd, "mode"))) return fail("Choose flight or cab.");
@@ -147,6 +150,42 @@ async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
   );
   revalidatePath(page);
   go(page, { ok: `Trip created for ${ifo!.name}${back ? ", with the return" : ""}.` });
+}
+
+/** IM quick return: only the original arrival and the new item counts come from the form. */
+export async function createImReturn(fd: FormData) {
+  const user = await requireRole("im");
+  if (user.role !== "im" || user.viewOnly || !user.email) redirect("/?denied=1");
+  const page = "/ifo-trips/arrivals";
+  const fail = (error: string) => go(page, {error});
+  const id = field(fd, "arrival");
+  if (!/^trip-[a-f0-9]{8}$/.test(id)) return fail("Select an IFO who has arrived at your hub.");
+  let items;
+  try {
+    items = cleanCounts(k => fd.get(`n_${k}`));
+  } catch (error) {
+    return fail((error as Error).message);
+  }
+  if (!Object.keys(items).length) return fail("Enter at least one item for the return trip.");
+  const [city, trips] = await Promise.all([imCity(user.personId ?? ""), listTrips()]);
+  const going = returnOptions(trips, city).find(tr => tr.trip_id === id);
+  if (!going) return fail("This arrival is no longer available at your hub or already has a return.");
+  const now = istTimestamp();
+  let saved;
+  try {
+    saved = await insertReturn(going, {
+      from_city: going.to_city, to_city: going.from_city, mode: modeOf(going), items,
+      travel_date: now.slice(0,10), travel_time: now.slice(11,16), created_at: now,
+      created_by: await whoIs(user), owner_email: user.email.trim().toLowerCase(),
+    });
+  } catch {
+    console.error({event:"ifo_im_return_failed", trip:id});
+    return fail("Could not save the return. Refresh and check the trip before retrying.");
+  }
+  if (!saved) return fail("The trip changed or already has a return. Refresh and try again.");
+  console.info({event:"ifo_im_return_created", trip:saved});
+  for (const path of [page, "/ifo-trip", "/ifo-trips"]) revalidatePath(path);
+  go(page, {ok:`Return created for ${going.ifo_name}: ${going.to_city} → ${going.from_city} at ${now.slice(11,16)} IST.`});
 }
 
 /** IFO DESK: add the return to a going trip later, once its ticket is booked (user 2026-12-21). */
@@ -342,6 +381,11 @@ export async function checkIn(fd: FormData) {
     const hub = await hubPosition(trip.to_city);
     c.away = awayFrom(hub?.pos);
   }
+  if (!c.eta_label && ((step === "left_hub" && (modeOf(trip) === "cab" ? trip.to_city : trip.from_city) === SHARED_CITY) ||
+      (step === "airport" && [trip.from_city, trip.to_city].includes(SHARED_CITY)) ||
+      (step === "landed" && trip.to_city === SHARED_CITY))) {
+    c.note = "No single ETA is available for the combined Pune and Kolhapur route.";
+  }
   if (c.away !== undefined && c.away > NEAR_M) c.note = [c.note, `Photo was ${(c.away / 1000).toFixed(1)} km away from the expected place.`].filter(Boolean).join(" ");
 
   const ok = await addCheckIn(trip.trip_id, step, c);
@@ -351,13 +395,15 @@ export async function checkIn(fd: FormData) {
 
 /** IM (destination city) or Admin: count what arrived and confirm. */
 export async function confirmArrival(fd: FormData) {
-  const user = await requireRole("im", "admin");
+  const user = await requireRole();
+  const allCities = allArrivalCities(user);
+  if (user.viewOnly || (!allCities && user.role !== "im")) redirect("/?denied=1");
   const page = "/ifo-trips/arrivals";
   const trip = await getTrip(field(fd, "id"));
   if (!trip || trip.cancel_at) go(page, { error: "That trip was not found or was cancelled." });
-  if (user.role === "im") {
+  if (!allCities) {
     const city = await imCity(user.personId ?? "");
-    if (!city || !sameCity(city, trip!.to_city)) go(page, { error: "Only the IM of the destination city can check this trip." });
+    if (!city || !destinationMatches(city, trip!.to_city)) go(page, { error: "Only the IM of the destination city can check this trip." });
   }
   if (!trip!.checkins.arrived) go(page, { error: "The IFO hasn't reached the hub yet." });
   let got;

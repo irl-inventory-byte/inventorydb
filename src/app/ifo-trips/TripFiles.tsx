@@ -30,13 +30,14 @@ export default function TripFiles({ tr, role }: { tr: IfoTrip; role?: PhotoRole 
           <a href={r.url} target="_blank" rel="noreferrer">
             {all.length > 1 ? `Receipt ${i + 1}` : "Receipt"}
           </a>
+          {" · "}<a href={r.url} download>Download PDF</a>
         </span>
       ))}
     </span>
     {!!shots.length && !tr.cancel_at && <details>
       <summary className={t.reviewToggle}>Photos · {shots.filter(x => photoVerified(x.photo)).length}/{shots.length} verified</summary>
       <div className={t.reviewList}>
-        <small>Requires the trip creator and a different admin.</small>
+        <small>Requires the trip creator and a different admin or designated IFO reviewer.</small>
         {shots.map(({slot, photo, url, label}) => <div key={slot}>
           <a href={url} target="_blank" rel="noreferrer">
             <b>{label}</b>

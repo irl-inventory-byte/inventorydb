@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, useTransition } from "react";
+import type { createBulkBookings } from "./actions";
+import { MAX_BULK_ROWS } from "./bulk-booking-limit";
 import DateTimeField from "./DateTimeField";
 import FoPicker from "./FoPicker";
 import KitFields from "./KitFields";
@@ -14,55 +16,119 @@ type Kit = { key: string; name: string; perRig: number };
  * Bulk booking: many FOs at once. Each row is one booking (kit follows the number of rigs). Rows are
  * sent as fo_<n>, hub_<n>, rigs_<n>, report_at_<n>, note_<n>; empty rows are skipped.
  */
-export default function BulkBooking({ fos, hubs, today, kit, action }: {
-  fos: Fo[]; hubs: Hub[]; today: string; kit: Kit[]; action: (fd: FormData) => Promise<void>;
+export default function BulkBooking({ fos, hubs, kit, action }: {
+  fos: Fo[]; hubs: Hub[]; kit: Kit[]; action: typeof createBulkBookings;
 }) {
   const [rows, setRows] = useState<number[]>([0, 1, 2]);
   const [next, setNext] = useState(3);
+  const form = useRef<HTMLFormElement>(null);
+  const pendingFocus = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const index = pendingFocus.current;
+    if (index === null) return;
+    pendingFocus.current = null;
+    form.current?.querySelectorAll<HTMLInputElement>('input[role="combobox"]')[index]?.focus();
+  }, [rows]);
+  const remaining = MAX_BULK_ROWS - rows.length;
+  const full = remaining === 0;
+  const batch = Math.min(5, remaining);
+  const [pending, startTransition] = useTransition();
+  const [message, setMessage] = useState("");
+  const [errors, setErrors] = useState<Record<number, string>>({});
   const add = (n: number) => {
-    setRows((r) => [...r, ...Array.from({ length: n }, (_, i) => next + i)].slice(0, 50));
+    pendingFocus.current = rows.length;
+    setRows((r) => [...r, ...Array.from({ length: n }, (_, i) => next + i)].slice(0, MAX_BULK_ROWS));
     setNext((x) => x + n);
   };
   return (
-    <form action={action} className={s.card}>
+    <form ref={form} method="post" className={s.card} inert={pending} onSubmit={(event) => {
+      // Avoid React's automatic form reset: the hub, rigs and notes are uncontrolled.
+      event.preventDefault();
+      if (pending) return;
+      const data = new FormData(event.currentTarget);
+      startTransition(async () => {
+        const result = await action(data);
+        setMessage(result.message);
+        setErrors(Object.fromEntries(result.failed.map(({ index, reason }) => [rows[index], `Submitted row ${index + 1}: ${reason}`])));
+        if (result.failed.length) {
+          // Keep each rejected row mounted under its original key as fields renumber.
+          setRows(result.failed.map(({ index }) => rows[index]));
+        }
+      });
+    }}>
       <h2 style={{ margin: 0 }}>Bulk booking</h2>
+      {message && <p role="alert" className={s.bandError}>{message}</p>}
       <input type="hidden" name="rows" value={rows.length} />
       {rows.map((key, i) => (
-        <div key={key} className={s.bulkItem}>
-        <div className={s.bulkRow}>
-          <b className={s.small}>{i + 1}</b>
-          <label className={s.field}>FO
-            <FoPicker fos={fos} name={`fo_${i}`} />
-          </label>
-          <label className={s.field}>Location
-            <select name={`hub_${i}`} defaultValue="">
-              <option value="">Choose</option>
-              {hubs.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
-            </select>
-          </label>
-          <label className={s.field}>Rigs
-            <input name={`rigs_${i}`} type="number" min={0} max={20} defaultValue="1" />
-          </label>
-          <DateTimeField name={`report_at_${i}`} label="Reporting (HH:mm)" today={today} initial="" />
-          <div>
-            <label className={s.field}>Business / location
-              <input name={`business_${i}`} maxLength={120} placeholder="Business and branch" />
-            </label>
-            <label className={s.field}>Note
-              <input name={`note_${i}`} maxLength={500} />
-            </label>
-          </div>
-          <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} aria-label={`Remove row ${i + 1}`} onClick={() => setRows((r) => r.filter((k) => k !== key))} disabled={rows.length === 1}>✕</button>
-        </div>
-        <KitFields kit={kit} initial={kit.map((k) => k.perRig)} touched={false} suffix={`_${i}`} rigsName={`rigs_${i}`} />
-        </div>
+        <BookingRow key={key} i={i} fos={fos} hubs={hubs} kit={kit} only={rows.length === 1}
+          error={errors[key]} remove={() => setRows((r) => r.filter((k) => k !== key))} />
       ))}
-      <div className={s.row}>
-        <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} onClick={() => add(1)}>+ Add row</button>
-        <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} onClick={() => add(5)}>+ Add 5 rows</button>
+      <div className={`${s.row} ${s.bulkAdd}`}>
+        <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} disabled={full} onClick={() => add(1)}>+ Add row</button>
+        <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} disabled={full} onClick={() => add(batch)}>
+          {full || batch === 5 ? "+ Add 5 rows" : `+ Add last ${batch} ${batch === 1 ? "row" : "rows"}`}
+        </button>
+        <span role="status" className={s.small}>
+          {rows.length} of {MAX_BULK_ROWS} rows{full && <strong> — Limit reached. Remove a row to add another.</strong>}
+        </span>
       </div>
-      <p className={`${s.muted} ${s.small}`}>Item counts follow the number of rigs; change any of them. Rigs 0 = only other items: that booking skips QC and goes straight to the IM. With rigs, it goes to QC. Empty rows are skipped; rows with a problem are listed after you press Create all, and the rest are still booked.</p>
-      <div className={s.row}><button className={s.btn}>Create all</button></div>
+      <p className={`${s.muted} ${s.small}`}>Item counts follow the number of rigs; change any of them. Rigs 0 = only other items: that booking skips QC and goes straight to the IM. With rigs, it goes to QC. Empty rows are skipped. Complete or clear partial rows before pressing Create all. If a booking fails on save, the others are still booked.</p>
+      <div className={s.row}><button className={s.btn} disabled={pending}>{pending ? "Creating…" : "Create all"}</button></div>
     </form>
+  );
+}
+
+function BookingRow({ i, fos, hubs, kit, only, remove, error }: {
+  i: number; fos: Fo[]; hubs: Hub[]; kit: Kit[]; only: boolean; remove: () => void; error?: string;
+}) {
+  // Track only user changes, not automatic kit updates. Drop the row index
+  // from names so clearing a field still works after removing a previous row.
+  const [filled, setFilled] = useState<Set<string>>(() => new Set());
+  const required = filled.size > 0;
+  function mark(key: string, present: boolean) {
+    setFilled(previous => {
+      const next = new Set(previous);
+      if (present) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
+  return (
+    <div className={s.bulkItem} onChange={(event) => {
+      const field = event.target as HTMLInputElement | HTMLSelectElement;
+      // The visible FO, reporting date and time are unnamed (text, date, text).
+      const key = field.name.replace(/_\d+$/, "") || field.getAttribute("role") || field.type;
+      const item = kit.find(k => key === `kit_${k.key}`);
+      const blank = item ? String(item.perRig) : key === "rigs" ? "1" : "";
+      mark(key, field.value !== blank);
+    }}>
+      {error && <p role="alert" className={s.error}>Not created: {error}</p>}
+      <div className={s.bulkRow}>
+        <b className={s.small}>{i + 1}</b>
+        <label className={s.field}>FO
+          <FoPicker fos={fos} name={`fo_${i}`} required={required} onPick={() => mark("combobox", true)} />
+        </label>
+        <label className={s.field}>Location
+          <select name={`hub_${i}`} defaultValue="" required={required}>
+            <option value="">Choose</option>
+            {hubs.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+          </select>
+        </label>
+        <label className={s.field}>Rigs
+          <input name={`rigs_${i}`} type="number" min={0} max={20} defaultValue="1" />
+        </label>
+        <DateTimeField name={`report_at_${i}`} label="Reporting (HH:mm)" initial="" required={required} />
+        <div>
+          <label className={s.field}>Business / location
+            <input name={`business_${i}`} maxLength={120} placeholder="Business and branch" />
+          </label>
+          <label className={s.field}>Note
+            <input name={`note_${i}`} maxLength={500} />
+          </label>
+        </div>
+        <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} aria-label={`Remove row ${i + 1}`} onClick={remove} disabled={only}>✕</button>
+      </div>
+      <KitFields kit={kit} initial={kit.map((k) => k.perRig)} touched={false} suffix={`_${i}`} rigsName={`rigs_${i}`} />
+    </div>
   );
 }

@@ -303,3 +303,11 @@
 .reviewList { width: min(255px, 68vw); }
 .reviewList > div { width: 100%; border-top: 1px solid var(--edge); padding: 8px 0; }
 .reviewToggle { cursor: pointer; padding: 8px 0; font-weight: 600; }
+
+.quickReturn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.quickReturn .input { min-width: 0; min-height: 44px; width: 100%; box-sizing: border-box; }
+.quickReturn .primary { justify-self: start; min-height: 44px; }
+@media (max-width: 540px) {
+  .quickReturn .form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .quickReturn .primary { width: 100%; }
+}

@@ -127,6 +127,11 @@ export class CachedBackend implements TableBackend {
     }
   }
 
+  async hasAcknowledgment(batchId: string): Promise<boolean> {
+    if (this.inner.hasAcknowledgment) return this.inner.hasAcknowledgment(batchId);
+    return (await this.inner.readAll("acknowledgments")).some(row => row.batch_id === batchId);
+  }
+
   async readAll(tab: TabName): Promise<Row[]> {
     // The events table is never kept: at 5 lakh rows a day a copy would fill the memory. Pages use the
     // targeted event reads above instead (a backend without them reads it whole, uncached).
@@ -235,6 +240,16 @@ export class CachedBackend implements TableBackend {
       this.inFlight.set(tab, pending);
     }
     return pending;
+  }
+
+  async commitQcIssue(events: Row[], items: Row[], issue: Row) {
+    if (!this.inner.commitQcIssue) throw new Error("Storage does not support atomic QC checkout.");
+    try {
+      await this.inner.commitQcIssue(events, items, issue);
+    } finally {
+      // Also discard stale reads if the connection failed while awaiting COMMIT.
+      this.clear("items", "events", "qc_tracker");
+    }
   }
 
   // Writes go to the backend first. On success the cached copy is updated in place (write-through), so the

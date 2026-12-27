@@ -23,9 +23,9 @@ export async function createAcknowledgment(input: {
   fromId: string;
   fromPerson: string;
   itemCount: number;
-}): Promise<Acknowledgment> {
+}, claimId?: string): Promise<Acknowledgment> {
   const row: Acknowledgment = {
-    ack_id: `ack-${randomUUID().slice(0, 8)}`,
+    ack_id: claimId ?? `ack-${randomUUID().slice(0, 8)}`,
     batch_id: input.batchId,
     action: input.action,
     token: randomUUID(),

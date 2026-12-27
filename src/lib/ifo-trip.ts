@@ -15,12 +15,14 @@
  * the IM of the city they return to counts the items.
  */
 
+export const IFO_TRAVEL_VIEWER = "pprajwal@ailabs.instawork.com";
+
 /** The only logins that see the IFO trips tile and create/cancel trips (user, 2026-12-19). Other admins can't. */
 export const IFO_DESK_EMAILS = [
   "vd@ailabs.instawork.com",
   "as@ailabs.instawork.com",
   "ahonnappakudarikotagi@ailabs.instawork.com",
-  "pprajwal@ailabs.instawork.com",
+  IFO_TRAVEL_VIEWER,
   "mjoshi@ailabs.instawork.com",
 ];
 

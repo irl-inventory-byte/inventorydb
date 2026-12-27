@@ -87,6 +87,11 @@ export class Store {
     return { items, hidden, demos: shown.size + hidden };
   }
 
+  async hasAcknowledgment(batchId: string): Promise<boolean> {
+    if (this.backend.hasAcknowledgment) return this.backend.hasAcknowledgment(batchId);
+    return (await this.backend.readAll("acknowledgments")).some(row => row.batch_id === batchId);
+  }
+
   init() {
     return this.backend.ensureTabs();
   }
@@ -452,8 +457,17 @@ export class Store {
    */
   async commitBatch(
     events: ItemEvent[],
-    items: Item[]
+    items: Item[],
+    issue?: TabRows["qc_tracker"],
   ) {
+    if (issue) {
+      if (!issue.booking_id || !issue.issued_at || !issue.issue_batch || !items.length ||
+          !events.some(e => e.action === "check_out" && e.batch_id === issue.issue_batch)) {
+        throw new Error("QC issue requires a booking and its checkout batch.");
+      }
+      if (!this.backend.commitQcIssue) throw new Error("Storage does not support atomic QC checkout.");
+      return this.backend.commitQcIssue(events, items, issue);
+    }
     // One after the other: the database's event totals are split by item type, and an item added in this
     // batch must not be written at the same moment as its first events (see PostgresBackend.itemWrite).
     await this.backend.append("events", events);

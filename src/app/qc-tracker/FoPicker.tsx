@@ -6,9 +6,11 @@ type Fo = { id: string; label: string };
 
 /**
  * FO picker for a booking: type part of a name or phone number to narrow the list, then pick one.
- * The chosen person_id is sent as a hidden "fo" field; the form can't be sent until an FO is picked.
+ * The chosen person_id is sent as a hidden "fo" field; typed text must always match a selection.
  */
-export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; initial?: string; name?: string }) {
+export default function FoPicker({ fos, initial, name = "fo", required = true, onPick }: {
+  fos: Fo[]; initial?: string; name?: string; required?: boolean; onPick?: () => void;
+}) {
   const listId = useId();
   const start = fos.find((f) => f.id === initial);
   const [chosen, setChosen] = useState<Fo | undefined>(start);
@@ -28,6 +30,7 @@ export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; ini
     setText(f.label);
     setOpen(false);
     input.current?.setCustomValidity("");
+    onPick?.();
   };
 
   return (
@@ -36,7 +39,7 @@ export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; ini
       <input
         ref={input}
         type="text"
-        required
+        required={required}
         role="combobox"
         aria-expanded={open}
         aria-controls={listId}
@@ -49,7 +52,7 @@ export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; ini
           setChosen(undefined);
           setOpen(true);
           setActive(0);
-          e.target.setCustomValidity("Pick the FO from the list.");
+          e.target.setCustomValidity(e.target.value ? "Pick the FO from the list." : "");
         }}
         onFocus={(e) => {
           setOpen(true);
@@ -70,9 +73,6 @@ export default function FoPicker({ fos, initial, name = "fo" }: { fos: Fo[]; ini
           } else if (e.key === "Escape") {
             setOpen(false);
           }
-        }}
-        onInvalid={(e) => {
-          if (!chosen) e.currentTarget.setCustomValidity("Pick the FO from the list.");
         }}
         style={{ width: "100%" }}
       />

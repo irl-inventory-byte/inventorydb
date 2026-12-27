@@ -151,6 +151,8 @@ export interface TableBackend {
 
   /** Read all records in a tab. */
   readAll(tab: TabName): Promise<Row[]>;
+  /** Strict, uncached check before attempting a QC receipt email. */
+  hasAcknowledgment?(batchId: string): Promise<boolean>;
 
   /** Dashboard only: normal visible items plus a single number, never hidden item details. */
   itemsWithHiddenDemoCount?(): Promise<{ visible: Row[]; hidden: number }>;
@@ -160,6 +162,9 @@ export interface TableBackend {
    * table's counter has not moved since it was read is still current, so it need not be downloaded again.
    */
   changeMarks?(): Promise<Map<string, string>>;
+
+  /** All three changes or none. Never fall back to separate writes for a booking. */
+  commitQcIssue?(events: Row[], items: Row[], issue: Row): Promise<void>;
 
   /** Append records to the end of a tab. */
   append(tab: TabName, rows: Row[]): Promise<void>;

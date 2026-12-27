@@ -18,7 +18,7 @@ const JUMPS: { id: string; label: string; icon: IconName }[] = [
 ];
 
 /** QC dashboard page, in two parts (user 2026-12-23): 1 Dashboard, 2 QC Record. */
-export default function QcPage({ data, today, view: initial }: { data: QcSheetData; today: string; view: QcView }) {
+export default function QcPage({ data, today, view: initial, userName }: { data: QcSheetData; today: string; view: QcView; userName: string }) {
   const router = useRouter();
   const path = usePathname();
   const [view, setView] = useState<QcView>(initial);
@@ -44,7 +44,19 @@ export default function QcPage({ data, today, view: initial }: { data: QcSheetDa
   return (
     <div className={s.shell}>
       <header className={s.pageHead}>
-        <h1>QC dashboard</h1>
+        <span className={s.welcome}>{userName ? `Welcome, ${userName}` : "Welcome"}</span>
+        <div className={s.titleRow}>
+          <h1>QC Dashboard</h1>
+          <time dateTime={today}>
+            <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <rect x="3" y="5" width="18" height="16" rx="3" />
+              <path d="M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2" />
+            </svg>
+            {new Date(`${today}T00:00:00+05:30`).toLocaleDateString("en-IN", {
+              timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric",
+            })}
+          </time>
+        </div>
         <p className={s.muted}>Every check from the Quality Check Tracker sheet, updated every minute.</p>
         {data.error && <p className={s.warnNote} role="status">Could not read the sheet just now, so this is the last copy: {data.error}</p>}
       </header>

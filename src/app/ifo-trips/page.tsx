@@ -2,6 +2,7 @@ import { reviewRole } from "@/lib/ifo-review";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/authz";
+import { canAccessIfoRecords } from "@/lib/ifo-access";
 import {
   MODE_LABEL,
   TRIP_ITEMS,
@@ -26,6 +27,7 @@ import { addReturn, cancelTrip, createTrip, editTrip } from "./actions";
 import TripFiles from "./TripFiles";
 import WhenInputs from "./WhenInputs";
 import ReturnMode from "./ReturnMode";
+import { SHARED_CITY } from "@/lib/ifo-cities";
 import { hubCities } from "./city";
 import t from "./trip.module.css";
 
@@ -35,7 +37,8 @@ import t from "./trip.module.css";
  */
 export default async function IfoTripsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireRole();
-  if (!canManageIfoTrips(user)) redirect("/?denied=1");
+  if (!canAccessIfoRecords(user)) redirect("/?denied=1");
+  const manage = canManageIfoTrips(user) && !user.viewOnly;
   const sp = await searchParams;
   const [people, cities, trips, forTurns] = await Promise.all([getStore().list("people"), hubCities(), listTrips(), activeTripsForTurns()]);
   const roles = new Map(await Promise.all(trips.map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
@@ -61,12 +64,13 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
         </p>
         <h1>IFO trips</h1>
         <p className={styles.muted}>
-          Create a trip and enter the items the IFO carries. The IFO can only view the list. The IM of the city they go
-          to counts the items on arrival. <Link href="/ifo-trips/arrivals">Open IFO arrivals</Link>
+          {manage ? "Create a trip and enter the items the IFO carries." : "Review photos and edit trips before they start."}{" "}
+          <Link href="/ifo-trips/arrivals">Open IFO arrivals</Link>
         </p>
         {ok && <p className={t.msgOk}>{ok}</p>}
         {error && <p className={t.msgErr}>{error}</p>}
 
+        {manage && <>
         <h2 style={{ marginTop: 16 }}>Who to send next</h2>
         <p className={styles.muted}>
           From trips made here (cancelled ones left out). Free IFOs who waited longest are at the top; IFOs on a trip or
@@ -121,6 +125,8 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
           )}
         </div>
 
+        </>}
+        {(manage || edit) && <>
         <h2 id="create" style={{ marginTop: 24 }}>{edit ? edit.return_of ? "Edit return trip" : "Edit trip" : "Create a trip"}</h2>
         <form key={edit ? `${edit.trip_id}:${planKey(edit)}` : pickedId} className={styles.card} action={edit ? editTrip.bind(null, edit.trip_id, planKey(edit)) : createTrip} style={{ marginTop: 8 }}>
           {edit && <p className={styles.muted}>
@@ -176,6 +182,9 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
               </select>
             </label>
           </div>
+          {cities.includes(SHARED_CITY) && <p className={styles.muted}>
+            Pune and Kolhapur is one shared trip. Either hub can confirm delivery once. For separate deliveries, create one trip per city.
+          </p>}
           {ifos.length === 0 && <p className={t.warnNote}>No active IFOs in Manage people yet.</p>}
           <table className={styles.table} style={{ marginTop: 12, maxWidth: 420 }}>
             <thead>
@@ -233,7 +242,9 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
           </div>
         </form>
 
+        </>}
         <h2 id="trips" style={{ marginTop: 24 }}>All IFO trips ({trips.length})</h2>
+        <a href="/api/ifo-trips" download className={t.light} style={{display:"inline-block",marginTop:8}}>Download Excel</a>
         <div className={styles.card} style={{ marginTop: 8 }}>
           <p className={styles.muted}>You can edit a trip until the first photo, receipt or check-in.</p>
           {trips.length === 0 ? (
@@ -284,7 +295,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                               className={t.light} style={{ display: "inline-block", marginBottom: 6 }}
                               aria-label={`Edit trip for ${tr.ifo_name} on ${tr.travel_date}`}>Edit</Link>
                           )}
-                          {!tr.return_of && !tr.cancel_at && !withReturn.has(tr.trip_id) && (
+                          {manage && !tr.return_of && !tr.cancel_at && !withReturn.has(tr.trip_id) && (
                             <details className={t.addReturn}>
                               <summary className={t.light}>Add return</summary>
                               <form action={addReturn} className={t.addReturnForm}>
@@ -321,7 +332,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                               </form>
                             </details>
                           )}
-                          {!tr.cancel_at && !tr.result && (
+                          {manage && !tr.cancel_at && !tr.result && (
                             <form action={cancelTrip}>
                               <input type="hidden" name="id" value={tr.trip_id} />
                               <button className={t.light} type="submit">

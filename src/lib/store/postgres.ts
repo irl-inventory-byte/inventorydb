@@ -360,7 +360,11 @@ export class PostgresBackend implements TableBackend {
   }
 
   /** Insert or update rows of `tab`, keeping event totals, FO check-outs and item summaries in step. */
-  private async write(tab: TabName, rows: Row[], onConflict: "error" | "update") {
+  async commitQcIssue(events: Row[], items: Row[], issue: Row) {
+    await this.write("events", events, "error", { items, issue });
+  }
+
+  private async write(tab: TabName, rows: Row[], onConflict: "error" | "update", qc?: { items: Row[]; issue: Row }) {
     if (tab === "events") {
       const ids = [...new Set(rows.map((r) => String(r.event_id ?? "")))];
       await this.tx(async (client) => {
@@ -406,6 +410,7 @@ export class PostgresBackend implements TableBackend {
           if (ids.some((id) => !added.has(id))) {
             await this.sameAsStored(client, tab, rows.filter((r) => !added.has(String(r.event_id ?? ""))));
           }
+          if (qc && added.size !== ids.length) throw new Error("QC checkout events already exist.");
           if (!added.size) return;
           moved.push(...ids.filter((id) => added.has(id)));
           batches = rows.filter((r) => added.has(String(r.event_id ?? ""))).map((r) => String(r.batch_id ?? ""));
@@ -423,6 +428,25 @@ export class PostgresBackend implements TableBackend {
             ...old.map((o) => String(o.item_id ?? "")),
             ...rows.filter((r) => movedSet.has(String(r.event_id ?? ""))).map((r) => String(r.item_id ?? "").trim()),
           ]);
+        }
+        if (qc) {
+          // Existing items only, under the event save's item locks. Never overwrite
+          // item types or metadata: changing those needs itemWrite's recount.
+          const custody = await client.query(`update items i set status=x.status, current_holder=x.current_holder,
+            current_hub=x.current_hub, sub_team=x.sub_team, last_event_id=x.last_event_id, updated_at=x.updated_at
+            from jsonb_to_recordset($1) x(item_id text,status text,current_holder text,current_hub text,
+              sub_team text,last_event_id text,updated_at text) where i.item_id=x.item_id`, [JSON.stringify(qc.items)]);
+          if (custody.rowCount !== qc.items.length) throw new Error("QC checkout item missing.");
+          const t = qc.issue;
+          const ticket = await client.query(`update qc_tracker set handover_owner='', handover_name='',
+            reported_at=case when reported_at='' then $9 else reported_at end,
+            reported_by=case when reported_at='' then $10 else reported_by end,
+            hand_at=$2, hand_by=$3, issued_at=$2, issued_by=$3, issue_batch=$4, updated_at=$2
+            where booking_id=$1 and issued_at='' and issue_batch='' and cancel_at='' and leave_at='' and exit_at=''
+              and fo_id=$5 and rig_ids=$6 and ready_at=$7 and report_at=$8`,
+            [t.booking_id, t.issued_at, t.issued_by, t.issue_batch, t.fo_id, t.rig_ids, t.ready_at, t.report_at,
+              t.reported_at, t.reported_by || ""]);
+          if (ticket.rowCount !== 1) throw new Error("QC ticket changed. Reopen it before sending.");
         }
         const totalsBefore = edited.length ? await totalsOf(client, "e.event_id = any($1)", [edited]) : [];
         if (kept.length) await this.insert(client, tab, kept, onConflict);
@@ -523,6 +547,11 @@ export class PostgresBackend implements TableBackend {
       [tabs],
     );
     return new Map(res.rows.map((r) => [r.t, r.m]));
+  }
+
+  async hasAcknowledgment(batchId: string): Promise<boolean> {
+    const result = await this.pool.query("select 1 from acknowledgments where batch_id = $1 limit 1", [batchId]);
+    return result.rows.length > 0;
   }
 
   async readAll(tab: TabName): Promise<Row[]> {

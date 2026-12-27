@@ -2,6 +2,7 @@ import { canManageIfoTrips, type IfoTrip, type PhotoRole } from './ifo-trip';
 import type { AppUser, Person } from './schema';
 import { getStore } from './store';
 import { cache } from 'react';
+import { isIfoReviewer } from './ifo-access';
 
 // Before owner_email, trips stored a display name. Never grant approval on
 // a guessed name, a duplicate match or a name supplied by the browser.
@@ -24,7 +25,8 @@ type Reviewer = { email?: string | null; role: string; viewOnly?: boolean };
 export async function reviewRole(user: Reviewer, trip: IfoTrip): Promise<PhotoRole | undefined> {
   if (trip.cancel_at || user.viewOnly || !user.email) return;
   const email = user.email.trim().toLowerCase();
-  const owner = trip.owner_email || (await lookup()).get(trip.created_by);
-  if (owner === email && canManageIfoTrips(user)) return 'owner';
-  if (user.role === 'admin' && owner !== email) return 'admin';
+  const owner = trip.owner_email?.trim().toLowerCase() || (await lookup()).get(trip.created_by);
+  if (owner === email && (canManageIfoTrips(user) || (user.role === 'im' && trip.return_of && trip.owner_email))) return 'owner';
+  // The stored "admin" field is the second signature, not an admin role grant.
+  if ((user.role === 'admin' || isIfoReviewer(user)) && owner !== email) return 'admin';
 }

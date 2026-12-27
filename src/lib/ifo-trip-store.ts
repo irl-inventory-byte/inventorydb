@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { SHARED_CITY } from "./ifo-cities";
 import { sameCity } from "./booking-sheet";
 import { MAP_PINS } from "./hub-pins";
 import { parseLatLng, readHubSheet } from "./hub-sheet";
@@ -74,15 +75,27 @@ export async function insertTrip(t: NewTrip, back?: Omit<NewTrip, "ifo_id" | "if
 export async function insertReturn(going: IfoTrip, back: Omit<NewTrip, "ifo_id" | "ifo_name">): Promise<string | undefined> {
   await refuseIfViewOnly();
   const id = `trip-${randomUUID().slice(0, 8)}`;
-  const res = await pool().query(
-    `insert into ifo_trips (trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, return_of, created_at, created_by, owner_email)
-     select $1, g.ifo_id, g.ifo_name, $2, $3, $4, $5, $6, $7, g.trip_id, $8, $9, $16 from (select * from ifo_trips where trip_id=$10 for update) g
-     where g.ifo_id=$11 and g.from_city=$3 and g.to_city=$2 and g.mode=$12 and g.travel_date=$13 and g.travel_time=$14 and g.items=$15::jsonb and g.return_of = '' and g.cancel_at = ''
-       and not exists (select 1 from ifo_trips r where r.return_of = g.trip_id and r.cancel_at = '')
-     returning trip_id`,
-    [id, back.from_city, back.to_city, back.travel_date, back.travel_time, JSON.stringify(back.items), back.mode, back.created_at, back.created_by, going.trip_id, going.ifo_id, going.mode, going.travel_date, going.travel_time, JSON.stringify(going.items), back.owner_email],
-  );
-  return res.rowCount ? id : undefined;
+  const client = await pool().connect();
+  try {
+    await client.query("begin");
+    // A second simultaneous submit must see the first return after waiting for the lock.
+    await client.query("select trip_id from ifo_trips where trip_id=$1 for update", [going.trip_id]);
+    const res = await client.query(
+      `insert into ifo_trips (trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, return_of, created_at, created_by, owner_email)
+       select $1, g.ifo_id, g.ifo_name, $2, $3, $4, $5, $6, $7, g.trip_id, $8, $9, $16 from (select * from ifo_trips where trip_id=$10 for update) g
+       where g.ifo_id=$11 and g.from_city=$3 and g.to_city=$2 and g.mode=$12 and g.travel_date=$13 and g.travel_time=$14 and g.items=$15::jsonb and g.return_of = '' and g.cancel_at = ''
+         and not exists (select 1 from ifo_trips r where r.return_of = g.trip_id and r.cancel_at = '')
+       returning trip_id`,
+      [id, back.from_city, back.to_city, back.travel_date, back.travel_time, JSON.stringify(back.items), back.mode, back.created_at, back.created_by, going.trip_id, going.ifo_id, going.mode, going.travel_date, going.travel_time, JSON.stringify(going.items), back.owner_email],
+    );
+    await client.query("commit");
+    return res.rowCount ? id : undefined;
+  } catch (error) {
+    await client.query("rollback").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /** Lock the outbound first for both edits and return creation. Read the return after acquiring that lock. */
@@ -180,6 +193,7 @@ export async function addCheckIn(id: string, step: string, value: object): Promi
 
 /** The city's hub, the same place Hub Overview shows: fixed pin, sheet map column, sheet address, else city centre. */
 export async function hubPosition(city: string): Promise<{ pos: [number, number]; rough: boolean } | undefined> {
+  if (city === SHARED_CITY) return undefined;
   const pin = Object.entries(MAP_PINS).find(([c]) => sameCity(c, city))?.[1];
   if (pin) return { pos: pin.pos, rough: false };
   const sheet = await readHubSheet().catch(() => ({ rows: [] as Awaited<ReturnType<typeof readHubSheet>>["rows"] }));
@@ -199,6 +213,7 @@ export async function hubPosition(city: string): Promise<{ pos: [number, number]
 }
 
 export async function airportPosition(city: string): Promise<{ pos: [number, number]; code: string } | undefined> {
+  if (city === SHARED_CITY) return undefined;
   const known = airportOf(city);
   if (known) return known;
   const found = await locate(`${city} airport, India`);

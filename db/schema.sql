@@ -786,6 +786,9 @@ create table if not exists "qc_tracker" (
 );
 alter table qc_tracker add column if not exists handover_owner text not null default '',
   add column if not exists handover_name text not null default '';
+-- Physical handover is confirmed separately from the inventory Send.
+alter table qc_tracker add column if not exists confirmed_at text not null default '',
+  add column if not exists confirmed_by text not null default '';
 create index if not exists qc_tracker_seq_idx on "qc_tracker" (_seq);
 alter table "qc_tracker" add column if not exists "kit" text not null default '';
 -- Free-map address lookups for the booking sheet upload (lower-case address → position; blank = not found),

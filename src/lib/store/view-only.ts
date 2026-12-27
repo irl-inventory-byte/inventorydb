@@ -5,7 +5,7 @@ import type { TableBackend } from "./backend";
  * VIEW-ONLY LOGINS: every write to the store is checked here, so a "viewer" login can open every page but
  * can never save anything (whatever page or action it comes from). Reads are not touched.
  */
-const WRITES = new Set(["append", "upsert", "deleteRow", "deleteItemAndHistory"]);
+const WRITES = new Set(["commitQcIssue", "append", "upsert", "deleteRow", "deleteItemAndHistory"]);
 
 export async function refuseIfViewOnly(): Promise<void> {
   // Imported lazily: authz → auth → store would otherwise be an import cycle.
