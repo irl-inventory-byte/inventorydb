@@ -1,5 +1,6 @@
 "use server";
 
+import { readStops, arrivals, deliveries } from '@/lib/ifo-stops';
 import { photoArea } from "@/lib/ifo-area";
 import { stampTripImage } from "@/lib/ifo-stamp-image";
 import { revalidatePath } from "next/cache";
@@ -30,7 +31,7 @@ import {
   type PhotoStep,
 } from "@/lib/ifo-trip";
 import { returnOptions } from "./return-options";
-import { listTrips, addCheckIn, addMoreReceipts, airportPosition, cancelWithReturn, getTrip, hubPosition, insertReturn, insertTrip, saveTripPlan, roadMinutes, setItemPhoto, updateTrip } from "@/lib/ifo-trip-store";
+import { confirmStop, listTrips, addCheckIn, addMoreReceipts, airportPosition, cancelWithReturn, getTrip, hubPosition, insertReturn, insertTrip, saveTripPlan, roadMinutes, setItemPhoto, updateTrip } from "@/lib/ifo-trip-store";
 import { MAX_TOTAL_BYTES, saveOneFile } from "@/lib/report-files";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
@@ -66,15 +67,23 @@ export async function editTrip(id: string, version: string, fd: FormData) {
   return savePlan(fd, { id, version });
 }
 
+function tripNote(fd: FormData, key: "trip_note" | "return_note", fail: (error: string) => never) {
+  const value = fd.get(key) ?? "";
+  if (typeof value !== "string" || value.includes("\0") || value.length > 1000)
+    return fail("Enter a trip note of up to 1,000 characters.");
+  return value.trim();
+}
+
 async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
   const user = await requireIfoDesk(!!edit);
   const page = "/ifo-trips";
   const fail = (error: string) => go(page, edit ? { error, edit: edit.id } : { error });
+  const note = tripNote(fd, "trip_note", fail);
   const people = await getStore().list("people");
   const ifo = people.find((p) => p.person_id === field(fd, "ifo") && p.role === "ifo" && p.active !== "false");
   if (!ifo) fail("Pick the IFO.");
   const from = field(fd, "from");
-  const to = field(fd, "to");
+  let to = field(fd, "to");
   const date = field(fd, "date");
   const time = field(fd, "time");
   if (!from || !to) fail("Pick both cities.");
@@ -95,6 +104,13 @@ async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
 
   const cities = await hubCities();
   if (!cities.includes(from) || !cities.includes(to) || sameCity(from, to)) return fail("Choose two different active hub cities.");
+  let stops;
+  try {
+    const plan = readStops(fd, cities, from, {city:to,items});
+    stops = plan.stops;
+    items = plan.items;
+    to = plan.destination;
+  } catch (error) { return fail((error as Error).message); }
   if (edit) {
     const day = new Date(`${date}T00:00:00Z`);
     if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) return fail("Choose a valid date.");
@@ -103,7 +119,7 @@ async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
     try {
       error = await saveTripPlan(edit.id, edit.version, {
         ifo_id: ifo!.person_id, ifo_name: ifo!.name, from_city: from, to_city: to,
-        travel_date: date, travel_time: time, items, mode,
+        travel_date: date, travel_time: time, items, mode, stops, trip_note: note,
       });
     } catch {
       console.error("[ifo-trips] edit failed", { tripId: edit.id });
@@ -132,7 +148,7 @@ async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
     const anyTyped = [...fd.keys()].some((k) => k.startsWith("r_") && field(fd, k) !== "");
     if (!anyTyped) rItems = items;
     if (!Object.keys(rItems!).length) go(page, { error: "Return: enter how many of at least one item." });
-    back = { from_city: to, to_city: from, travel_date: rDate, travel_time: rTime, items: rItems!, mode: (mode === "cab" || field(fd, "ret_mode") === "cab" ? "cab" : "flight") as "cab" | "flight" }; // going by cab → back by cab (user 2026-12-21)
+    back = { trip_note: tripNote(fd, "return_note", fail), from_city: to, to_city: from, travel_date: rDate, travel_time: rTime, items: rItems!, mode: (mode === "cab" || field(fd, "ret_mode") === "cab" ? "cab" : "flight") as "cab" | "flight" }; // going by cab → back by cab (user 2026-12-21)
   }
   await insertTrip(
     {
@@ -142,6 +158,8 @@ async function savePlan(fd: FormData, edit?: { id: string; version: string }) {
       to_city: to,
       travel_date: date,
       travel_time: time,
+      trip_note: note,
+      stops,
       items,
       mode,
       created_at: istTimestamp(),
@@ -214,6 +232,7 @@ export async function addReturn(fd: FormData) {
   // Going by cab → back by cab (user 2026-12-21).
   const mode = modeOf(going) === "cab" || field(fd, "ret_mode") === "cab" ? "cab" : "flight";
   const id = await insertReturn(going, {
+    trip_note: tripNote(fd, "return_note", error => go(page, {error})),
     from_city: going.to_city,
     to_city: going.from_city,
     travel_date: rDate,
@@ -338,8 +357,14 @@ export async function addReceipts(fd: FormData) {
 /** IFO, steps 2–5: a photo with the phone's location; works out how far off the place is and the next ETA. */
 export async function checkIn(fd: FormData) {
   const { user, trip } = await ownTrip(field(fd, "id"));
-  const step = field(fd, "step") as PhotoStep;
-  if (!photoStepsOf(trip).includes(step) || nextStep(trip) !== step) go("/ifo-trip", { error: "Do the steps in order. Refresh the page." });
+  const step = field(fd, "step");
+  const next = nextStep(trip);
+  const stops = arrivals(trip);
+  const pending = stops.find(stop=>!stop.photo);
+  const expected = next === 'arrived' ? pending?.key : next;
+  if (!next || !photoStepsOf(trip).includes(next as PhotoStep) || step !== expected)
+    return go("/ifo-trip", { error: "Do the steps in order. Refresh the page." });
+  const destination = next === 'arrived' ? pending!.city : stops[0].city;
   const location = parsePhotoLocation(field(fd, "lat"), field(fd, "lng"));
   if (!location) return go("/ifo-trip", { error: "GPS coordinates are required. Allow location and retry." });
   const { lat, lng } = location;
@@ -373,15 +398,15 @@ export async function checkIn(fd: FormData) {
     c.away = awayFrom(hub?.pos);
     if (modeOf(trip) === "cab") {
       // By cab: straight to the other city's hub.
-      const to = await hubPosition(trip.to_city);
-      await etaRoad(to?.pos, `${trip.to_city} hub`);
-      if (to?.rough) c.note = `${trip.to_city} hub address not found; using the city centre.`;
+      const to = await hubPosition(destination);
+      await etaRoad(to?.pos, `${destination} hub`);
+      if (to?.rough) c.note = `${destination} hub address not found; using the city centre.`;
     } else {
       const ap = await airportPosition(trip.from_city);
       await etaRoad(ap?.pos, `${ap?.code ?? trip.from_city} airport`);
     }
   } else if (step === "airport") {
-    const [a, b] = await Promise.all([airportPosition(trip.from_city), airportPosition(trip.to_city)]);
+    const [a, b] = await Promise.all([airportPosition(trip.from_city), airportPosition(destination)]);
     c.away = awayFrom(a?.pos);
     if (a && b) {
       const fly = flightMinutes(kmBetween(a.pos, b.pos));
@@ -390,18 +415,18 @@ export async function checkIn(fd: FormData) {
       c.eta_at = istTimestamp(new Date(land));
     }
   } else if (step === "landed") {
-    const ap = await airportPosition(trip.to_city);
+    const ap = await airportPosition(destination);
     c.away = awayFrom(ap?.pos);
-    const hub = await hubPosition(trip.to_city);
-    await etaRoad(hub?.pos, `${trip.to_city} hub`);
-    if (hub?.rough) c.note = `${trip.to_city} hub address not found; using the city centre.`;
+    const hub = await hubPosition(destination);
+    await etaRoad(hub?.pos, `${destination} hub`);
+    if (hub?.rough) c.note = `${destination} hub address not found; using the city centre.`;
   } else {
-    const hub = await hubPosition(trip.to_city);
+    const hub = await hubPosition(destination);
     c.away = awayFrom(hub?.pos);
   }
-  if (!c.eta_label && ((step === "left_hub" && (modeOf(trip) === "cab" ? trip.to_city : trip.from_city) === SHARED_CITY) ||
-      (step === "airport" && [trip.from_city, trip.to_city].includes(SHARED_CITY)) ||
-      (step === "landed" && trip.to_city === SHARED_CITY))) {
+  if (!c.eta_label && ((step === "left_hub" && (modeOf(trip) === "cab" ? destination : trip.from_city) === SHARED_CITY) ||
+      (step === "airport" && [trip.from_city, destination].includes(SHARED_CITY)) ||
+      (step === "landed" && destination === SHARED_CITY))) {
     c.note = "No single ETA is available for the combined Pune and Kolhapur route.";
   }
   if (c.away !== undefined && c.away > NEAR_M) c.note = [c.note, `Photo was ${(c.away / 1000).toFixed(1)} km away from the expected place.`].filter(Boolean).join(" ");
@@ -417,7 +442,8 @@ export async function confirmArrival(fd: FormData) {
   const allCities = allArrivalCities(user);
   if (user.viewOnly || (!allCities && user.role !== "im")) redirect("/?denied=1");
   const page = "/ifo-trips/arrivals";
-  const trip = await getTrip(field(fd, "id"));
+  const original = await getTrip(field(fd, "id"));
+  const trip = original && deliveries(original).find(tr => (tr.stop_key ?? '') === field(fd,'stop_key'));
   if (!trip || trip.cancel_at) go(page, { error: "That trip was not found or was cancelled." });
   if (!allCities) {
     const city = await imCity(user.personId ?? "");
@@ -433,11 +459,11 @@ export async function confirmArrival(fd: FormData) {
   const off = mismatches(trip!.items, got);
   const note = field(fd, "note").slice(0, 1000);
   if (off.length && !note) go(page, { error: "Some counts don't match. Write a note saying what's missing.", check: trip!.trip_id });
-  const ok = await updateTrip(
-    trip!.trip_id,
-    { received: got, received_at: istTimestamp(), received_by: await whoIs(user), received_note: note, result: off.length ? "short" : "ok" },
-    "result = '' and cancel_at = ''",
-  );
+  const check = { received: got, received_at: istTimestamp(), received_by: await whoIs(user), received_note: note, result: off.length ? "short" as const : "ok" as const };
+  const ok = trip!.stop_key ? await confirmStop(trip!.trip_id,trip!.stop_key,check)
+    : await updateTrip(trip!.trip_id, check, "result = '' and cancel_at = '' and stops='[]'::jsonb");
+  revalidatePath('/ifo-trip');
+  revalidatePath('/ifo-trips');
   revalidatePath(page);
   go(page, ok ? { ok: off.length ? `${trip!.ifo_name}: reached, items short.` : `${trip!.ifo_name}: reached, all items correct.` } : { error: "Already checked." });
 }

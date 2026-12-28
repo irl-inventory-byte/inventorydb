@@ -66,7 +66,7 @@ export default function TicketQueue({ children }: { children: ReactNode }) {
     setTicket(id);
   }
   const [pending, start] = useTransition();
-  const active = useRef<{details: HTMLDetailsElement; top: number; y: number} | null>(null);
+  const active = useRef<{details: HTMLElement; top: number; y: number} | null>(null);
 
   useEffect(() => {
     if (!feedback || feedback.failed) return;
@@ -81,7 +81,7 @@ export default function TicketQueue({ children }: { children: ReactNode }) {
     // Anchor an open card even after priority sorting. When it leaves this
     // section (e.g. Mark ready), stay at the same point in the original list.
     if (Math.abs(window.scrollY - saved.y) > 2) return;
-    if (saved.details.isConnected && saved.details.open) {
+    if (saved.details.isConnected && (!saved.details.matches("details") || saved.details.hasAttribute("open"))) {
       window.scrollBy({top: saved.details.getBoundingClientRect().top - saved.top, behavior: "instant"});
     }
   }, [pending, feedback]);
@@ -90,7 +90,7 @@ export default function TicketQueue({ children }: { children: ReactNode }) {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
     const action = form.dataset.ticketAction;
-    const details = form.closest<HTMLDetailsElement>(`details.${s.ticketDetails}`);
+    const details = form.closest<HTMLElement>(`details.${s.ticketDetails}, .${s.rigActions}`);
     if (!action || !details) return; // Other forms, including the issued dialog, retain their own navigation.
     event.preventDefault();
     if (active.current) return;

@@ -1,9 +1,11 @@
+import { deliveries, overallCheck } from './ifo-stops';
+import type { StopCheck } from './ifo-trip';
 import { randomUUID } from "node:crypto";
 import { SHARED_CITY } from "./ifo-cities";
 import { sameCity } from "./booking-sheet";
 import { MAP_PINS } from "./hub-pins";
 import { parseLatLng, readHubSheet } from "./hub-sheet";
-import { canManageIfoTrips, airportOf, planKey, tripEditError, type TripPlan, type PhotoApproval, type PhotoRole, type IfoTrip } from "./ifo-trip";
+import { canRejectIfoPhoto, canManageIfoTrips, airportOf, planKey, tripEditError, type TripPlan, type PhotoApproval, type PhotoRole, type IfoTrip } from "./ifo-trip";
 import { locate, roadTimes } from "./route-time";
 import { getSwitching } from "./store";
 import { refuseIfViewOnly } from "./store/view-only";
@@ -21,7 +23,7 @@ function pool() {
 }
 
 const COLS =
-  "trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, photos, return_of, receipt, receipt_name, receipt_at, more_receipts, checkins, received, received_at, received_by, received_note, result, created_at, created_by, owner_email, cancel_at, cancel_by";
+  "trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, photos, return_of, receipt, receipt_name, receipt_at, more_receipts, checkins, received, received_at, received_by, received_note, result, created_at, created_by, owner_email, cancel_at, cancel_by, trip_note, stops, stop_results";
 
 export async function listTrips(where: { ifoId?: string } = {}): Promise<IfoTrip[]> {
   const res = where.ifoId
@@ -43,20 +45,20 @@ export async function getTrip(id: string): Promise<IfoTrip | undefined> {
   return res.rows[0];
 }
 
-type NewTrip = Pick<IfoTrip, "ifo_id" | "ifo_name" | "from_city" | "to_city" | "travel_date" | "travel_time" | "items" | "mode" | "created_at" | "created_by"> & { owner_email: string };
+type NewTrip = Pick<IfoTrip, "stops" | "trip_note" | "ifo_id" | "ifo_name" | "from_city" | "to_city" | "travel_date" | "travel_time" | "items" | "mode" | "created_at" | "created_by"> & { owner_email: string };
 
 /** A trip, and (when given) its return trip, saved together. Returns the going trip's id. */
 export async function insertTrip(t: NewTrip, back?: Omit<NewTrip, "ifo_id" | "ifo_name" | "created_at" | "created_by" | "owner_email">) {
   await refuseIfViewOnly();
   const id = `trip-${randomUUID().slice(0, 8)}`;
-  const sql = `insert into ifo_trips (trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, return_of, created_at, created_by, owner_email)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`;
-  const row = (tid: string, x: NewTrip, of: string) => [tid, x.ifo_id, x.ifo_name, x.from_city, x.to_city, x.travel_date, x.travel_time, JSON.stringify(x.items), x.mode, of, x.created_at, x.created_by, x.owner_email];
+  const sql = `insert into ifo_trips (trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, return_of, created_at, created_by, owner_email, trip_note, stops)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`;
+  const row = (tid: string, x: NewTrip, of: string) => [tid, x.ifo_id, x.ifo_name, x.from_city, x.to_city, x.travel_date, x.travel_time, JSON.stringify(x.items), x.mode, of, x.created_at, x.created_by, x.owner_email, x.trip_note ?? "", JSON.stringify(x.stops ?? [])];
   const client = await pool().connect();
   try {
     await client.query("begin");
     await client.query(sql, row(id, t, ""));
-    if (back) await client.query(sql, row(`trip-${randomUUID().slice(0, 8)}`, { ...t, ...back }, id));
+    if (back) await client.query(sql, row(`trip-${randomUUID().slice(0, 8)}`, { ...t, ...back, stops: [], trip_note: back.trip_note ?? "" }, id));
     await client.query("commit");
   } catch (e) {
     await client.query("rollback").catch(() => {});
@@ -81,12 +83,12 @@ export async function insertReturn(going: IfoTrip, back: Omit<NewTrip, "ifo_id" 
     // A second simultaneous submit must see the first return after waiting for the lock.
     await client.query("select trip_id from ifo_trips where trip_id=$1 for update", [going.trip_id]);
     const res = await client.query(
-      `insert into ifo_trips (trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, return_of, created_at, created_by, owner_email)
-       select $1, g.ifo_id, g.ifo_name, $2, $3, $4, $5, $6, $7, g.trip_id, $8, $9, $16 from (select * from ifo_trips where trip_id=$10 for update) g
-       where g.ifo_id=$11 and g.from_city=$3 and g.to_city=$2 and g.mode=$12 and g.travel_date=$13 and g.travel_time=$14 and g.items=$15::jsonb and g.return_of = '' and g.cancel_at = ''
+      `insert into ifo_trips (trip_id, ifo_id, ifo_name, from_city, to_city, travel_date, travel_time, items, mode, return_of, created_at, created_by, owner_email, trip_note)
+       select $1, g.ifo_id, g.ifo_name, $2, $3, $4, $5, $6, $7, g.trip_id, $8, $9, $16, $17 from (select * from ifo_trips where trip_id=$10 for update) g
+       where g.ifo_id=$11 and g.from_city=$3 and g.to_city=$2 and g.mode=$12 and g.travel_date=$13 and g.travel_time=$14 and g.items=$15::jsonb and g.stops=$18::jsonb and g.return_of = '' and g.cancel_at = ''
          and not exists (select 1 from ifo_trips r where r.return_of = g.trip_id and r.cancel_at = '')
        returning trip_id`,
-      [id, back.from_city, back.to_city, back.travel_date, back.travel_time, JSON.stringify(back.items), back.mode, back.created_at, back.created_by, going.trip_id, going.ifo_id, going.mode, going.travel_date, going.travel_time, JSON.stringify(going.items), back.owner_email],
+      [id, back.from_city, back.to_city, back.travel_date, back.travel_time, JSON.stringify(back.items), back.mode, back.created_at, back.created_by, going.trip_id, going.ifo_id, going.mode, going.travel_date, going.travel_time, JSON.stringify(going.items), back.owner_email, back.trip_note ?? "", JSON.stringify(going.stops ?? [])],
     );
     await client.query("commit");
     return res.rowCount ? id : undefined;
@@ -119,8 +121,8 @@ export async function saveTripPlan(id: string, version: string, change: TripPlan
     }
     const c = change;
     await client.query(`update ifo_trips set ifo_id=$2, ifo_name=$3, from_city=$4, to_city=$5,
-      travel_date=$6, travel_time=$7, mode=$8, items=$9 where trip_id=$1`,
-      [id, c.ifo_id, c.ifo_name, c.from_city, c.to_city, c.travel_date, c.travel_time, c.mode, JSON.stringify(c.items)]);
+      travel_date=$6, travel_time=$7, mode=$8, items=$9, trip_note=$10, stops=$11 where trip_id=$1`,
+      [id, c.ifo_id, c.ifo_name, c.from_city, c.to_city, c.travel_date, c.travel_time, c.mode, JSON.stringify(c.items), c.trip_note ?? "", JSON.stringify(c.stops ?? [])]);
     if (back && id === going.trip_id) {
       await client.query(`update ifo_trips set ifo_id=$2, ifo_name=$3, from_city=$4, to_city=$5, mode=$6 where trip_id=$1`,
         [back.trip_id, c.ifo_id, c.ifo_name, c.to_city, c.from_city, c.mode === "cab" ? "cab" : back.mode]);
@@ -150,8 +152,8 @@ export async function setItemPhoto(trip: IfoTrip, key: string, value: object): P
   await refuseIfViewOnly();
   const res = await pool().query(
     `update ifo_trips set photos = photos || jsonb_build_object($2::text, $3::jsonb) where trip_id = $1 and cancel_at = '' and receipt = ''
-       and ifo_id=$4 and items=$5::jsonb and travel_date=$6 and travel_time=$7 and from_city=$8 and to_city=$9 and mode=$10`,
-    [trip.trip_id, key, JSON.stringify(value), trip.ifo_id, JSON.stringify(trip.items), trip.travel_date, trip.travel_time, trip.from_city, trip.to_city, trip.mode],
+       and ifo_id=$4 and items=$5::jsonb and travel_date=$6 and travel_time=$7 and from_city=$8 and to_city=$9 and mode=$10 and stops=$11::jsonb`,
+    [trip.trip_id, key, JSON.stringify(value), trip.ifo_id, JSON.stringify(trip.items), trip.travel_date, trip.travel_time, trip.from_city, trip.to_city, trip.mode, JSON.stringify(trip.stops ?? [])],
   );
   return (res.rowCount ?? 0) > 0;
 }
@@ -233,8 +235,17 @@ export async function roadMinutes(from: [number, number], to: [number, number]):
 // Record only this review. Concurrent approvals merge; replacing a photo replaces
 // the whole object, so stale pages cannot sign off on a new upload.
 export async function approveTripPhoto(trip: IfoTrip, key: string, checkin: boolean, url: string, role: PhotoRole, stamp: PhotoApproval) {
-  await refuseIfViewOnly();
   if (canManageIfoTrips(stamp) !== (role === 'finalOwner')) return false;
+  return saveReview(trip, key, checkin, url, role, stamp);
+}
+
+export async function rejectTripPhoto(trip: IfoTrip, key: string, checkin: boolean, url: string, stamp: PhotoApproval & {reason: string}) {
+  if (!canRejectIfoPhoto(stamp) || !stamp.reason.trim() || stamp.reason.length > 500) return false;
+  return saveReview(trip, key, checkin, url, 'rejected', stamp);
+}
+
+async function saveReview(trip: IfoTrip, key: string, checkin: boolean, url: string, role: PhotoRole | 'rejected', stamp: PhotoApproval) {
+  await refuseIfViewOnly();
   const column = checkin ? "checkins" : "photos";
   const result = await pool().query(
     `update ifo_trips set ${column} = jsonb_set(${column}, array[$2::text, $3::text], $4::jsonb)
@@ -242,7 +253,8 @@ export async function approveTripPhoto(trip: IfoTrip, key: string, checkin: bool
        and ${column} -> $2::text ->> $7::text = $8
        and ${column} -> $2::text -> $3::text is null
        and ${column} -> $2::text -> 'finalOwner' is null
-       and (case when $3::text = 'finalOwner' then
+       and ${column} -> $2::text -> 'rejected' is null
+       and (case when $3::text in ('finalOwner', 'rejected') then
          (${column} -> $2::text -> 'owner' is null or ${column} -> $2::text -> 'admin' is null
           or ${column} -> $2::text -> 'owner' ->> 'email' = ${column} -> $2::text -> 'admin' ->> 'email')
        else (${column} -> $2::text -> $9::text ->> 'email') is distinct from $10 end)`,
@@ -250,4 +262,31 @@ export async function approveTripPhoto(trip: IfoTrip, key: string, checkin: bool
       checkin ? "photo" : "url", url, role === "owner" ? "admin" : "owner", stamp.email],
   );
   return result.rowCount === 1;
+}
+
+/** Serialize hub checks on the trip. The final check computes the overall result, even if hubs confirm out of order. */
+export async function confirmStop(id: string, key: string, check: StopCheck) {
+  await refuseIfViewOnly();
+  const client = await pool().connect();
+  try {
+    await client.query('begin');
+    const trip = (await client.query<IfoTrip>(`select ${COLS} from ifo_trips where trip_id=$1 and cancel_at='' and result='' for update`, [id])).rows[0];
+    const rows = trip && deliveries(trip);
+    const stop = rows?.find(row=>row.stop_key===key);
+    if (!stop?.checkins.arrived || stop.result) {
+      await client.query('rollback');
+      return false;
+    }
+    const results = {...trip.stop_results,[key]:check};
+    const checks = rows.map(row=>results[row.stop_key!]);
+    const total = checks.every(Boolean) ? overallCheck(checks) : undefined;
+    await client.query(`update ifo_trips set stop_results=$2, result=$3, received=$4,
+      received_at=$5,received_by=$6,received_note=$7 where trip_id=$1`,
+      [id,JSON.stringify(results),total?.result ?? '',JSON.stringify(total?.received ?? {}),total?.received_at ?? '',total?.received_by ?? '',total?.received_note ?? '']);
+    await client.query('commit');
+    return true;
+  } catch (error) {
+    await client.query('rollback').catch(()=>{});
+    throw error;
+  } finally { client.release(); }
 }

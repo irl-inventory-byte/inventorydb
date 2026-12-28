@@ -17,14 +17,19 @@
 
 export const IFO_TRAVEL_VIEWER = "pprajwal@ailabs.instawork.com";
 
-/** The only logins that see the IFO trips tile and create/cancel trips (user, 2026-12-19). Other admins can't. */
-export const IFO_DESK_EMAILS = [
+const PHOTO_REJECTORS = [
   "vd@ailabs.instawork.com",
   "as@ailabs.instawork.com",
   "ahonnappakudarikotagi@ailabs.instawork.com",
   IFO_TRAVEL_VIEWER,
   "mjoshi@ailabs.instawork.com",
 ];
+
+export function canRejectIfoPhoto(user: { email?: string | null; viewOnly?: boolean }) {
+  return !user.viewOnly && PHOTO_REJECTORS.includes(user.email?.trim().toLowerCase() ?? "");
+}
+
+export const IFO_DESK_EMAILS = [...PHOTO_REJECTORS];
 
 export function canManageIfoTrips(user: { email?: string | null }): boolean {
   return IFO_DESK_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
@@ -82,12 +87,14 @@ export function parsePhotoLocation(latitude: string, longitude: string): PhotoLo
 export type PhotoRole = "owner" | "admin" | "finalOwner";
 export type PhotoApproval = { email: string; name: string; at: string };
 export interface PhotoReviews {
+  rejected?: PhotoApproval & { reason: string };
   // A separate stamp keeps any previous creator/reviewer approvals intact.
   finalOwner?: PhotoApproval;
   owner?: PhotoApproval;
   admin?: PhotoApproval;
 }
 export function photoVerified(photo: PhotoReviews) {
+  if (photo.rejected) return false;
   return !!photo.finalOwner || (!!photo.owner && !!photo.admin && photo.owner.email !== photo.admin.email);
 }
 
@@ -124,7 +131,14 @@ export interface CheckIn extends PhotoReviews {
   note?: string;
 }
 
+export type DeliveryStop = {city: string; items: ItemCounts};
+export type StopCheck = Pick<IfoTrip, 'received' | 'received_at' | 'received_by' | 'received_note' | 'result'>;
 export interface IfoTrip {
+  stops?: DeliveryStop[];
+  stop_results?: Record<string, StopCheck>;
+  stop_key?: 'arrived' | `stop_${number}`;
+  stop_number?: number;
+  trip_note?: string;
   trip_id: string;
   ifo_id: string;
   ifo_name: string;
@@ -145,7 +159,7 @@ export interface IfoTrip {
   receipt_at: string;
   /** Receipts after the first (user 2026-12-23: an IFO may have more than one). */
   more_receipts: ItemPhoto[];
-  checkins: Partial<Record<PhotoStep, CheckIn>>;
+  checkins: Partial<Record<PhotoStep | `stop_${number}`, CheckIn>>;
   received: ItemCounts;
   received_at: string;
   received_by: string;
@@ -207,7 +221,11 @@ export function whereNow(t: IfoTrip): { text: string; tone: "grey" | "amber" | "
   if (t.result === "ok") return { text: "Reached, all items correct", tone: "green" };
   if (t.result === "short") return { text: "Reached, items short", tone: "red" };
   if (t.checkins.arrived) return { text: `Reached ${t.to_city} hub, to check`, tone: "green" };
-  if (t.checkins.landed) return { text: `Landed in ${t.to_city}`, tone: "amber" };
+  if (t.stops?.length) {
+    const next = t.stops.findIndex((_,i) => !t.checkins[`stop_${i+1}`]);
+    if (next > 0) return {text:`Reached ${t.stops[next-1].city} · Next: ${t.stops[next].city}`, tone:"amber"};
+  }
+  if (t.checkins.landed) return { text: `Landed in ${t.stops?.[0]?.city ?? t.to_city}`, tone: "amber" };
   if (t.checkins.airport) return { text: `At airport (${t.from_city})`, tone: "amber" };
   if (t.checkins.left_hub) return { text: `Left ${t.from_city} hub`, tone: "amber" };
   if (t.receipt) return { text: "Items receipt uploaded, not left", tone: "grey" };
@@ -303,8 +321,8 @@ export function leaveAt(t: Pick<IfoTrip, "travel_date" | "travel_time">): string
 /** Latest check-in time on the trip ("" when none). */
 export function lastCheckIn(t: Pick<IfoTrip, "checkins">): string {
   let best = "";
-  for (const s of PHOTO_STEPS) {
-    const at = t.checkins?.[s]?.at ?? "";
+  for (const check of Object.values(t.checkins ?? {})) {
+    const at = check?.at ?? "";
     if (at && (!best || Date.parse(at) > Date.parse(best))) best = at;
   }
   return best;
@@ -373,9 +391,9 @@ export function canEditTrip(t: IfoTrip) {
     !Object.keys(t.photos ?? {}).length && !Object.keys(t.checkins ?? {}).length;
 }
 
-export type TripPlan = Pick<IfoTrip, "ifo_id" | "ifo_name" | "from_city" | "to_city" | "travel_date" | "travel_time" | "mode" | "items">;
+export type TripPlan = Pick<IfoTrip, "ifo_id" | "ifo_name" | "from_city" | "to_city" | "travel_date" | "travel_time" | "mode" | "items" | "trip_note" | "stops">;
 export function planKey(t: TripPlan) {
-  return JSON.stringify([t.ifo_id, t.ifo_name, t.from_city, t.to_city, t.travel_date, t.travel_time, t.mode,
+  return JSON.stringify([t.ifo_id, t.ifo_name, t.from_city, t.to_city, t.travel_date, t.travel_time, t.mode, t.trip_note ?? "", t.stops ?? [],
     ...TRIP_ITEMS.map(([key]) => t.items[key] ?? 0)]);
 }
 
@@ -383,6 +401,7 @@ export function tripEditError(current: IfoTrip, change: TripPlan, related?: IfoT
   if (!canEditTrip(current)) return "This trip has started, finished or been cancelled and can no longer be edited.";
   const when = (t: TripPlan) => `${t.travel_date}T${t.travel_time}`;
   if (current.return_of) {
+    if (change.stops?.length) return "Return trips must go directly to the starting hub.";
     if (!related || related.cancel_at || related.trip_id !== current.return_of) return "The going trip is unavailable.";
     if (change.ifo_id !== related.ifo_id || change.from_city !== related.to_city || change.to_city !== related.from_city)
       return "Change the IFO or cities on the going trip, not the return.";

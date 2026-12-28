@@ -251,12 +251,14 @@ export const LATE_CLEARED_KEY = "qc_late_cleared";
 /** Cancel reasons offered in the dropdown ("Other" needs details). */
 export const CANCEL_REASONS = ["FO did not come", "FO on leave", "Wrong booking", "Plan changed", "Other"];
 
-const avg = (xs: number[]) => {
-  const v = xs.filter((x) => Number.isFinite(x) && x >= 0);
-  return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null;
-};
-
-export function trackerStats(rows: QcBooking[], now = Date.now()) {
+export function trackerStats(rows: QcBooking[], now = Date.now(), precision: "minutes" | "seconds" = "minutes") {
+  // Analytics formats fractional minutes at display time. Other views and Excel use whole minutes.
+  const avg = (xs: number[]) => {
+    const v = xs.filter((x) => Number.isFinite(x) && x >= 0);
+    if (!v.length) return null;
+    const mean = v.reduce((a, b) => a + b, 0) / v.length;
+    return precision === "seconds" ? mean : Math.round(mean);
+  };
   const live = rows.filter((b) => !b.cancel_at);
   return {
     bookings: rows.length,

@@ -1,5 +1,6 @@
 'use client';
 
+import { minuteSeconds } from "./TimeColumns";
 import { useState } from 'react';
 import s from './tracker.module.css';
 
@@ -23,7 +24,7 @@ export default function FlaggedOfficers({ rows }: { rows: Officer[] }) {
         <tbody>{visible.map((row, i) => (
           <tr key={start + i}>
             <td>{start + i + 1}</td><td><strong>{row.name}</strong></td>
-            <td>{row.times}</td><td>{row.avg} min</td><td>{row.ops}</td>
+            <td>{row.times}</td><td>{minuteSeconds(row.avg)}</td><td>{row.ops}</td>
           </tr>
         ))}</tbody>
       </table>

@@ -456,10 +456,16 @@ export class Store {
   // and all movement summaries). Expected values are not tracker columns.
   async commitQcReturn(events: ItemEvent[], items: Item[], reopened: TabRows["qc_tracker"], original: TabRows["qc_tracker"]) {
     const ids = new Set(original.rig_ids.split(";"));
-    if (!original.issue_batch || !items.length || items.length !== ids.size || events.length !== items.length ||
-        !items.every((item,i) => ids.delete(item.item_id) && item.status === "with_qc" &&
+    const outstanding = original.rig_ids.split(";").filter(id => !items.some(item => item.item_id === id));
+    if (!original.issue_batch || !items.length || items.length + outstanding.length !== ids.size ||
+        reopened.rig_ids !== outstanding.join(";") || reopened.issue_batch !== (outstanding.length ? original.issue_batch : "") ||
+        events.length !== items.length ||
+        !items.every((item,i) => ids.delete(item.item_id) && item.status === items[0].status &&
+          events[i].status_after === item.status &&
+          ((item.status === "with_qc" && !!item.current_holder && item.current_holder === events[i].to_id) ||
+           (item.status === "in_stock" && item.current_holder === "")) &&
           events[i].item_id === item.item_id && events[i].action === "receive" && events[i].event_id === item.last_event_id)) {
-      throw new Error("QC return requires every issued rig.");
+      throw new Error("Return does not match the issued rigs.");
     }
     if (!this.backend.commitQcIssue) throw new Error("Storage does not support atomic QC return.");
     await this.backend.commitQcIssue(events, items, {...reopened, returnBatch:original.issue_batch,

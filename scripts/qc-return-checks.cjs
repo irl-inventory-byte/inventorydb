@@ -1,6 +1,6 @@
 // Used by test-qc-send against memory and a disposable PostgreSQL database only.
 const assert = require("node:assert/strict");
-module.exports = async function checkReturn(store, now, saveTicket) {
+module.exports = async function checkReturn(store, now, saveTicket, setRole) {
   const { returnVersion, currentTicket } = require("../src/lib/qc-cycle");
   const ids = ["IC-701", "IC-702"];
   const issued = {
@@ -70,6 +70,7 @@ module.exports = async function checkReturn(store, now, saveTicket) {
   fd.set("id", "return");
   fd.set("reason", "Replace damaged rig");
   fd.set("returnVersion", returnVersion(issued));
+  ids.forEach(id => fd.append("returnRig", id));
   const pull = () => saveTicket("pullBack", fd);
   assert.match((await pull()).message, /Confirm physical return/);
   fd.set("physicalReturn", "yes");
@@ -231,6 +232,69 @@ module.exports = async function checkReturn(store, now, saveTicket) {
   assert.equal(recent.receiver, "Second receiver");
   assert.equal(recent.reason, "Check: strap\nand buckle");
   assert.deepEqual(recent.rigs, [ids[0]]);
+  const third = {...second, issue_batch: "third"};
+  await store.upsert("qc_tracker", [{ ...third, issued_at: "", issue_batch: "" }]);
+  await store.commitBatch([{...checkout[0],event_id:"third-out",batch_id:"third"}],
+    [{...rigs[0],last_event_id:"third-out",updated_at:now,sub_team:""}],third);
+  fd.set("returnRig",ids[0]);
+  fd.set("from","im");
+  fd.set("returnVersion",returnVersion(third));
+  assert((await pull()).failed, "QC must not route to IM stock");
+  setRole("im");
+  const page = require("../src/app/handover/receive/page").default;
+  const render = async (checkout,rig) => require("react-dom/server").renderToStaticMarkup(await page({searchParams: Promise.resolve({pullBack:"return",checkout,rig})}));
+  assert.match(await render("original"), /not available/);
+  const form = await render("third");
+  for (const text of ["IC-701", "Officer", "Bangalore", "Receive selected rigs"]) assert(form.includes(text));
+  fd.delete("physicalReturn");
+  assert.match((await pull()).message,/Confirm physical return/);
+  assert.equal((await store.getItem(ids[0])).current_holder,"fo");
+  fd.set("physicalReturn","yes");
+  assert.match((await pull()).message,/received into hub stock/);
+  const received = await store.getItem(ids[0]);
+  assert.equal(received.status,"in_stock");
+  assert.equal(received.current_holder,"");
+  assert.equal(received.current_hub,"blr");
+  assert.equal((await ticket()).issue_batch, "");
+  assert.equal((await read("return")).find(c=>c.checkout==="third").team,"IM");
+  assert((await pull()).failed);
+  assert.match(await render("third"), /not available/);
+  // One checkout, two separate physical returns to different teams.
+  await store.upsert("qc_tracker", [{ ...issued, issued_at: "", issue_batch: "" }]);
+  await store.commitBatch(checkout.map(e=>({...e,event_id:`split-${e.item_id}`,batch_id:"split"})),
+    rigs.map(i=>({...i,last_event_id:`split-${i.item_id}`,updated_at:now,sub_team:""})),
+    {...issued,issue_batch:"split"});
+  const chosen = await render("split",ids[1]);
+  assert.match(chosen, /name="returnRig" checked="" value="IC-702"/);
+  assert.doesNotMatch(chosen, /checked="" value="IC-701"/);
+  assert.match(await render("split","IC-999"), /not available/);
+  fd.set("returnVersion",returnVersion(await ticket()));
+  fd.delete("returnRig");
+  assert((await pull()).failed);
+  fd.append("returnRig", "IC-999");
+  assert((await pull()).failed);
+  fd.set("returnRig",ids[0]);
+  assert.match((await pull()).message,/Still with Officer: IC-702/);
+  const part = await ticket();
+  assert.equal(part.rig_ids,ids[1]);
+  assert.equal(part.issue_batch,"split");
+  assert.equal(part.confirmed_at,issued.confirmed_at);
+  assert.equal((await store.getItem(ids[0])).status,"in_stock");
+  assert.equal((await store.getItem(ids[1])).current_holder,"fo");
+  const remainingForm = await render("split");
+  assert.match(remainingForm,/IC-702/);
+  assert.doesNotMatch(remainingForm,/IC-701/);
+  fd.set("returnRig",ids[1]);
+  assert((await pull()).failed, "stale selection must not return another rig");
+  fd.set("returnVersion",returnVersion(part));
+  setRole("qc"); fd.delete("from");
+  assert.match((await pull()).message,/Preparation reopened/);
+  assert.equal((await store.getItem(ids[1])).status,"with_qc");
+  assert.equal((await ticket()).issue_batch,"");
+  assert.equal((await ticket()).rigs,"2");
+  assert.equal((await read("return")).filter(c=>c.checkout==="split").length,2);
+  console.log("One-by-one rig returns to IM and QC passed");
+  console.log("IM Receive screen, confirmation, role checks, stock and duplicate guard passed");
   console.log("QC history keeps two return batches separate after reissue and edits");
   console.log("QC reinspection blocks allocation and IM send until a fresh pass");
   console.log(

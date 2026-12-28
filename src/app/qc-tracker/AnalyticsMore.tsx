@@ -17,9 +17,8 @@ const gap = (a: string, b: string) => (a && b ? minutesBetween(a, b) : NaN);
 const ok = (v: number) => Number.isFinite(v) && v >= 0;
 const avg = (vals: number[]) => {
   const v = vals.filter(ok);
-  return v.length ? Math.round(v.reduce((n, x) => n + x, 0) / v.length) : null;
+  return v.length ? v.reduce((n, x) => n + x, 0) / v.length : null;
 };
-const mins = (v: number | null) => (v === null ? "—" : `${v} min`);
 const IST_HOUR = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false });
 const TEAM_TONE: Record<string, string> = { FO: s.red, Ops: s.blue, QC: s.green, IM: s.amber };
 
@@ -30,15 +29,15 @@ function violationsOf(live: QcBooking[]): Violation[] {
   for (const b of live) {
     const day = b.report_at;
     if (b.late_booking === "yes") out.push({ at: day, team: "Ops", person: b.created_by_name || "—", what: "Booked after the Ops deadline (late allocation)", fo: b.fo_name });
-    if (isLateFo(b)) out.push({ at: day, team: "FO", person: b.fo_name, what: `Reported ${Math.round(minutesBetween(b.report_at, b.reported_at))} min late (Ops: ${b.created_by_name || "—"})`, fo: b.fo_name });
+    if (isLateFo(b)) out.push({ at: day, team: "FO", person: b.fo_name, what: `Reported ${minuteSeconds(minutesBetween(b.report_at, b.reported_at))} late (Ops: ${b.created_by_name || "—"})`, fo: b.fo_name });
     const qcLate = gap(b.report_at, b.ready_at);
-    if (qcLate > 0) out.push({ at: day, team: "QC", person: b.ready_by || b.prep_by || "—", what: `Rigs ready ${Math.round(qcLate)} min after the FO reporting time`, fo: b.fo_name });
+    if (qcLate > 0) out.push({ at: day, team: "QC", person: b.ready_by || b.prep_by || "—", what: `Rigs ready ${minuteSeconds(qcLate)} after the FO reporting time`, fo: b.fo_name });
     const hi = gap(measuredStart(b), b.issued_at);
-    if (hi > SLOW.handoverToIssued) out.push({ at: day, team: "IM", person: b.issued_by || b.hand_by || "—", what: `Handover to issue took ${Math.round(hi)} min`, fo: b.fo_name });
+    if (hi > SLOW.handoverToIssued) out.push({ at: day, team: "IM", person: b.issued_by || b.hand_by || "—", what: `Handover to issue took ${minuteSeconds(hi)}`, fo: b.fo_name });
     const wait = gap(b.reported_at, b.issued_at);
-    if (wait > SLOW.foWait) out.push({ at: day, team: "IM", person: b.issued_by || b.hand_by || "—", what: `FO waited ${Math.round(wait)} min from reporting to issue`, fo: b.fo_name });
+    if (wait > SLOW.foWait) out.push({ at: day, team: "IM", person: b.issued_by || b.hand_by || "—", what: `FO waited ${minuteSeconds(wait)} from reporting to issue`, fo: b.fo_name });
     const pre = gap(b.issued_at, b.exit_at);
-    if (pre > SLOW.preCheck) out.push({ at: day, team: "IM", person: b.exit_by || b.issued_by || "—", what: `FO pre-check took ${Math.round(pre)} min`, fo: b.fo_name });
+    if (pre > SLOW.preCheck) out.push({ at: day, team: "IM", person: b.exit_by || b.issued_by || "—", what: `FO pre-check took ${minuteSeconds(pre)}`, fo: b.fo_name });
   }
   return out.sort((a, c) => t(c.at) - t(a.at));
 }
@@ -78,7 +77,7 @@ export default function AnalyticsMore({ live, team, keep, equipmentRows = live }
       const delays = late.map((b) => minutesBetween(b.report_at, b.reported_at));
       return {
         name: list[0].fo_name, ops: mostOf(list.map((b) => b.created_by_name)), gigs: list.length, late: late.length,
-        rate: Math.round((late.length / list.length) * 100), avg: avg(delays), worst: delays.length ? Math.round(Math.max(...delays)) : null,
+        rate: Math.round((late.length / list.length) * 100), avg: avg(delays), worst: delays.length ? Math.max(...delays) : null,
       };
     })
     .filter((r) => r.late > 0)
@@ -111,8 +110,8 @@ export default function AnalyticsMore({ live, team, keep, equipmentRows = live }
       cycles: p.list.length,
       avgText:
         p.team === "Ops" ? `Late allocations: ${p.list.filter((b) => b.late_booking === "yes").length}`
-          : p.team === "QC" ? `Avg prep time: ${mins(avg(p.list.map((b) => gap(b.prep_at, b.ready_at))))}`
-            : `Avg pickup time: ${mins(avg(p.list.map((b) => gap(b.reported_at, measuredStart(b)))))}`,
+          : p.team === "QC" ? `Avg prep time: ${minuteSeconds(avg(p.list.map((b) => gap(b.prep_at, b.ready_at))))}`
+            : `Avg pickup time: ${minuteSeconds(avg(p.list.map((b) => gap(b.reported_at, measuredStart(b)))))}`,
       violations: vCount.get(`${p.team}|${p.person}`) ?? 0,
     }))
     .sort((a, c) => c.violations - a.violations || c.cycles - a.cycles);
@@ -199,7 +198,7 @@ export default function AnalyticsMore({ live, team, keep, equipmentRows = live }
             <tr key={r.name + r.ops}>
               <td><b>{r.name}</b></td><td>{r.ops}</td><td>{r.gigs}</td><td>{r.late}</td>
               <td><span className={`${s.chip} ${r.rate >= 50 ? s.red : s.amber}`}>{r.rate}%</span></td>
-              <td>{mins(r.avg)}</td><td>{mins(r.worst)}</td>
+              <td>{minuteSeconds(r.avg)}</td><td>{minuteSeconds(r.worst)}</td>
             </tr>
           ))}
         </tbody>
@@ -253,7 +252,7 @@ export default function AnalyticsMore({ live, team, keep, equipmentRows = live }
       <section className={c.chartBox}>
         <h3>Peak hours · Average FO wait</h3>
         <p className={s.muted}>FO report to asset issue, grouped by arrival hour (IST). Counts show timed tickets out of all arrivals.</p>
-        {peak.length ? <TimeColumns showSeconds title="Average FO wait by arrival hour" points={peak} /> : <p className={s.muted}>No arrivals for these filters.</p>}
+        {peak.length ? <TimeColumns title="Average FO wait by arrival hour" points={peak} /> : <p className={s.muted}>No arrivals for these filters.</p>}
       </section>
 
       <Section title="Late allocations (after the Ops deadline)" note={`${lateAlloc.length} late allocation(s) in the selected dates.`}>

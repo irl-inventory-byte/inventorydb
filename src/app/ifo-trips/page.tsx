@@ -1,3 +1,6 @@
+import DeliveryStops from './DeliveryStops';
+import { routeLabel, itemText } from '@/lib/ifo-stops';
+import { canRejectIfoPhoto } from "@/lib/ifo-trip";
 import { reviewRole } from "@/lib/ifo-review";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -24,6 +27,7 @@ import BackLink from "../BackLink";
 import styles from "../dashboard/dashboard.module.css";
 import { Chip } from "../demo-rigs/chips";
 import { addReturn, cancelTrip, createTrip, editTrip } from "./actions";
+import { TripNote, TripNoteField } from "./TripNote";
 import TripFiles from "./TripFiles";
 import WhenInputs from "./WhenInputs";
 import ReturnMode from "./ReturnMode";
@@ -37,6 +41,7 @@ import t from "./trip.module.css";
  */
 export default async function IfoTripsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireRole();
+  const canReject = canRejectIfoPhoto(user);
   if (!canAccessIfoRecords(user)) redirect("/?denied=1");
   const manage = canManageIfoTrips(user) && !user.viewOnly;
   const sp = await searchParams;
@@ -130,7 +135,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
         <h2 id="create" style={{ marginTop: 24 }}>{edit ? edit.return_of ? "Edit return trip" : "Edit trip" : "Create a trip"}</h2>
         <form key={edit ? `${edit.trip_id}:${planKey(edit)}` : pickedId} className={styles.card} action={edit ? editTrip.bind(null, edit.trip_id, planKey(edit)) : createTrip} style={{ marginTop: 8 }}>
           {edit && <p className={styles.muted}>
-            <strong>{edit.ifo_name}</strong> · {edit.from_city} → {edit.to_city}
+            <strong>{edit.ifo_name}</strong> · {edit.from_city} → {routeLabel(edit)}
             {edit.return_of ? " · The IFO and cities follow the going trip." : withReturn.has(edit.trip_id) ?
               " · Changes to the IFO and cities also update the return. Going by cab sets the return to cab. Edit return timing and counts separately." : ""}
           </p>}
@@ -162,9 +167,9 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
               </select>
             </label>
             <label className={t.label}>
-              Going to (city)
+              {edit?.return_of ? "Going to (city)" : "First delivery hub"}
               {edit?.return_of && <input type="hidden" name="to" value={edit.to_city} />}
-              <select disabled={!!edit?.return_of} className={t.input} name="to" required defaultValue={edit?.to_city ?? ""}>
+              <select disabled={!!edit?.return_of} className={t.input} name="to" required defaultValue={edit?.stops?.[0]?.city ?? edit?.to_city ?? ""}>
                 <option value="" disabled>
                   Pick a city
                 </option>
@@ -183,13 +188,13 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
             </label>
           </div>
           {cities.includes(SHARED_CITY) && <p className={styles.muted}>
-            Pune and Kolhapur is one shared trip. Either hub can confirm delivery once. For separate deliveries, create one trip per city.
+            Pune and Kolhapur is one shared trip. Either hub can confirm delivery once. For separate deliveries, choose the first city and use Add location.
           </p>}
           {ifos.length === 0 && <p className={t.warnNote}>No active IFOs in Manage people yet.</p>}
           <table className={styles.table} style={{ marginTop: 12, maxWidth: 420 }}>
             <thead>
               <tr>
-                <th scope="col">Item</th>
+                <th scope="col">{edit?.return_of ? "Item" : "Stop 1 · Item"}</th>
                 <th scope="col">How many</th>
               </tr>
             </thead>
@@ -198,12 +203,14 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                 <tr key={k}>
                   <td>{l}</td>
                   <td>
-                    <input className={`${t.input} ${t.num}`} type="number" name={`n_${k}`} defaultValue={edit?.items[k]} min={0} max={999} step={1} placeholder="0" aria-label={l} />
+                    <input className={`${t.input} ${t.num}`} type="number" name={`n_${k}`} defaultValue={(edit?.stops?.[0]?.items ?? edit?.items)?.[k]} min={0} max={999} step={1} placeholder="0" aria-label={l} />
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {!edit?.return_of && <DeliveryStops cities={cities.filter(c=>c!==SHARED_CITY)} initial={edit?.stops?.slice(1)} />}
+          <TripNoteField value={edit?.trip_note} />
           {!edit && <div className={t.returnBox}>
             <label className={t.returnTick}>
               <input type="checkbox" name="ret" /> Add the return trip (back to the starting city, usually Bangalore)
@@ -232,6 +239,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                 ))}
               </tbody>
             </table>
+            <TripNoteField back />
             <p className={t.rule}>Leave all return counts empty to use the same items as going. Only saved when the box above is ticked.</p>
           </div>}
           <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
@@ -274,8 +282,12 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                           <strong>{tr.ifo_name}</strong>
                         </td>
                         <td>
-                          {tr.from_city} → {tr.to_city}
+                          {tr.from_city} → {routeLabel(tr)}
+                          {!!tr.stops?.length && <details><summary>Items by hub</summary>
+                            {tr.stops.map(stop=><p key={stop.city} style={{whiteSpace:'normal'}}><b>{stop.city}</b> · {itemText(stop.items)}</p>)}
+                          </details>}
                           {tr.return_of && <span className={styles.muted}> · return</span>}
+                          <TripNote note={tr.trip_note} />
                         </td>
                         <td>{tr.travel_date}</td>
                         <td>{timeText(tr.travel_time) || "—"}</td>
@@ -283,7 +295,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                         <td className={styles.num}>{totalOf(tr.items)}</td>
                         <td>
                           <Chip tone={w.tone}>{w.text}</Chip>
-                          <TripFiles tr={tr} role={roles.get(tr.trip_id)} />
+                          <TripFiles tr={tr} role={roles.get(tr.trip_id)} canReject={canReject} />
                         </td>
                         <td>
                           {formatIst(tr.created_at)}
@@ -326,6 +338,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                                     <input className={`${t.input} ${t.num}`} type="number" name={`r_${k}`} min={0} max={999} step={1} placeholder={String(tr.items?.[k as keyof typeof tr.items] ?? 0)} aria-label={`${l} coming back`} />
                                   </label>
                                 ))}
+                                <TripNoteField back />
                                 <button className={t.primary} type="submit">
                                   Add return trip
                                 </button>

@@ -66,8 +66,9 @@ export default async function ItemStatusPage({ searchParams }: PageProps<"/item-
       <p className={styles.back}>
         <Link href="/">← Home</Link>
       </p>
-      <div className={styles.pageHead}>
+      <div className={styles.pageHead} style={{ flexWrap: "wrap" }}>
         <h1>Item status</h1>
+        <Link style={link} href={view ? `/item-status/daily?type=${view}` : "/item-status/daily"}>Daily Summary</Link>
       </div>
       <p className={styles.muted}>
         Last status of every item as of {formatIst(new Date().toISOString())}. {num(items.length + hiddenInView)} items in all.

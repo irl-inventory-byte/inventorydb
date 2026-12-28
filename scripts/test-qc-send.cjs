@@ -256,7 +256,7 @@ async function trackerFailure(scratch) {
    await assert.rejects(send(second),/already issued/);
    assert.equal((await active.events({itemIds:['IC-105']})).length,2);
    role='qc';
-   try { await require('./qc-return-checks.cjs')(active,now,require('../src/app/qc-tracker/actions').saveTicket); }
+   try { await require('./qc-return-checks.cjs')(active,now,require('../src/app/qc-tracker/actions').saveTicket, next => {role=next}); }
    finally { role='im'; }
    if(pool) {
      // Exercise the separate Supabase RPC body without Supabase-specific grants.

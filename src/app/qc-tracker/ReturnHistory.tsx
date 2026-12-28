@@ -29,12 +29,12 @@ function HistoryList({ ticket }: { ticket: string }) {
     setCycles(undefined);
     setAttempt(n => n + 1);
   }}>Retry</button></span>;
-  if (!cycles.length) return <span>No QC returns recorded.</span>;
+  if (!cycles.length) return <span>No rig returns recorded.</span>;
   return <div style={{ minWidth: 210, maxWidth: 360, whiteSpace: "normal", overflowWrap: "anywhere" }}>
     {cycles.map(c => <div key={c.batch} className={s.tkLine} style={{ marginTop: 8 }}>
       <b>Returned {stamp.format(new Date(c.returnedAt))} IST</b><br />
       Checkout: {c.checkout}<br />
-      Received by QC: {c.receiver}<br />
+      Received by {c.team ?? "QC"}: {c.receiver}<br />
       Rigs: {c.rigs.join(", ")}<br />
       Reason: {c.reason}
     </div>)}

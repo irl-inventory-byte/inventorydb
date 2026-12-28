@@ -1,3 +1,8 @@
+import { rigList } from "@/lib/qc-tracker";
+import { getStore } from "@/lib/store";
+import { canReturnIssued, returnVersion } from "@/lib/qc-cycle";
+import RigSelection from "../../qc-tracker/RigSelection";
+import { pullBack } from "../../qc-tracker/actions";
 import Link from "next/link";
 import {
   actorOptions,
@@ -25,6 +30,29 @@ export default async function ReceivePage({
 }: PageProps<"/handover/receive">) {
   const user = await requireRole(...RECEIVE_ROLES);
   const sp = await searchParams;
+  if (sp.pullBack !== undefined) {
+    const store = getStore();
+    const ticket = !user.viewOnly && (user.role === "im" || user.role === "admin") && typeof sp.pullBack === "string" && sp.pullBack
+      ? (await store.list("qc_tracker")).find(b => b.booking_id === sp.pullBack && b.issue_batch === sp.checkout && canReturnIssued(b))
+      : undefined;
+    const initial = typeof sp.rig === "string" ? sp.rig : undefined;
+    const hub = ticket && (sp.rig === undefined || (initial && rigList(ticket).includes(initial))) && (await store.list("hubs")).find(h => h.hub_id === ticket.hub && h.active !== "false");
+    return <main className={styles.page} style={{overflowWrap:"anywhere"}}>
+      <h1>Receive items · Rig pullback</h1>
+      {ticket && hub ? <form key={returnVersion(ticket) + initial} action={pullBack} className={styles.list} data-progress="1">
+        <input type="hidden" name="from" value="im" />
+        <input type="hidden" name="id" value={ticket.booking_id} />
+        <input type="hidden" name="returnVersion" value={returnVersion(ticket)} />
+        <p>From: <strong>{ticket.fo_name}</strong><br />Receive at: <strong>{hub.name}</strong></p>
+        <RigSelection rigs={rigList(ticket)} issued initial={initial} />
+        <p className={styles.muted}>Selected rigs return to hub stock for a fresh QC check. The last return reopens preparation.</p>
+        <label>Reason for pulling back <input name="reason" required maxLength={300} style={{width:"100%"}} /></label>
+        <label><input type="checkbox" name="physicalReturn" value="yes" required /> I physically received all selected rigs at this hub.</label>
+        <button type="submit">Receive selected rigs</button>
+      </form> : <p role="alert" className={styles.error}>This checkout is not available for IM pullback. Refresh the tracker.</p>}
+      <p><Link href="/qc-tracker?view=im">Back to IM tracker</Link></p>
+    </main>;
+  }
   const store = handoverStoreFor(user.role);
 
   const [items, hubs, people, users] = await Promise.all([

@@ -12,7 +12,7 @@ stub('../src/lib/store/view-only',{refuseIfViewOnly: async()=>assert(!user.viewO
 stub('../src/lib/authz',{requireRole:async()=>user});
 stub('next/cache',{revalidatePath:()=>{}});
 const {getTrip, setItemPhoto, approveTripPhoto} = require('../src/lib/ifo-trip-store');
-const {verifyPhoto} = require('../src/app/ifo-trips/verify');
+const {verifyPhoto, rejectPhoto} = require('../src/app/ifo-trips/verify');
 const id = 'trip-abcdef12';
 const read = ()=>getTrip(id);
 const review = (actor,role,key='rigs',url='/one') => {
@@ -73,6 +73,40 @@ async function test() {
       if(previous===undefined) delete process.env.IFO_REVIEWER_EMAILS;
       else process.env.IFO_REVIEWER_EMAILS=previous;
     }
+    user=owner;
+    assert(await rejectPhoto(id,'rigs','/replacement','Already verified'));
+    const pendingPhotos={rigs:{url:'/new'}};
+    const reset=()=>db.query('update pg_temp.ifo_trips set photos=$1, checkins=$2',[pendingPhotos,{airport:{photo:'/check'}}]);
+    await reset();
+    for(const actor of [admin,{...owner,viewOnly:true},reviewer]) {
+      user=actor; assert(await rejectPhoto(id,'rigs','/new','Not allowed'));
+    }
+    user=owner;
+    for(const bad of ['', '  ', 'a'.repeat(501), null]) assert(await rejectPhoto(id,'rigs','/new',bad));
+    assert(await rejectPhoto(id,'rigs','/old','Stale'));
+    assert(await rejectPhoto(id,'unknown','/new','Wrong slot'));
+    assert(!(await read()).photos.rigs.rejected);
+    assert(IFO_DESK_EMAILS.includes('mjoshi@ailabs.instawork.com'));
+    for(const email of IFO_DESK_EMAILS) {
+      await reset();user={...owner,email:email.toUpperCase()};
+      assert(await rejectPhoto(id,'rigs','/new','   '));
+      assert.equal(await rejectPhoto(id,'rigs','/new','  Blurry <photo>  '),'');
+      const shot=(await read()).photos.rigs;
+      assert.equal(shot.rejected.reason,'Blurry <photo>');assert.equal(shot.rejected.email,email);
+      assert(!photoVerified(shot));assert.match(render(shot),/Photo rejected/);
+      assert.match(render(shot),/Reason: Blurry &lt;photo&gt;/);assert.doesNotMatch(render(shot),/Approve as/);
+      assert(await rejectPhoto(id,'rigs','/new','Duplicate'));
+      assert(await review(owner,'owner','rigs','/new'));
+    }
+    assert.equal(await rejectPhoto(id,'airport','/check','Wrong place'),'');
+    assert.equal((await read()).checkins.airport.rejected.reason,'Wrong place');
+    assert(await setItemPhoto(await read(),'rigs',{url:'/retake'}));
+    assert.deepEqual((await read()).photos.rigs,{url:'/retake'});
+    const race=await Promise.all([verifyPhoto(id,'rigs','/retake','owner'),rejectPhoto(id,'rigs','/retake','Blur')]);
+    assert.equal(race.filter(r=>!r).length,1);
+    await db.query("update pg_temp.ifo_trips set cancel_at='cancelled', photos=$1",[pendingPhotos]);
+    assert(await rejectPhoto(id,'rigs','/new','Cancelled'));
+    console.log('IFO photo rejection permissions, reason, replacement, stale decisions and races passed');
     console.log('IFO approval permissions, both orders, replacement and stale reviews passed');
   } finally { await db.end(); }
 }

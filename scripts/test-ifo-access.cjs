@@ -62,10 +62,14 @@ const form=new FormData();for(const [k,v] of Object.entries({id:arrived.trip_id,
  const {IFO_DESK_EMAILS}=require('../src/lib/ifo-trip');
  for (const email of IFO_DESK_EMAILS) {
    const desk={email:email.toUpperCase(),role:'admin'};
+   user=desk;
+   const deskPage=render(await tripsPage(opts));
+   assert.match(deskPage,/Reject photo/);
    assert.equal(await reviewRole(desk,trip),'finalOwner');
    assert.equal(await reviewRole({...desk,viewOnly:true},trip),undefined);
    assert.equal(await reviewRole(desk,{...trip,cancel_at:'cancelled'}),undefined);
  }
+ user={email:IFO_DESK_EMAILS[3],role:'qc'};
  assert.equal((await travelPage(opts)).props.fullAccess,false);
  const createPage=render(await tripsPage(opts));
  assert.match(createPage,/Test courier/);
@@ -75,9 +79,13 @@ const form=new FormData();for(const [k,v] of Object.entries({id:arrived.trip_id,
    const dropdown=createPage.split(`name="${field}"`)[1].split('</select>')[0];
    for(const city of ['Pune','Kolhapur',shared]) assert.equal(dropdown.split(`<option>${city}</option>`).length,2);
  }
+ assert.match(createPage,/name="trip_note"/);assert.match(createPage,/name="return_note"/);
+ form.set('trip_note','a'.repeat(1001));
+ await assert.rejects(createTrip(form),/1%2C000/);
+ form.set('trip_note','  Keep bags sealed  ');
  form.set('to',shared);
  await assert.rejects(createTrip(form),/ifo-trips\?ok=/);
- assert.equal(created.to_city,shared);
+ assert.equal(created.to_city,shared);assert.equal(created.trip_note,'Keep bags sealed');
  for(const city of ['Pune','Kolhapur']) assert.equal(returnOptions([{...arrived,to_city:shared}],city).length,1);
  assert.equal(returnOptions([{...arrived,to_city:shared}],'Delhi').length,0);
  assert.equal(returnOptions([arrived],'Kolhapur').length,0);

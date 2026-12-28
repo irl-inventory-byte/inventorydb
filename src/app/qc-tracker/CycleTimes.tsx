@@ -1,6 +1,6 @@
 "use client";
 
-import TimeColumns, { duration } from "./TimeColumns";
+import TimeColumns, { minuteSeconds } from "./TimeColumns";
 import { useState } from "react";
 import type { cycleTimes } from "./cycle-times";
 import s from "./tracker.module.css";
@@ -13,11 +13,11 @@ export default function CycleTimes({ data }: { data: Data }) {
     label, value: metric.average, detail: `${metric.count} ticket${metric.count === 1 ? "" : "s"}`,
   });
   const main = (label: string, metric: Data["lead"]) => <div className={c.main}>
-    <span>{label}</span><strong>{duration(metric.average)}</strong>
+    <span>{label}</span><strong>{minuteSeconds(metric.average)}</strong>
     <small>{metric.count ? `${metric.count} ticket${metric.count === 1 ? "" : "s"}` : "No recorded times"}</small>
   </div>;
   const line = (label: string, metric: Data["lead"]) => <div className={c.line}>
-    <span>{label}</span><b>{duration(metric.average)}</b>
+    <span>{label}</span><b>{minuteSeconds(metric.average)}</b>
   </div>;
   return <section className={c.section} aria-labelledby="cycle-times">
     <h2 id="cycle-times">Checkout time by stage</h2>

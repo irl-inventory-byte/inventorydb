@@ -19,7 +19,7 @@ export function ticketCutoff(b: QcBooking) {
 export function canReturnIssued(b: QcBooking) {
   const ids = rigList(b);
   return !!(b.issued_at && b.issue_batch && b.fo_id && b.hub) && !b.exit_at && !b.leave_at && !b.cancel_at &&
-    ids.length > 0 && ids.length === Number(b.rigs) && new Set(ids).size === ids.length;
+    ids.length > 0 && (ids.length === Number(b.rigs) || (!!b.returned_at && ids.length < Number(b.rigs))) && new Set(ids).size === ids.length;
 }
 
 export function returnVersion(b: QcBooking) {

@@ -1,4 +1,6 @@
+import { arrivals, itemText, routeLabel } from '@/lib/ifo-stops';
 import LiveTripLocation from "./LiveTripLocation";
+import { TripNote } from "../ifo-trips/TripNote";
 import { PhotoStatus } from "../ifo-trips/PhotoReview";
 import { requireRole } from "@/lib/authz";
 import {
@@ -173,6 +175,9 @@ function PhotoBox({ trip, k, label, photo, now }: { trip: IfoTrip; k: string; la
 
 function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: IfoTrip }) {
   const now = nextStep(trip);
+  const stops = arrivals(trip);
+  const firstLeg = {...trip, to_city: stops[0].city};
+  const upcoming = stops.find(stop=>!stop.photo);
   const w = whereNow(trip);
   const steps = stepsOf(trip);
   const cls = (s: Step) => (isDone(trip, s) ? t.stepDone : s === now ? t.stepNow : t.stepLater);
@@ -185,13 +190,20 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
   return (
     <>
       <h1>
-        {trip.return_of ? "Return trip" : "My trip"}: {trip.from_city} → {trip.to_city}
+        {trip.return_of ? "Return trip" : "My trip"}: {trip.from_city} → {routeLabel(trip)}
       </h1>
       <p className={styles.muted}>
         {MODE_LABEL[modeOf(trip)]} · {totalOf(trip.items)} items · {trip.travel_date}
         {trip.travel_time ? ` at ${timeText(trip.travel_time)}` : ""} · <Chip tone={w.tone}>{w.text}</Chip>
         {more > 0 && <> · {more} more trip{more === 1 ? "" : "s"} after this one</>}
       </p>
+      <TripNote note={trip.trip_note} />
+      {stops.length > 1 && <section className={styles.card}>
+        <h2 className={t.stepTitle}>Deliveries by hub</h2>
+        {stops.map(stop => <p key={stop.key}><b>{stop.number}. {stop.city}</b> · {itemText(stop.items)}<br />
+          {trip.stop_results?.[stop.key]?.result === 'short' ? 'Items short' : trip.stop_results?.[stop.key] ? 'Checked' : stop.photo ? 'Reached' : 'Pending'}
+        </p>)}
+      </section>}
       {going && (
         <p className={t.rule}>
           Going trip {going.from_city} → {going.to_city} ({going.travel_date}):{" "}
@@ -280,15 +292,24 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
       </div>
 
       {photoStepsOf(trip).map((s, i) => {
+        if (s === 'arrived' && stops.length > 1) return stops.map(stop => {
+          const current = now === 'arrived' && upcoming?.key === stop.key;
+          return <div key={stop.key} className={`${styles.card} ${stop.photo ? t.stepDone : current ? t.stepNow : t.stepLater}`}>
+            <h3 className={t.stepTitle}>{i + 2 + stop.number}. Reach {stop.city} hub {stop.photo && <Chip tone="green">Done</Chip>}</h3>
+            <p>Deliver here: {itemText(stop.items)}</p>
+            {stop.photo ? <Done c={stop.photo} label={`Reached ${stop.city}`} /> : current ?
+              <PhotoCheckIn tripId={trip.trip_id} step={stop.key} button={`Reached ${stop.city} hub`} /> : <p>Complete the previous steps first.</p>}
+          </div>;
+        });
         const c = trip.checkins[s];
         const info = PHOTO[s];
         return (
           <div key={s} className={`${styles.card} ${cls(s)}`}>
             <h3 className={t.stepTitle}>
-              {i + 3}. {info.title(trip)} {c && <Chip tone="green">Done</Chip>}
+              {i + 3}. {info.title(firstLeg)} {c && <Chip tone="green">Done</Chip>}
             </h3>
-            <p className={styles.muted}>{info.help(trip)}</p>
-            {c ? <Done c={c} label={info.title(trip)} target={info.target(trip)} /> : now === s ? <PhotoCheckIn tripId={trip.trip_id} step={s} button={info.button} /> : null}
+            <p className={styles.muted}>{info.help(firstLeg)}</p>
+            {c ? <Done c={c} label={info.title(firstLeg)} target={info.target(firstLeg)} /> : now === s ? <PhotoCheckIn tripId={trip.trip_id} step={s} button={info.button} /> : null}
           </div>
         );
       })}

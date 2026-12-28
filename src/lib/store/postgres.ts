@@ -1462,21 +1462,23 @@ function totalsTableFor(f: EventFilter, by: readonly CountDim[]): { table: strin
 // Called after inserting the return events and taking the normal movement locks.
 // A single stale rig or a simultaneous clear out rolls back the whole transaction.
 async function returnToQc(client: PoolClient, items: Row[], t: Row) {
-  const result = await client.query(`update items i set status='with_qc', current_holder=x.current_holder,
+  const result = await client.query(`update items i set status=x.status, current_holder=x.current_holder,
       current_hub=$4, sub_team='', last_event_id=x.last_event_id, updated_at=$5
-    from jsonb_to_recordset($1) x(item_id text,current_holder text,last_event_id text), events e
-    where i.item_id=x.item_id and i.item_type='rig' and i.current_holder=$2 and i.status in ('with_fo','traveling')
+    from jsonb_to_recordset($1) x(item_id text,status text,current_holder text,last_event_id text), events e
+    where x.status in ('in_stock','with_qc') and i.item_id=x.item_id and i.item_type='rig' and i.current_holder=$2 and i.status in ('with_fo','traveling')
       and e.event_id=i.last_event_id and e.item_id=i.item_id and e.status_after=i.status and e.hub=i.current_hub
       and e.action='check_out' and e.to_id=$2 and e.batch_id=$3
       and not exists (select 1 from events later where later.item_id=i.item_id and later._seq>e._seq
                       and later.event_id<>x.last_event_id)`,
     [JSON.stringify(items), t.fo_id, t.returnBatch, t.hub, t.returned_at]);
   if (result.rowCount !== items.length) throw new Error('Rig custody changed before QC return.');
-  const ticket = await client.query(`update qc_tracker set rig_ids='', prep_at='', prep_by='', ready_at='', ready_by='',
+  // Preserve issue and handover details while any rig remains with the FO.
+  const reset = t.rig_ids ? '' : `prep_at='', prep_by='', ready_at='', ready_by='',
       handover_owner='', handover_name='', hand_at='', hand_by='', issued_at='', issued_by='', issue_batch='',
-      confirmed_at='', confirmed_by='', returned_at=$7, updated_at=$7, edit_at=$7, edit_reason=$8, edit_count=$9
+      confirmed_at='', confirmed_by='',`;
+  const ticket = await client.query(`update qc_tracker set rig_ids=$11, ${reset} returned_at=$7, updated_at=$7, edit_at=$7, edit_reason=$8, edit_count=$9
     where booking_id=$1 and issue_batch=$2 and issued_at=$3 and rig_ids=$4 and fo_id=$5 and hub=$6
       and exit_at='' and cancel_at='' and leave_at='' and rigs=$10`,
-    [t.booking_id,t.returnBatch,t.returnIssuedAt,t.returnRigs,t.fo_id,t.hub,t.returned_at,t.edit_reason,t.edit_count,t.rigs]);
+    [t.booking_id,t.returnBatch,t.returnIssuedAt,t.returnRigs,t.fo_id,t.hub,t.returned_at,t.edit_reason,t.edit_count,t.rigs,t.rig_ids]);
   if (ticket.rowCount !== 1) throw new Error('Checkout changed before QC return.');
 }

@@ -475,10 +475,16 @@ async function saveLateCommentLocked(fd: FormData) {
  * Who prepares this booking's rigs: the QC team for Bangalore, the IM for other cities (see isQcCity).
  * Admins can do either. Returns the page to go back to ("qc" or "im").
  */
-async function preparer(fd: FormData) {
+async function preparer(fd: FormData, forPullback = false) {
   const user = await requireRole(...new Set([...QC_TRACKER_QC_ROLES, ...QC_TRACKER_IM_ROLES]));
   const from = field(fd, "from") === "im" ? "im" : "qc";
   const { b, all } = await loadBooking(from, field(fd, "id"));
+  // IM can receive issued rigs even where QC owns preparation.
+  if (forPullback && b.issued_at && from === "im" && QC_TRACKER_IM_ROLES.includes(user.role)) {
+    if (!(await getStore().list("hubs")).some(h => h.hub_id === b.hub && h.active !== "false"))
+      back(from, {error:"The receiving hub is no longer active."});
+    return { user, b, all, v: from };
+  }
   const hubs = await getStore().list("hubs");
   const qcCity = isQcCity(hubs.find((h) => h.hub_id === b.hub));
   const v = qcCity ? "qc" : "im";
@@ -651,21 +657,29 @@ export async function pullBack(fd: FormData) {
 }
 
 async function pullBackLocked(fd: FormData) {
-  const { user, b, v } = await preparer(fd);
+  const { user, b, v } = await preparer(fd, true);
   if (user.viewOnly || b.exit_at || b.cancel_at || b.leave_at)
     return back(v, {error:"This booking is closed. Pullback is not allowed after FO clear out."});
   const reason = field(fd, "reason");
   if (!reason || reason.length > 300) return back(v, {error:"Give a reason for pulling the rigs back (up to 300 characters)."});
+  const ids = fd.getAll("returnRig").map(String);
+  const allRigs = rigList(b);
+  const selected = new Set(ids);
+  if (!ids.length || selected.size !== ids.length || ids.some(id => !allRigs.includes(id)))
+    return back(v, {error:"Select one or more rigs from this ticket. Refresh if the allocation changed."});
+  const remaining = allRigs.filter(id => !selected.has(id));
   if (b.issued_at || b.issue_batch || fd.has("returnVersion") || fd.has("physicalReturn")) {
-    if (v !== "qc" || !QC_TRACKER_QC_ROLES.includes(user.role) || !canReturnIssued(b) ||
+    const im = field(fd, "from") === "im";
+    const roles = im ? QC_TRACKER_IM_ROLES : QC_TRACKER_QC_ROLES;
+    if (v !== (im ? "im" : "qc") || !roles.includes(user.role) || !canReturnIssued(b) ||
         field(fd, "returnVersion") !== returnVersion(b))
       return back(v, {error:"This checkout changed or was already pulled back. Refresh the ticket."});
-    if (field(fd,"physicalReturn") !== "yes") return back(v, {error:"Confirm physical return of every issued rig."});
+    if (field(fd,"physicalReturn") !== "yes") return back(v, {error:"Confirm physical return of all selected rigs."});
     const id = user.personId || (user.role === "admin" ? user.email : "");
-    if (!id || !user.email) return back(v, {error:"Use a linked QC account to receive these rigs."});
+    if (!id || !user.email) return back(v, {error:"Use a linked account to receive these rigs."});
     let error;
     try {
-      error = await returnIssuedRigs(getStore(), b, {id, name:await whoIs(user), email:user.email}, reason);
+      error = await returnIssuedRigs(getStore(), b, {id, name:await whoIs(user), email:user.email}, reason, im ? "im" : "qc", ids);
     } catch (cause) {
       if (cause instanceof Error && cause.message === "Issued rig pullback is not supported on Google Sheets.")
         return back(v, {error:cause.message});
@@ -674,15 +688,19 @@ async function pullBackLocked(fd: FormData) {
     }
     if (error) return back(v, {error});
     revalidatePath(PAGE);
-    return back(v, {ok:`${rigList(b).join(", ")} returned to QC for reinspection. Preparation reopened for ${b.fo_name}.`});
+    revalidatePath("/handover/receive");
+    const destination = im ? "received into hub stock. QC required" : "returned to QC for reinspection";
+    const next = remaining.length ? `Still with ${b.fo_name}: ${remaining.join(", ")}.` : `Preparation reopened for ${b.fo_name}.`;
+    return back(v, {ok:`${ids.join(", ")} ${destination}. ${next}`});
   }
   if (!isOpen(b) || !b.rig_ids) return back(v, {error:"No prepared rigs to pull back."});
+  if (field(fd,"allocationVersion") !== allocationVersion(b)) return back(v,{error:"Allocation changed. Refresh before pulling back."});
   await save(b, v, {
-    rig_ids: "", prep_at: "", prep_by: "", ready_at: "", ready_by: "", hand_at: "", hand_by: "", handover_owner: "", handover_name: "",
-    edit_reason: `Rigs pulled back (${rigList(b).join(", ")}) by ${await whoIs(user)}: ${reason}`,
+    rig_ids: remaining.join(";"), prep_at: remaining.length ? b.prep_at : "", prep_by: remaining.length ? b.prep_by : "", ready_at: "", ready_by: "", hand_at: "", hand_by: "", handover_owner: "", handover_name: "",
+    edit_reason: `Rigs pulled back (${ids.join(", ")}) by ${await whoIs(user)}: ${reason}`,
     edit_at: istTimestamp(),
   });
-  back(v, { ok: `Rigs pulled back from ${b.fo_name}'s booking. Prepare it again.` });
+  back(v, { ok: `${ids.join(', ')} released from ${b.fo_name}'s booking. ${remaining.length ? `Still reserved: ${remaining.join(', ')}.` : 'Prepare it again.'}` });
 }
 
 /* ---------------- IM: reported, handover, issued, clear out, leave ---------------- */

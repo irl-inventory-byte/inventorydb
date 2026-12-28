@@ -5,12 +5,16 @@ import ApprovePhoto from './ApprovePhoto';
 import t from './trip.module.css';
 
 export function PhotoStatus({photo, desk = false}: {photo: PhotoReviews; desk?: boolean}) {
+  if (photo.rejected) return <span className={t.rejected}>
+    <Chip tone="red">Photo rejected</Chip>
+    <span>Reason: {photo.rejected.reason}</span>
+  </span>;
   return photoVerified(photo) ? <Chip tone="green">Photo verified</Chip> :
     <Chip tone="grey">{desk ? 'Pending owner approval' : photo.owner ? 'Pending reviewer approval' : photo.admin ? 'Pending owner approval' : 'Pending verification'}</Chip>;
 }
 
-export default function PhotoReview({id, slot, url, photo, role}: {
-  id: string; slot: string; url: string; photo: PhotoReviews; role?: PhotoRole;
+export default function PhotoReview({id, slot, url, photo, role, canReject}: {
+  id: string; slot: string; url: string; photo: PhotoReviews; role?: PhotoRole; canReject?: boolean;
 }) {
   return <span className={t.review}>
     <a href={url} download>Download photo</a>
@@ -20,6 +24,7 @@ export default function PhotoReview({id, slot, url, photo, role}: {
       const approval = photo[r];
       return approval && <small key={r}>{r === 'owner' ? 'Event owner' : 'Reviewer'}: {approval.name} · {formatIst(approval.at)}</small>;
     })}
-    {role && !photoVerified(photo) && !photo[role] && <ApprovePhoto key={url} id={id} slot={slot} url={url} role={role} />}
+    {photo.rejected && <small>Rejected by {photo.rejected.name} · {formatIst(photo.rejected.at)}</small>}
+    {role && !photo.rejected && !photoVerified(photo) && !photo[role] && <ApprovePhoto key={url} id={id} slot={slot} url={url} role={role} canReject={canReject && role === 'finalOwner'} />}
   </span>;
 }

@@ -12,6 +12,7 @@ import IssuedTicket from "./IssuedTicket";
 import { replacementNeeded } from "@/lib/rig-replacement";
 import HeldAccessories from "./HeldAccessories";
 import { heldAccessories, type HeldAccessory } from "@/lib/qc-return";
+import RigActions from "./RigActions";
 import ReassignRig from "./ReassignRig";
 import { allocationVersion, canReassign } from "@/lib/qc-cycle";
 import IcNumber from "./IcNumber";
@@ -66,12 +67,13 @@ import { formatIst, istDay, istTimestamp } from "@/lib/time";
 import DownloadExcel from "../item-status/DownloadExcel";
 import {
   cancelBooking, cancelSelected, clearLateAlerts, createBooking, createBulkBookings, editBooking, imCancel, imStep,
-  prepareBooking, pullBack, startPrep, previewBookingSheet, bookSheetRows, saveLateComment,
+  prepareBooking, startPrep, previewBookingSheet, bookSheetRows, saveLateComment,
 } from "./actions";
 import UploadBooking from "./UploadBooking";
 import { icForEmail, sameCity } from "@/lib/booking-sheet";
 import { readHubSheet, parseLatLng } from "@/lib/hub-sheet";
 import { mapsSource } from "@/lib/route-time";
+import { minuteSeconds } from "./TimeColumns";
 import AnalyticsMore from "./AnalyticsMore";
 import AutoSubmit from "./AutoSubmit";
 import BulkBooking from "./BulkBooking";
@@ -147,10 +149,6 @@ function Steps({ b, byIm = false }: { b: QcBooking; byIm?: boolean }) {
     </div>
   );
 }
-
-/** Left-edge colour of a booking card, by its stage. */
-const EDGE: Record<string, string> = { grey: "#a3a3a3", blue: "var(--link-text)", green: "var(--ok-text)", amber: "var(--warn-text)", red: "var(--error-text)", dark: "var(--foreground)" };
-const edge = (b: QcBooking, now: number) => ({ borderLeftColor: EDGE[STAGE_TONE[stageOf(b, now)]] });
 
 /** Per page: small heading over the title, the title, and the heading colour. */
 const HEAD: Record<View, { eyebrow: string; title: string; tone: string }> = {
@@ -468,17 +466,17 @@ function GroupTable({ head, groups, now }: { head: string; groups: [string, QcBo
   return (
     <div className={s.tableWrap}>
       <table className={s.table}>
-        <thead><tr><th>{head}</th><th>Bookings</th><th>Rigs</th><th>Issued</th><th>Late FO</th><th>No-show</th><th>Late booking</th><th>Cancelled</th><th>Avg ready (min)</th><th>Avg FO wait (min)</th></tr></thead>
+        <thead><tr><th>{head}</th><th>Bookings</th><th>Rigs</th><th>Issued</th><th>Late FO</th><th>No-show</th><th>Late booking</th><th>Cancelled</th><th>Avg ready</th><th>Avg FO wait</th></tr></thead>
         <tbody>
           {!groups.length && <tr><td colSpan={10} className={s.muted}>No bookings for these filters.</td></tr>}
           {groups.map(([name, list]) => {
-            const st = trackerStats(list, now);
+            const st = trackerStats(list, now, "seconds");
             return (
               <tr key={name}>
                 <td><b>{name}</b></td><td>{st.bookings}</td><td>{st.rigs}</td><td>{st.issued}</td>
                 <td>{st.lateFos ? <span className={`${s.chip} ${s.red}`}>{st.lateFos}</span> : 0}</td>
                 <td>{st.noShows}</td><td>{st.lateBookings}</td><td>{st.cancelled}</td>
-                <td>{st.avgPrep ?? "—"}</td><td>{st.avgWait ?? "—"}</td>
+                <td>{minuteSeconds(st.avgPrep)}</td><td>{minuteSeconds(st.avgWait)}</td>
               </tr>
             );
           })}
@@ -623,7 +621,7 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
                 </tr>
                 {list.map((b) => {
                   const r = result(b);
-                  const delay = b.reported_at ? Math.round(minutesBetween(b.report_at, b.reported_at)) : 0;
+                  const delay = b.reported_at ? minutesBetween(b.report_at, b.reported_at) : 0;
                   return (
                     <tr key={b.booking_id}>
                       <td><b>{b.fo_name}</b>{businessOf(b) ? <span className={`${s.muted} ${s.small}`} style={{ display: "block" }}>{businessOf(b)}</span> : null}</td>
@@ -632,7 +630,7 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
                       <td>{IST_CLOCK.format(new Date(t(b.report_at)))}</td>
                       <td>
                         {r === "ontime" && <><span className={`${s.chip} ${s.green}`}>On time</span> {IST_CLOCK.format(new Date(t(b.reported_at)))}</>}
-                        {r === "late" && <><span className={`${s.chip} ${s.red}`}>{delay} min late</span> {IST_CLOCK.format(new Date(t(b.reported_at)))}</>}
+                        {r === "late" && <><span className={`${s.chip} ${s.red}`}>{minuteSeconds(delay)} late</span> {IST_CLOCK.format(new Date(t(b.reported_at)))}</>}
                         {r === "not" && <span className={`${s.chip} ${s.red}`}>{b.leave_at ? "On leave" : "Not reported"}</span>}
                       </td>
                       <td style={{ minWidth: 240 }}>
@@ -688,7 +686,7 @@ function AnalyticsView({ rows, hubs, hubName, now, sp, today }: {
   // Late FOs: reported after their reporting time; "beyond grace" is the usual late-FO rule.
   const lateRows = live
     .filter((b) => b.reported_at && minutesBetween(b.report_at, b.reported_at) > 0)
-    .map((b) => ({ b, delay: Math.round(minutesBetween(b.report_at, b.reported_at)) }))
+    .map((b) => ({ b, delay: minutesBetween(b.report_at, b.reported_at) }))
     .sort((x, y) => y.delay - x.delay);
   const beyond = lateRows.filter(({ b }) => isLateFo(b)).length;
   const violations = st.lateBookings + beyond;
@@ -703,7 +701,7 @@ function AnalyticsView({ rows, hubs, hubName, now, sp, today }: {
       return {
         name: list[0].fo_name,
         times: list.length,
-        avg: Math.round(list.reduce((n, b) => n + minutesBetween(b.report_at, b.reported_at), 0) / list.length),
+        avg: list.reduce((n, b) => n + minutesBetween(b.report_at, b.reported_at), 0) / list.length,
         ops: [...opsCount].sort((x, y) => y[1] - x[1])[0]?.[0] || "—",
       };
     })
@@ -757,7 +755,7 @@ function AnalyticsView({ rows, hubs, hubName, now, sp, today }: {
                 <td>{b.created_by_name || "—"}</td>
                 <td>{IST_CLOCK.format(new Date(t(b.report_at)))}</td>
                 <td>{time(b.reported_at)}</td>
-                <td><span className={`${s.chip} ${isLateFo(b) ? s.red : s.amber}`}>{delay} min</span></td>
+                <td><span className={`${s.chip} ${isLateFo(b) ? s.red : s.amber}`}>{minuteSeconds(delay)}</span></td>
                 <td>{b.late_comment || <span className={s.muted}>Not filled</span>}</td>
               </tr>
             ))}
@@ -919,6 +917,7 @@ async function OpsView({ admin, canBook, rows, hubs, people, hubName, now, today
         <Link href={`/qc-tracker?view=ops&date=${today}`} className={s.small}>Reset (today)</Link>
         {(filtered || activeOnly) && <Link href="/qc-tracker?view=ops#ops-bookings" className={s.small}>Clear</Link>}
       </FilterForm>
+      <h2 className={`${s.ticketBand} ${s.ongoing}`}>Ongoing tickets ({active.length})</h2>
       {!active.length && <p className={s.muted}>
         {filtered ? "No active bookings match these filters." : "No active bookings."}
         {pipeline.length > 0 && <> <Link href="/qc-tracker?view=ops&booked=active#ops-bookings">View all active bookings ({pipeline.length})</Link></>}
@@ -927,8 +926,8 @@ async function OpsView({ admin, canBook, rows, hubs, people, hubName, now, today
         const canChange = canBook && isOpen(b) && !b.reported_at;
         return (
           <Fragment key={b.booking_id}>
-          {idx === active.length && <h2 className={s.secHead}>Tickets completed ({finished.length})</h2>}
-          <div className={s.ticket} style={edge(b, now)}>
+          {idx === active.length && <h2 className={`${s.ticketBand} ${s.completed}`}>Tickets completed ({finished.length})</h2>}
+          <div className={`${s.ticket} ${idx < active.length ? s.ongoing : b.cancel_at || b.leave_at ? s.closedOther : s.completed}`}>
             <div className={s.ticketTop}>
               <div className={s.visitTitle}>
                 <strong>{b.fo_name}</strong>
@@ -1118,17 +1117,23 @@ function PrepareRigs({ b, team, children }: { b: QcBooking; team: "qc" | "im"; c
   </>;
 }
 
-function TicketDetails({ b, team, children }: { b: QcBooking; team: "qc" | "im"; children: React.ReactNode }) {
+function TicketDetails({ b, team, hub, prepares = true, children }: {
+  b: QcBooking; team: "qc" | "im"; hub: string; prepares?: boolean; children: React.ReactNode;
+}) {
+  const rigs = rigList(b);
+  const reassign = canReassign(b);
+  const allowReturn = b.issued_at ? canReturnIssued(b) : prepares && isOpen(b) && !b.issue_batch;
+  const version = b.issued_at ? returnVersion(b) : allocationVersion(b);
   return (
     <>
-    {replacementNeeded(b) && <span className={s.alert}>Replacement needed · {rigList(b).length}/{b.rigs} rigs reserved</span>}
+    {replacementNeeded(b) && <span className={s.alert}>Replacement needed · {rigs.length}/{b.rigs} rigs reserved</span>}
+    {rigs.length && (reassign || allowReturn) ? <RigActions key={version} rigs={rigs} team={team} booking={b.booking_id}
+      batch={b.issue_batch || ""} version={version} reassign={reassign} allowReturn={allowReturn} fo={b.fo_name} hub={hub} />
+      : <span className={s.tkLine}>IC numbers: <b>{rigs.join(", ") || (needsQc(b) ? "not set aside yet" : "No rigs")}</b></span>}
     <details className={s.ticketDetails}>
       <summary>Kit, details &amp; actions</summary>
       <div className={s.ticketBody} id={`replacement-${b.booking_id}`} tabIndex={-1}>
         <TicketInfo b={b} />
-        {canReassign(b) && rigList(b).filter(id=>/^IC-\d+$/.test(id)).map(id =>
-          <Link key={id} className={s.tkGhost} href={`/qc-tracker?view=${team}&move=${encodeURIComponent(id)}`}>Reassign rig {id}</Link>
-        )}
         {children}
       </div>
     </details>
@@ -1142,7 +1147,7 @@ const qcDay = new Intl.DateTimeFormat("en-IN", {
 const hourLabel = (hour: number) => `${hour % 12 || 12} ${hour % 24 < 12 ? "AM" : "PM"}`;
 
 // Keep cards as keyed siblings so moving into the reported group doesn't reset an open form.
-function qcCards(rows: QcBooking[], renderCard: (b: QcBooking, index: number) => React.ReactElement) {
+function qcCards(rows: QcBooking[], renderCard: (b: QcBooking, index: number) => React.ReactElement, newestDayFirst = false) {
   const groups = new Map<string, QcBooking[]>();
   for (const b of rows) {
     const ms = t(b.report_at);
@@ -1151,8 +1156,18 @@ function qcCards(rows: QcBooking[], renderCard: (b: QcBooking, index: number) =>
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(b);
   }
+  const sections = Array.from(groups);
+  if (newestDayFirst) {
+    // IST keys are YYYY-MM-DDTHH. Keep the priority queue first and hours ascending.
+    sections.sort(([a], [b]) => {
+      if (a === b) return 0;
+      if (a === "reported" || b === "unknown") return -1;
+      if (b === "reported" || a === "unknown") return 1;
+      return b.slice(0, 10).localeCompare(a.slice(0, 10)) || a.localeCompare(b);
+    });
+  }
   let index = 0;
-  return Array.from(groups).flatMap(([key, tickets]) => {
+  return sections.flatMap(([key, tickets]) => {
     const hour = Number(key.slice(-2));
     const label = key === "reported" ? "FOs already reported · longest wait first"
       : key === "unknown" ? "Reporting time unavailable"
@@ -1213,6 +1228,11 @@ async function QcView({ admin, all, hubs, hubName, now, today, sp, byReport }: {
     .filter((b) => istDay(t(b.report_at)) <= today)
     .reduce((n, b) => n + (Number(b.rigs) || 0), 0);
 
+  const pullCount = prepared.filter(b => canReturnIssued(b) || (isOpen(b) && !b.issue_batch && rigList(b).length > 0)).length;
+  const qcCard = (b: QcBooking) => {
+    const tone = activeBooking(b) ? s.ongoing : b.exit_at && !b.cancel_at && !b.leave_at ? s.completed : s.closedOther;
+    return `${s.tk} ${s.qcCard} ${tone} ${isOpen(b) && b.reported_at ? s.priorityTicket : ""}`;
+  };
   const head = (b: QcBooking, idx: number) => {
     const n = Number(b.rigs) || 0;
     const due = Math.round((t(b.report_at) - now) / 60_000);
@@ -1220,34 +1240,18 @@ async function QcView({ admin, all, hubs, hubName, now, today, sp, byReport }: {
       <>
         <div className={s.tkHead}>
           <b>#{idx + 1} {b.fo_name}</b>
+          <span className={`${s.chip} ${s.qcStatus}`}>
+            {b.cancel_at ? "Cancelled" : b.leave_at ? "On leave" : b.exit_at ? "Completed" : "Ongoing"}
+          </span>
           {!b.reported_at && !b.ready_at && due > 0 && due < 24 * 60 && <span className={`${s.chip} ${s.amber}`}>In {due >= 60 ? `${Math.floor(due / 60)} h ${due % 60} min` : `${due} min`}</span>}
         </div>
         {businessOf(b) && <span className={s.tkLine}>Business: <b>{businessOf(b)}</b></span>}
         <span className={s.tkLine}>Ops: {b.created_by_name || "—"} · Rigs: <b>{n}</b> · Reporting: <b>{time(b.report_at)}</b></span>
         <span className={s.tkLine}>Location: {hubName.get(b.hub) ?? b.hub}</span>
-        <span className={s.tkLine}>IC numbers: <b>{rigList(b).join(", ") || "not set aside yet"}</b></span>
         {b.releasedAfterQc && <p className={s.alert}>QC changed for {b.releasedAfterQc}. Confirm the new rig list and mark ready again.</p>}
       </>
     );
   };
-  const pull = (b: QcBooking) => (
-    <details key={returnVersion(b)} className={s.disclosure}>
-      <summary style={{ color: "var(--error-text)" }}>Pull back rigs</summary>
-      <form data-ticket-action="pullBack" action={pullBack} className={s.row} style={{ marginTop: 8 }}>
-        <input type="hidden" name="id" value={b.booking_id} />
-        {b.issued_at && <>
-          <input type="hidden" name="returnVersion" value={returnVersion(b)} />
-          <label style={{ flexBasis: "100%", minHeight: 44, overflowWrap: "anywhere" }}>
-            <input type="checkbox" name="physicalReturn" value="yes" required /> I physically received all rigs from {b.fo_name} at {hubName.get(b.hub) ?? b.hub}: <b>{rigList(b).join(", ")}</b>.
-          </label>
-          <span className={s.small}>These rigs will need a fresh QC check. Other items stay with the recipient.</span>
-        </>}
-        <input name="reason" aria-label="Reason for pulling back" required maxLength={300} placeholder="Reason for pulling back" className={s.input} />
-        <button className={`${s.btn} ${s.danger} ${s.sm}`}>{b.issued_at ? "Confirm return and reopen" : "Pull back rigs"}</button>
-      </form>
-    </details>
-  );
-
   return (
     <>
       {priority.length > 0 && (
@@ -1308,23 +1312,21 @@ async function QcView({ admin, all, hubs, hubName, now, today, sp, byReport }: {
         <RefreshButton manualOnly />
       </FilterForm>
 
-      <h2 id="prepare" className={`${s.secHead} ${s.queueHeading}`}>To prepare, reported FOs first ({toPrepare.length})</h2>
+      <h2 id="prepare" className={`${s.ticketBand} ${s.queueHeading} ${s.ongoing}`}>To prepare, reported FOs first ({toPrepare.length})</h2>
       <p className={`${s.muted} ${s.small}`}>Only Bangalore bookings come to QC. Bookings for other cities are prepared by the IM.</p>
       {!toPrepare.length && <p className={s.muted}>{filtered ? "Nothing to prepare for these filters." : "Nothing to prepare."}</p>}
       <div className={s.cardGrid}>
       {qcCards(toPrepare, (b, idx) => {
-        const have = rigList(b);
         return (
-          <div key={b.booking_id} className={`${s.tk} ${b.reported_at ? s.priorityTicket : ""}`}>
+          <div key={b.booking_id} className={qcCard(b)}>
             {b.reported_at && <p className={s.alert}>FO reported — make rigs ready · {time(b.reported_at)}</p>}
             {head(b, idx)}
-            <TicketDetails b={b} team="qc">
+            <TicketDetails b={b} team="qc" hub={hubName.get(b.hub) ?? b.hub}>
               <span><Chip b={b} now={now} /></span>
               <PrepareRigs b={b} team="qc">
                 {head(b, idx)}
                 <span><Chip b={b} now={now} /></span>
               </PrepareRigs>
-              {have.length > 0 && pull(b)}
               {admin && <AdminCancel b={b} from="qc" />}
             </TicketDetails>
           </div>
@@ -1332,22 +1334,26 @@ async function QcView({ admin, all, hubs, hubName, now, today, sp, byReport }: {
       })}
       </div>
 
-      <h2 className={`${s.secHead} ${s.queueHeading}`}>Prepared rigs ({prepared.length}) · pull back rig</h2>
-      <p className={`${s.muted} ${s.small}`}>Use Change rig allocation to replace rigs before issue. Until FO clear out, confirm physical return of all issued rigs to reopen preparation. Rigs sent back to QC or marked failed need fresh allocation.</p>
+      <h2 className={`${s.queueHeading} ${s.preparedHeading}`}>Prepared rigs ({prepared.length})</h2>
+      <div className={s.row} aria-label="Prepared ticket status">
+        <span className={`${s.qcStatus} ${s.ongoing}`}>Ongoing ({prepared.filter(activeBooking).length})</span>
+        <span className={`${s.qcStatus} ${s.completed}`}>Completed ({prepared.filter(b => b.exit_at && !b.cancel_at && !b.leave_at).length})</span>
+        <span className={s.pullLegend}>Pull back available ({pullCount})</span>
+      </div>
+      <p className={`${s.muted} ${s.small}`}>Use Change rig allocation to replace rigs before issue. Until FO clear out, return one or more issued rigs. The last return reopens preparation. Rigs sent back to QC or marked failed need fresh allocation.</p>
       {!prepared.length && <p className={s.muted}>No prepared bookings{filtered ? " for these filters" : " yet"}.</p>}
       <div className={s.cardGrid}>
       {qcCards(prepared, (b, idx) => (
-        <div key={b.booking_id} className={`${s.tk} ${isOpen(b) && b.reported_at ? s.priorityTicket : ""}`}>
+        <div key={b.booking_id} className={qcCard(b)}>
           {isOpen(b) && b.reported_at && <p className={s.alert}>FO reported · Ready for IM handover</p>}
           {head(b, idx)}
-          <TicketDetails b={b} team="qc">
+          <TicketDetails b={b} team="qc" hub={hubName.get(b.hub) ?? b.hub}>
             <span><Chip b={b} now={now} /></span>
             <ChangeAllocation b={b} from="qc" />
             {admin && <AdminCancel b={b} from="qc" />}
-            {((isOpen(b) && !b.issue_batch) || canReturnIssued(b)) && pull(b)}
           </TicketDetails>
         </div>
-      ))}
+      ), true)}
       </div>
     </>
   );
@@ -1457,15 +1463,15 @@ function ImView({ held, owner, admin, people, rows, hubs, hubName, now, today, s
         <RefreshButton manualOnly />
       </FilterForm>
       {[
-        { id: "im-queue", title: "FOs arriving · reported first", group: arriving,
+        { id: "im-queue", title: "FOs arriving · reported first", group: arriving, tone: s.ongoing,
           empty: filtered ? "No arriving FOs match these filters." : "No FOs arriving." },
-        { id: "im-clear-out", title: "FO clear out", group: clearOut,
+        { id: "im-clear-out", title: "FO clear out", group: clearOut, tone: s.clearOut,
           empty: filtered ? "No FOs awaiting clear out match these filters." : "No FOs awaiting clear out." },
-        { id: "im-completed", title: "Tickets completed", group: doneList,
+        { id: "im-completed", title: "Tickets completed", group: doneList, tone: s.completed,
           empty: filtered ? "No completed tickets match these filters." : "No completed tickets today." },
-      ].map(({ id, title, group, empty }) => (
+      ].map(({ id, title, group, empty, tone }) => (
       <Fragment key={id}>
-      <h2 id={id} className={`${s.secHead} ${s.queueHeading}`}>{title} ({group.length})</h2>
+      <h2 id={id} className={`${s.ticketBand} ${s.queueHeading} ${tone}`}>{title} ({group.length})</h2>
       {!group.length && <p className={s.muted}>{empty}</p>}
       <div className={s.cardGrid}>
         {group.map((b) => {
@@ -1477,7 +1483,7 @@ function ImView({ held, owner, admin, people, rows, hubs, hubName, now, today, s
           const reportButton = stepBtn(b, "reported", "FO reported", isOpen(b) && !b.reported_at && !b.hand_at, false, doneBy(b.reported_at, b.reported_by));
           const done = !!(b.exit_at || b.leave_at);
           return (
-            <div id={`im-${b.booking_id}`} tabIndex={-1} key={b.booking_id} className={`${s.tk} ${isOpen(b) && b.reported_at ? s.priorityTicket : ""}`}>
+            <div id={`im-${b.booking_id}`} tabIndex={-1} key={b.booking_id} className={`${s.tk} ${s.qcCard} ${tone} ${isOpen(b) && b.reported_at ? s.priorityTicket : ""}`}>
               {isOpen(b) && b.reported_at && <p className={s.alert}>Priority · FO reported {time(b.reported_at)} · {verify ? "Verify recipient" : ready ? "Ready for handover" : "Waiting for rigs"}</p>}
               <div className={s.tkHead}>
                 <b>{b.fo_name} · {n} rig{n === 1 ? "" : "s"}</b>
@@ -1486,10 +1492,9 @@ function ImView({ held, owner, admin, people, rows, hubs, hubName, now, today, s
               {businessOf(b) && <span className={s.tkLine} style={{overflowWrap:"anywhere"}}>Business: <b>{businessOf(b)}</b>{siteOf(b) && ` · ${siteOf(b)}`}</span>}
               <span className={s.tkLine}>Ops: <b>{b.created_by_name || "—"}</b> · Location: <b>{hubName.get(b.hub) ?? b.hub}</b></span>
               <span className={s.tkLine}>FO reporting {time(b.report_at)}{b.reported_at ? ` · reported ${time(b.reported_at)}` : ""}</span>
-              <span className={s.tkLine}>IC numbers: <b>{needsQc(b) ? rigList(b).join(", ") || "not set aside yet" : "No rigs"}</b></span>
               {b.releasedAfterQc && <p className={s.alert}>QC changed for {b.releasedAfterQc}. A fresh allocation is required before handover.</p>}
               <HeldAccessories name={b.fo_name} items={held.get(b.booking_id)} />
-              <TicketDetails b={b} team="im">
+              <TicketDetails b={b} team="im" hub={hubName.get(b.hub) ?? b.hub} prepares={byIm(b)}>
                 <span><Chip b={b} now={now} byIm={byIm(b)} /></span>
                 {verify && ready && !conflict && (b.fo_id && !activeFieldPerson(person) ? (
                   <p className={s.alert}>This officer is missing, inactive or no longer an FO or IFO. Ask an admin to check Manage people before handover.</p>
@@ -1552,17 +1557,6 @@ function ImView({ held, owner, admin, people, rows, hubs, hubName, now, today, s
                   </>
                 )}
                 {byIm(b) && <ChangeAllocation b={b} from="im" />}
-                {byIm(b) && needsQc(b) && rigList(b).length > 0 && isOpen(b) && !b.issue_batch && (
-                  <details className={s.disclosure}>
-                    <summary style={{ color: "var(--error-text)" }}>Pull back rigs</summary>
-                    <form data-ticket-action="pullBack" action={pullBack} className={s.row} style={{ marginTop: 8 }}>
-                      <input type="hidden" name="id" value={b.booking_id} />
-                      <input type="hidden" name="from" value="im" />
-                      <input name="reason" required maxLength={300} placeholder="Reason for pulling back" className={s.input} />
-                      <button className={`${s.btn} ${s.danger} ${s.sm}`}>Pull back rigs</button>
-                    </form>
-                  </details>
-                )}
                 {admin && <AdminCancel b={b} from="im" />}
                 {!admin && !b.exit_at && !b.cancel_at && ready && (
                   <details className={s.disclosure}>

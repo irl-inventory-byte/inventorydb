@@ -10,6 +10,7 @@ require.extensions['.css']=m=>m.exports=new Proxy({},{get:(_,key)=>key==='__esMo
 const path='../src/app/qc-tracker/';
 const calls=[];
 require.cache[require.resolve(path+'actions')]={exports:{saveTicket:async(action,data)=>{
+  if(action==='pullBack'){calls.push([action,data.getAll('returnRig')]);return {failed:false,message:'Returned'};}
   calls.push([action,data.getAll('rig'),data.get('ready')]);
   return calls.length===1 ? {failed:true,message:'Not passed'} : {failed:false,message:'Rigs ready'};
 }}};
@@ -34,5 +35,14 @@ const click=async s=>act(async()=>get(s).click());
  assert(get('dialog').open);assert.match(get('dialog').textContent,/Not passed/);assert.equal(get('[name=rig]').value,'123');
  get('[name=rig]').value='124';await click('[type=submit]');assert(!get('dialog').open);
  assert.match(document.body.textContent,/Rigs ready/);assert.deepEqual(calls,[['prepareBooking',['123'],'1'],['prepareBooking',['124'],'1']]);
+ const RigActions=require(path+'RigActions').default;
+ await act(async()=>root.render(h(Queue,null,h(RigActions,{rigs:['IC-1','IC-2'],team:'qc',booking:'test',batch:'batch',version:'v',allowReturn:true,fo:'Officer',hub:'Hub'}))));
+ const chosen=()=>[...document.querySelectorAll('[name=returnRig]:checked')].map(input=>input.value);
+ await click('[aria-label="Pull back IC-2"]');assert.deepEqual(chosen(),['IC-2']);
+ await click('[aria-label="Pull back IC-1"]');assert.deepEqual(chosen(),['IC-1']);
+ await click('form button[type=button]');assert(get('form').hidden);assert.equal(calls.length,2);
+ await click('[aria-label="Pull back IC-2"]');get('[name=reason]').value='Repair';
+ await click('[name=physicalReturn]');await click('form button:not([type])');
+ assert.deepEqual(calls.at(-1),['pullBack',['IC-2']]);assert.match(document.body.textContent,/Returned/);
  act(()=>root.unmount());window.close();console.log('QC dialog cancel, escape, required field, correction and immediate readiness passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

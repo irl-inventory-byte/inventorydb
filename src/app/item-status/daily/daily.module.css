@@ -1,0 +1,33 @@
+.page { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.page details a[aria-current="true"] { font-weight: 700; text-decoration: underline double; text-underline-offset: 3px; }
+.heading, .filters div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
+.heading h2 { margin: 0; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr)); gap: 14px; align-items: end; }
+.filters label { display: grid; min-width: 0; font-size: .85rem; font-weight: 600; gap: 6px; }
+.filters :is(select,input,button) { width: 100%; min-width: 0; box-sizing: border-box; min-height: 44px; color: inherit; }
+.filters div { flex-wrap: nowrap; }
+.filters button { background: var(--btn-bg); color: var(--btn-text); font: inherit; font-weight: 600; border: 0; border-radius: 8px; cursor: pointer; }
+.results, .changes { overflow: auto; }
+.origins { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.origins div { display: flex; gap: 12px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
+.origins dd { margin: 0; font-weight: 700; }
+.results summary { cursor: pointer; white-space: nowrap; color: var(--link-text); font-weight: 600; }
+.ids { width: min(340px, 55vw); line-height: 1.65; overflow-wrap: anywhere; overflow-y: auto; max-height: 170px; margin-top: 8px; }
+@media(max-width: 620px) {
+  .changes :is(table,tbody,tr,td) { display: block; }
+  .changes thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .changes tbody tr { border-bottom: 1px solid var(--rule); padding: 10px; }
+  .changes tbody tr td { border: 0; padding: 4px; overflow-wrap: anywhere; white-space: normal; }
+  .changes td[data-label]::before { content: attr(data-label) ': '; font-weight: 600; }
+  .page { padding: 16px; }
+  .results table, .results tbody { display: block; }
+  .results thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .results tbody tr { display: grid; grid-template-columns: 1fr auto; border-bottom: 1px solid var(--rule); padding: 10px; }
+  .results tbody tr td { border: 0; padding: 4px; overflow-wrap: anywhere; white-space: normal; }
+  .results td:first-child { font-weight: 700; }
+  .results td:nth-child(4) { grid-column: 2; grid-row: 1; text-align: right; }
+  .results td:nth-child(4)::before { content: 'Count: '; }
+  .results td:nth-child(2), .results td:nth-child(3), .results td:last-child { grid-column: 1 / -1; }
+  .results summary { padding-block: 12px; }
+  .ids { width: 100%; }
+}

@@ -1,4 +1,6 @@
+import { deliveries } from '@/lib/ifo-stops';
 import PhotoReview from "../PhotoReview";
+import { canRejectIfoPhoto } from "@/lib/ifo-trip";
 import { reviewRole } from "@/lib/ifo-review";
 import PhotoLocationLink from "../PhotoLocationLink";
 import type { PhotoLocation, PhotoReviews } from "@/lib/ifo-trip";
@@ -19,6 +21,7 @@ import { returnOptions } from "../return-options";
 import { confirmArrival, createImReturn } from "../actions";
 import { hubCities, imCity } from "../city";
 import t from "../trip.module.css";
+import { TripNote } from "../TripNote";
 import TripFiles from "../TripFiles";
 
 const clock = (ts?: string) =>
@@ -26,7 +29,7 @@ const clock = (ts?: string) =>
 
 /** When the IFO should reach the hub: the landed step's road ETA, else the airport step's landing time. */
 function etaText(tr: IfoTrip): string {
-  if (tr.checkins.arrived || tr.result || tr.cancel_at) return "—";
+  if ((tr.stop_number ?? 1) > 1 || tr.checkins.arrived || tr.result || tr.cancel_at) return "—";
   if (tr.checkins.landed?.eta_at) return `~${clock(tr.checkins.landed.eta_at)}`;
   if (tr.checkins.airport?.eta_at) return `lands ~${clock(tr.checkins.airport.eta_at)}`;
   if (modeOf(tr) === "cab" && tr.checkins.left_hub?.eta_at) return `~${clock(tr.checkins.left_hub.eta_at)}`;
@@ -39,6 +42,7 @@ function etaText(tr: IfoTrip): string {
  */
 export default async function ArrivalsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireRole();
+  const canReject = canRejectIfoPhoto(user);
   const canCheckAll = allArrivalCities(user);
   const readOnly = !canCheckAll && user.role !== "im";
   if (readOnly && !travelIfoTile(user, "/ifo-trips/arrivals")) redirect("/?denied=1");
@@ -52,7 +56,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
   const options = canReturn ? returnOptions(trips, home) : [];
   const ownReturns = canReturn && !allCities ? trips.filter(tr => tr.return_of && !tr.cancel_at &&
     tr.owner_email?.trim().toLowerCase() === user.email?.trim().toLowerCase()) : [];
-  const mine = trips.filter((tr) => !tr.cancel_at && (allCities || (!!city && destinationMatches(city, tr.to_city))));
+  const mine = trips.flatMap(deliveries).filter((tr) => !tr.cancel_at && (allCities || (!!city && destinationMatches(city, tr.to_city))));
   // Filters (user 2026-12-21): IFO, city (either end of the trip) and travel date, kept in the address.
   const fIfo = one(sp.ifo) ?? "";
   const fCity = one(sp.city) ?? "";
@@ -95,7 +99,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
             <label className={t.label}>IFO
               <select name="arrival" required className={t.input} defaultValue="">
                 <option value="" disabled>Choose an IFO</option>
-                {options.map(tr => <option key={tr.trip_id} value={tr.trip_id}>{tr.ifo_name} · {tr.to_city} → {tr.from_city}</option>)}
+                {options.map(tr => <option key={`${tr.trip_id}:${tr.stop_key ?? ""}`} value={tr.trip_id}>{tr.ifo_name} · {tr.to_city} → {tr.from_city}</option>)}
               </select>
             </label>
             <div className={t.form}>
@@ -108,10 +112,10 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
           </form> : <p className={styles.muted}>No IFOs at {home} are waiting for a return trip.</p>}
           {ownReturns.length > 0 && <details>
             <summary className={t.reviewToggle}>Returns I created ({ownReturns.length})</summary>
-            {ownReturns.map(tr => <div key={tr.trip_id} style={{marginTop:12}}>
+            {ownReturns.map(tr => <div key={`${tr.trip_id}:${tr.stop_key ?? ""}`} style={{marginTop:12}}>
               <strong>{tr.ifo_name} · {tr.from_city} → {tr.to_city}</strong>
               <p className={styles.muted}>{tr.travel_date} · {tr.travel_time} IST · {totalOf(tr.items)} items</p>
-              <TripFiles tr={tr} role={roles.get(tr.trip_id)} />
+              <TripFiles tr={tr} role={roles.get(tr.trip_id)} canReject={canReject} />
             </div>)}
           </details>}
         </section>}
@@ -174,7 +178,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                   location: p.location,
                 })),
                 ...PHOTO_STEPS.filter((s) => tr.checkins[s]?.photo).map((s) => ({
-                  key: s, photo: tr.checkins[s]!,
+                  key: s === "arrived" ? tr.stop_key ?? s : s, photo: tr.checkins[s]!,
                   label: STEP_LABEL[s],
                   url: tr.checkins[s]!.photo,
                   at: tr.checkins[s]!.at,
@@ -182,7 +186,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                 })),
               ];
               return (
-                <div key={tr.trip_id} style={{ marginTop: 10 }}>
+                <div key={`${tr.trip_id}:${tr.stop_key ?? ""}`} style={{ marginTop: 10 }}>
                   <b>
                     {tr.from_city} → {tr.to_city}
                   </b>
@@ -215,7 +219,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                           <img className={t.bigPhoto} src={x.url} alt={x.label} loading="lazy" />
                           </a>
                           <PhotoLocationLink location={x.location} />
-                          <PhotoReview id={tr.trip_id} slot={x.key} photo={x.photo} url={x.url} role={roles.get(tr.trip_id)} />
+                          <PhotoReview id={tr.trip_id} slot={x.key} photo={x.photo} url={x.url} role={roles.get(tr.trip_id)} canReject={canReject} />
                         </div>
                       ))}
                     </div>
@@ -246,11 +250,13 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
         </div>
 
         {!readOnly && toCheck.map((tr) => (
-          <form key={tr.trip_id} action={confirmArrival} className={styles.card} style={{ marginTop: 12 }}>
+          <form key={`${tr.trip_id}:${tr.stop_key ?? ""}`} action={confirmArrival} className={styles.card} style={{ marginTop: 12 }}>
             <input type="hidden" name="id" value={tr.trip_id} />
+            {tr.stop_key && <input type="hidden" name="stop_key" value={tr.stop_key} />}
             <h3 className={t.stepTitle}>
-              Check items: {tr.ifo_name} ({tr.from_city} → {tr.to_city})
+              Check items: {tr.stop_number && `Stop ${tr.stop_number} · `}{tr.ifo_name} ({tr.from_city} → {tr.to_city})
             </h3>
+            <TripNote note={tr.trip_note} />
             <div className={t.shot}>
               {tr.checkins.arrived && (
                 <a href={tr.checkins.arrived.photo} target="_blank" rel="noreferrer">
@@ -270,7 +276,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                 ))}
               </span>
             </div>
-            {tr.checkins.arrived && <PhotoReview id={tr.trip_id} slot="arrived" photo={tr.checkins.arrived} url={tr.checkins.arrived.photo} role={roles.get(tr.trip_id)} />}
+            {tr.checkins.arrived && <PhotoReview id={tr.trip_id} slot={tr.stop_key ?? "arrived"} photo={tr.checkins.arrived} url={tr.checkins.arrived.photo} role={roles.get(tr.trip_id)} canReject={canReject} />}
             {tr.checkins.arrived?.note && <p className={t.warnNote}>{tr.checkins.arrived.note}</p>}
             {Object.keys(tr.photos ?? {}).length > 0 && (
               <div className={t.photoGrid}>
@@ -282,7 +288,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                     <img className={t.photo} src={p.url} alt="Item photo from the IFO" />
                     </a>
                     <PhotoLocationLink location={p.location} />
-                    <PhotoReview id={tr.trip_id} slot={k} photo={p} url={p.url} role={roles.get(tr.trip_id)} />
+                    <PhotoReview id={tr.trip_id} slot={k} photo={p} url={p.url} role={roles.get(tr.trip_id)} canReject={canReject} />
                   </div>
                 ))}
               </div>
@@ -342,7 +348,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                     const w = whereNow(tr);
                     const off = tr.result ? mismatches(tr.items, tr.received) : [];
                     return (
-                      <tr key={tr.trip_id}>
+                      <tr key={`${tr.trip_id}:${tr.stop_key ?? ""}`}>
                         <td>
                           <Link className={t.nameLink} href={`${link({ ifo: tr.ifo_id, date: tr.travel_date, photos: "1" })}#top`} title="See all photos of this IFO on this day">
                             {tr.ifo_name}
@@ -355,11 +361,12 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                             · {MODE_LABEL[modeOf(tr)]}
                             {tr.return_of ? " · return" : ""}
                           </span>
+                          <TripNote note={tr.trip_note} />
                         </td>
                         <td>{tr.travel_date}</td>
                         <td>
                           <Chip tone={w.tone}>{w.text}</Chip>
-                          <TripFiles tr={tr} role={roles.get(tr.trip_id)} />
+                          <TripFiles tr={tr} role={roles.get(tr.trip_id)} canReject={canReject} />
                         </td>
                         <td>{etaText(tr)}</td>
                         <td className={styles.num}>{totalOf(tr.items)}</td>

@@ -5,6 +5,15 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  if (process.env.STORE === "supabase" && process.env.DATABASE_URL) {
+    const { dailyTick } = await import("./lib/inventory-daily");
+    // Development still captures snapshots, but must never claim or send admin alerts.
+    const published = process.env.NODE_ENV === "production" && process.env.REPLIT_DEPLOYMENT === "1";
+    const poster = published ? (await import("./lib/slack-alert")).publishedSlackPoster : undefined;
+    const tick = () => void dailyTick(poster);
+    tick();
+    setInterval(tick, 60_000).unref();
+  }
   // Need attention to Slack at fixed IST times: published app only, so the dev server never posts as well.
   if (process.env.NODE_ENV === "production" && process.env.REPLIT_DEPLOYMENT === "1") {
     const { expireTickets } = await import("./lib/qc-expiry");

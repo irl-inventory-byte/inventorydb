@@ -80,9 +80,14 @@ export async function returnIssuedRigs(
   b: QcBooking,
   actor: { id: string; name: string; email: string },
   reason: string,
+  destination: "qc" | "im" = "qc",
+  ids = rigList(b),
 ) {
   if (!canReturnIssued(b)) return "This ticket is no longer eligible for pullback.";
-  const ids = rigList(b);
+  const selected = new Set(ids);
+  const remaining = rigList(b).filter(id => !selected.has(id));
+  if (!ids.length || selected.size !== ids.length || remaining.length + ids.length !== rigList(b).length)
+    return "Choose rigs from this checkout.";
   const items = await store.getItemsByIds(ids);
   const events = await store.getEventsByIds(ids.map((id) => items.get(id)?.last_event_id || ""));
   const checkouts = new Map(events.map((e) => [e.item_id, e]));
@@ -100,7 +105,7 @@ export async function returnIssuedRigs(
     batch_id: batch,
     item_id: id,
     action: "receive",
-    status_after: "with_qc",
+    status_after: destination === "im" ? "in_stock" : "with_qc",
     from_id: b.fo_id,
     from_person: b.fo_name,
     from_hub: items.get(id)!.current_hub,
@@ -115,14 +120,13 @@ export async function returnIssuedRigs(
   const custody = returns.map((e) => ({
     ...items.get(e.item_id)!,
     status: e.status_after,
-    current_holder: actor.id,
+    current_holder: destination === "im" ? "" : actor.id,
     current_hub: b.hub,
     sub_team: "",
     last_event_id: e.event_id,
     updated_at: now,
   }));
-  const reopened = {
-    ...b,
+  const reset = {
     rig_ids: "",
     prep_at: "",
     prep_by: "",
@@ -137,11 +141,15 @@ export async function returnIssuedRigs(
     issue_batch: "",
     confirmed_at: "",
     confirmed_by: "",
+  };
+  const reopened = {
+    ...b,
+    ...(remaining.length ? {rig_ids: remaining.join(";")} : reset),
     returned_at: now,
     updated_at: now,
     edit_at: now,
     edit_count: String((Number(b.edit_count) || 0) + 1),
-    edit_reason: `Returned to QC (${ids.join(", ")}) by ${actor.name}, checkout ${b.issue_batch}: ${reason}`,
+    edit_reason: `Returned to ${destination === "im" ? "IM stock" : "QC"} (${ids.join(", ")}) by ${actor.name}, checkout ${b.issue_batch}: ${reason}`,
   };
   await store.commitQcReturn(returns, custody, reopened, b);
 }
@@ -150,6 +158,7 @@ export type ReturnCycle = {
   batch: string;
   checkout: string;
   receiver: string;
+  team?: "IM";
   returnedAt: string;
   reason: string;
   rigs: string[];
@@ -170,12 +179,13 @@ export async function returnHistory(store: Store, ticket: string): Promise<Retur
   const cycles = new Map<string, ReturnCycle>();
   for (const event of events) {
     const note = notes.get(event.event_id);
-    if (!note || event.action !== "receive" || event.status_after !== "with_qc") continue;
+    if (!note || event.action !== "receive" || !["with_qc", "in_stock"].includes(event.status_after)) continue;
     const separator = note.indexOf(": ");
     if (separator < 1) continue;
     const cycle = cycles.get(event.batch_id) ?? {
       batch: event.batch_id,
       checkout: note.slice(0, separator),
+      ...(event.status_after === "in_stock" ? { team: "IM" as const } : {}),
       receiver: event.to_person || event.to_id,
       returnedAt: event.recorded_at,
       reason: note.slice(separator + 2),

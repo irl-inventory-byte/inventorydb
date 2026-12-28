@@ -1,0 +1,22 @@
+const assert=require('node:assert/strict');
+const {window}=new (require('jsdom').JSDOM)('<form><input name="from" value="Delhi"><input name="to" value="Pune"><input name="n_rigs" value="7"><main></main></form>');
+const {document}=window;
+Object.assign(globalThis,{window,document,IS_REACT_ACT_ENVIRONMENT:true});
+require.extensions['.css']=m=>m.exports={};
+const {act,createElement:h}=require('react');
+const root=require('react-dom/client').createRoot(document.querySelector('main'));
+const Stops=require('../src/app/ifo-trips/DeliveryStops').default;
+const form=document.querySelector('form');
+const edit=(name,value)=>{const el=form.elements.namedItem(name);el.value=value;el.dispatchEvent(new window.Event('input',{bubbles:true}))};
+const add=()=>act(async()=>document.querySelector('main > div > button').click());
+(async()=>{
+ await act(async()=>root.render(h(Stops,{cities:['Delhi','Pune','Mumbai','Jaipur']})));
+ await add();assert.equal(document.querySelectorAll('fieldset input[type=number]').length,7);
+ edit('city_0','Mumbai');assert(!form.checkValidity());edit('stop_0_rigs','2');assert(form.checkValidity());
+ await add();assert.equal(form.elements.stop_0_rigs.value,'2');assert.equal(form.elements.stop_1_rigs.value,'');
+ edit('stop_1_rigs','5');edit('city_1','Mumbai');assert(!form.checkValidity());edit('city_1','Jaipur');assert(form.checkValidity());
+ await act(async()=>document.querySelector('[aria-label="Remove stop 2"]').click());
+ assert.equal(form.elements.stop_1_rigs.value,'5');assert.equal(form.elements.n_rigs.value,'7');
+ assert.equal(document.querySelector('legend').textContent,'Stop 2');
+ await act(async()=>root.unmount());window.close();console.log('Adding, validating and removing hubs preserves earlier quantities');
+})();

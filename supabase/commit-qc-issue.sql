@@ -18,17 +18,29 @@ begin
     insert into qc_checks(check_id,item_id,recorded_at,recorded_by,recorded_by_name,qc_status,comment)
     select 'qc-return-' || event_id,item_id,recorded_at,recorded_by,to_person,'qc_pending',note
     from jsonb_populate_recordset(null::events, movements);
-    update items i set status='with_qc', current_holder=x.current_holder, current_hub=ticket->>'hub',
+    update items i set status=x.status, current_holder=x.current_holder, current_hub=ticket->>'hub',
       sub_team='', last_event_id=x.last_event_id, updated_at=ticket->>'returned_at'
     from jsonb_populate_recordset(null::items, custody) x, events e
-    where i.item_id=x.item_id and i.item_type='rig' and i.current_holder=ticket->>'fo_id' and i.status in ('with_fo','traveling')
+    where x.status in ('in_stock','with_qc') and i.item_id=x.item_id and i.item_type='rig' and i.current_holder=ticket->>'fo_id' and i.status in ('with_fo','traveling')
       and e.event_id=i.last_event_id and e.item_id=i.item_id and e.status_after=i.status and e.hub=i.current_hub
       and e.action='check_out' and e.to_id=ticket->>'fo_id' and e.batch_id=ticket->>'returnBatch'
       and not exists (select 1 from events later where later.item_id=i.item_id and later._seq>e._seq and later.event_id<>x.last_event_id);
     get diagnostics changed = row_count;
     if changed = 0 or changed <> jsonb_array_length(custody) then raise exception 'Rig custody changed'; end if;
-    update qc_tracker set rig_ids='', prep_at='', prep_by='', ready_at='', ready_by='', handover_owner='', handover_name='',
-      hand_at='', hand_by='', issued_at='', issued_by='', issue_batch='', confirmed_at='', confirmed_by='',
+    update qc_tracker set rig_ids=ticket->>'rig_ids',
+      prep_at=case when ticket->>'rig_ids'='' then '' else prep_at end,
+      prep_by=case when ticket->>'rig_ids'='' then '' else prep_by end,
+      ready_at=case when ticket->>'rig_ids'='' then '' else ready_at end,
+      ready_by=case when ticket->>'rig_ids'='' then '' else ready_by end,
+      handover_owner=case when ticket->>'rig_ids'='' then '' else handover_owner end,
+      handover_name=case when ticket->>'rig_ids'='' then '' else handover_name end,
+      hand_at=case when ticket->>'rig_ids'='' then '' else hand_at end,
+      hand_by=case when ticket->>'rig_ids'='' then '' else hand_by end,
+      issued_at=case when ticket->>'rig_ids'='' then '' else issued_at end,
+      issued_by=case when ticket->>'rig_ids'='' then '' else issued_by end,
+      issue_batch=case when ticket->>'rig_ids'='' then '' else issue_batch end,
+      confirmed_at=case when ticket->>'rig_ids'='' then '' else confirmed_at end,
+      confirmed_by=case when ticket->>'rig_ids'='' then '' else confirmed_by end,
       returned_at=ticket->>'returned_at', updated_at=ticket->>'returned_at', edit_at=ticket->>'returned_at',
       edit_reason=ticket->>'edit_reason', edit_count=ticket->>'edit_count'
     where booking_id=ticket->>'booking_id' and issue_batch=ticket->>'returnBatch' and issued_at=ticket->>'returnIssuedAt'

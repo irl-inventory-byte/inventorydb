@@ -98,10 +98,34 @@
 .red { background: var(--error-bg); color: var(--error-text); }
 .dark { background: var(--btn-bg); color: var(--btn-text); }
 
+.ongoing {
+  --ticket-ink: #134a98; --ticket-band: #dbeafe; --ticket-bg: #f0f7ff; --ticket-edge: #2563cc;
+}
+.clearOut {
+  --ticket-ink: #783c00; --ticket-band: #ffedbe; --ticket-bg: #fff9eb; --ticket-edge: #b76700;
+}
+:global(html[data-theme="dark"]) .clearOut {
+  --ticket-ink: #ffda8a; --ticket-band: #503514; --ticket-bg: #35291c; --ticket-edge: #f1b54e;
+}
+.completed {
+  --ticket-ink: #08623f; --ticket-band: #d2f5e4; --ticket-bg: #f1fcf6; --ticket-edge: #10875b;
+}
+:global(html[data-theme="dark"]) .ongoing {
+  --ticket-ink: #a8d3ff; --ticket-band: #173b65; --ticket-bg: #142c4a; --ticket-edge: #63acff;
+}
+:global(html[data-theme="dark"]) .completed {
+  --ticket-ink: #87efc0; --ticket-band: #164236; --ticket-bg: #122f2c; --ticket-edge: #48c997;
+}
+.closedOther { --ticket-ink: var(--foreground); --ticket-band: var(--soft-bg); --ticket-bg: var(--background); --ticket-edge: var(--muted-text); }
+.page .ticketBand {
+  margin: 8px 0 0; padding: 11px 15px; border-radius: 8px;
+  color: var(--ticket-ink); background: var(--ticket-band); line-height: 1.4;
+  font-size: 1.05rem; font-weight: 750;
+}
 .ticket {
-  background: var(--background);
-  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
-  border-left: 4px solid var(--edge);
+  background: var(--ticket-bg);
+  border: 1px solid color-mix(in srgb, var(--ticket-edge) 55%, var(--ticket-bg));
+  border-left: 5px solid var(--ticket-edge);
   box-shadow: 0 2px 10px color-mix(in srgb, var(--foreground) 5%, transparent);
   border-radius: 14px;
   display: grid;
@@ -503,3 +527,46 @@
 .equipmentDates input, .equipmentDates button { min-height: 44px; box-sizing: border-box; }
 .equipmentDates input { width: 100%; min-width: 0; }
 @media (max-width: 520px) { .equipmentDates .field { flex: 1 1 135px; } }
+
+.rigActions { display: grid; gap: 5px; min-width: 0; margin: 4px 0; container-type: inline-size; }
+.rigCaption { font-size: .82rem; color: var(--ok-text); font-weight: 600; }
+.rigRow { display: flex; gap: 5px; align-items: center; padding: 4px 5px 4px 10px; border-radius: 8px; background: var(--soft-bg); }
+.rigRow strong { font-size: .87rem; overflow-wrap: anywhere; margin-right: auto; }
+.rigMove, .rigPull {
+  display: inline-flex; justify-content: center; align-items: center; min-height: 44px; padding: 0 10px;
+  border: 0; border-radius: 7px; font: inherit; font-size: .8rem; font-weight: 650;
+  cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0;
+}
+.rigMove { color: var(--btn-bg); background: color-mix(in srgb, var(--btn-bg) 12%, var(--background)); }
+.rigPull { color: var(--error-text); background: color-mix(in srgb, var(--error-text) 12%, var(--background)); }
+.rigRow :is(a,button):is(:hover,:focus-visible,[aria-expanded=true]) { outline: 1px solid currentColor; outline-offset: -1px; }
+.rigConfirm:not([hidden]) { display: grid; gap: 10px; padding: 12px; min-width: 0; border-radius: 8px; background: var(--soft-bg); font-size: .88rem; }
+.rigConfirm .input { min-width: 0; width: 100%; box-sizing: border-box; }
+.rigConfirm button { min-height: 44px; }
+@container (max-width: 245px) {
+  .rigRow { flex-wrap: wrap; padding: 6px; }
+  .rigRow strong { flex-basis: 100%; }
+  .rigMove, .rigPull { flex: 1; padding: 0 5px; }
+}
+
+/* QC ticket status stays visible even with the details collapsed. */
+.tk.qcCard {
+  background: var(--ticket-bg);
+  border: 1px solid color-mix(in srgb, var(--ticket-edge) 55%, var(--ticket-bg));
+  border-left: 5px solid var(--ticket-edge);
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.qcCard.priorityTicket { outline: 2px solid var(--error-text); outline-offset: 1px; }
+.qcCard .tkHead { flex-wrap: wrap; }
+.qcCard .rigCaption { color: var(--ticket-ink); }
+.page .preparedHeading { margin-bottom: 0; }
+.qcStatus, .pullLegend {
+  display: inline-flex; align-items: center; font-size: .82rem; font-weight: 700;
+  line-height: 1.4; padding: 4px 10px; border-radius: 999px;
+  background: var(--ticket-band); color: var(--ticket-ink);
+}
+.qcCard .rigPull, .pullLegend { background: #ffedbe; color: #783c00; border: 1px solid #d3912d; }
+:global(html[data-theme="dark"]) .qcCard .rigPull, :global(html[data-theme="dark"]) .pullLegend {
+  background: #503514; color: #ffda8a; border: 1px solid #db9f41;
+}
