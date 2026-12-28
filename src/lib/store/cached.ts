@@ -248,7 +248,8 @@ export class CachedBackend implements TableBackend {
       await this.inner.commitQcIssue(events, items, issue);
     } finally {
       // Also discard stale reads if the connection failed while awaiting COMMIT.
-      this.clear("items", "events", "qc_tracker");
+      if (issue.returnBatch) this.clear("items", "events", "qc_tracker", "qc_checks");
+      else this.clear("items", "events", "qc_tracker");
     }
   }
 

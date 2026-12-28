@@ -524,7 +524,9 @@ export class SupabaseBackend implements TableBackend {
 
   async commitQcIssue(events: Row[], items: Row[], issue: Row) {
     // PostgREST runs a single RPC in one transaction. Never retry as separate POSTs.
-    await this.writing(["events", "items", "qc_tracker"], async () => {
+    const tabs: TabName[] = ["events", "items", "qc_tracker"];
+    if (issue.returnBatch) tabs.push("qc_checks");
+    await this.writing(tabs, async () => {
       await this.call("POST", "rpc/commit_qc_issue", "", {
         movements: this.clean("events", events), custody: this.clean("items", items), ticket: issue,
       });

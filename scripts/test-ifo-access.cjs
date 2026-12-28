@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {renderToStaticMarkup:render}=require('react-dom/server');
 const stub=(path,exports)=>{require.cache[require.resolve(path)]={exports}};
 require.extensions['.css']=m=>m.exports={};
-const emails=(process.env.IFO_REVIEWER_EMAILS || 'one@example.test,two@example.test,three@example.test,four@example.test').split(',');
+const emails=['one@example.test','two@example.test','three@example.test','four@example.test'];
 process.env.IFO_REVIEWER_EMAILS=emails.join(',');
 let user, edits=0, arrivals=0;
 const trip={trip_id:'trip-abcd0001',ifo_name:'Test courier',ifo_id:'courier',from_city:'Delhi',to_city:'Pune',travel_date:'2099-01-02',travel_time:'08:00',owner_email:'creator@example.test',items:{rigs:1},photos:{},checkins:{},created_at:'2026-12-23T12:00:00Z'};
@@ -58,10 +58,18 @@ const form=new FormData();for(const [k,v] of Object.entries({id:arrived.trip_id,
  for(const path of ['/travel','/ifo-trips','/ifo-trips/arrivals']) assert(travelIfoTile(user,path));
  assert(!travelIfoTile(user,'/admin/users'));
  assert(!canUseTravelDesk(user) && canAccessIfoRecords(user) && !allArrivalCities(user));
- assert.equal(await reviewRole(user,trip),undefined);
+ assert.equal(await reviewRole(user,trip),'finalOwner');
+ const {IFO_DESK_EMAILS}=require('../src/lib/ifo-trip');
+ for (const email of IFO_DESK_EMAILS) {
+   const desk={email:email.toUpperCase(),role:'admin'};
+   assert.equal(await reviewRole(desk,trip),'finalOwner');
+   assert.equal(await reviewRole({...desk,viewOnly:true},trip),undefined);
+   assert.equal(await reviewRole(desk,{...trip,cancel_at:'cancelled'}),undefined);
+ }
  assert.equal((await travelPage(opts)).props.fullAccess,false);
  const createPage=render(await tripsPage(opts));
  assert.match(createPage,/Test courier/);
+ assert.match(createPage,/Approve as owner/);assert.doesNotMatch(createPage,/Approve as reviewer/);
  const shared='Pune and Kolhapur';
  for(const field of ['from','to']) {
    const dropdown=createPage.split(`name="${field}"`)[1].split('</select>')[0];

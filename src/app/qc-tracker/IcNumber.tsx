@@ -2,11 +2,12 @@
 
 import s from "./tracker.module.css";
 
-export default function IcNumber({ id, number }: { id: string; number: number }) {
+export default function IcNumber({ id, number, required }: { id: string; number: number; required?: boolean }) {
   return (
     <label className={s.icField}>
       <span aria-hidden="true">IC-</span>
       <input
+        required={required}
         name="rig"
         defaultValue={id.replace(/^IC-/i, "")}
         aria-label={`Rig ${number} IC number, digits only`}

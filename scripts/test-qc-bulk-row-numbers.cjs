@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const stub = (path, exports) => { require.cache[require.resolve(path)] = { exports }; };
 const data = {
-  people: [{ person_id: 'fo', name: 'Example', role: 'fo' }],
-  hubs: [{ hub_id: 'hub' }],
+  people: [{ person_id: 'fo', name: 'Example', role: 'fo', hub: 'hub' }],
+  hubs: [{ hub_id: 'hub', name: 'Pune' }],
   qc_tracker: [],
 };
 const saved = [];
@@ -28,6 +28,7 @@ function oneBooking() {
   const fd = new FormData();
   fd.set('rows', '1');
   fd.set('fo_0', 'fo');
+  fd.set('review:fo','Example (Pune) — Email missing');
   fd.set('hub_0', 'hub');
   fd.set('rigs_0', '1');
   fd.set('report_at_0', '2099-01-01T12:00');
@@ -81,11 +82,12 @@ for (const count of [50, 51]) {
     const fd = new FormData();
     fd.set('rows', String(count));
     const people = Array.from({ length: count }, (_, i) => ({
-      person_id: `fo${i}`, name: `Example ${i}`, role: 'fo',
+      person_id: `fo${i}`, name: `Example ${i}`, role: 'fo', hub: 'hub',
     }));
     data.people = [data.people[0], ...people];
     people.forEach(({ person_id }, i) => {
       fd.set(`fo_${i}`, person_id);
+      fd.set(`review:${person_id}`, `Example ${i} (Pune) — Email missing`);
       fd.set(`hub_${i}`, 'hub');
       fd.set(`rigs_${i}`, '1');
       fd.set(`report_at_${i}`, '2099-01-01T12:00');
@@ -135,6 +137,7 @@ test('a cleared quantity alone needs correction, not a fill-at-least-one-row war
 test('bulk errors use visible rows while totals exclude gaps', async () => {
   const fd = new FormData();
   fd.set('rows', '5');
+  fd.set('review:fo','Example (Pune) — Email missing');
   for (let i = 0; i < 5; i++) fd.set(`rigs_${i}`, '1');
   // Rows 2 and 4 are untouched. Row 3 has an invalid hub; row 5 repeats row 1.
   for (const i of [0, 2, 4]) {
@@ -153,6 +156,7 @@ test('bulk errors use visible rows while totals exclude gaps', async () => {
 
   data.qc_tracker = saved;
   const retry = new FormData();
+  retry.set('review:fo','Example (Pune) — Email missing');
   retry.set('rows', String(failed.length));
   failed.forEach(({ index }, i) => {
     for (const field of ['fo', 'rigs', 'report_at']) retry.set(`${field}_${i}`, fd.get(`${field}_${index}`));
@@ -166,4 +170,32 @@ test('bulk errors use visible rows while totals exclude gaps', async () => {
   assert.equal(saved.length, 3);
   assert.match(saved[1].note, /Branch 2/);
   assert.match(saved[2].note, /Branch 4/);
+});
+
+test('server rejects changed email, unreviewed and wrong-city bookings, including sheet matches',async()=>{
+  const {createBooking,bookSheetRows}=require('../src/app/qc-tracker/actions');
+  data.qc_tracker=[];data.users=[];
+  data.hubs=[{hub_id:'a',name:'Bangalore'},{hub_id:'b',name:'Pune'},{hub_id:'c',name:'North',city:'Bengaluru'}];
+  data.people=['a','b'].map(id=>({person_id:id,role:'fo',hub:id,name:'Sam',linked_user:`${id}@example.test`}));
+  const fd=new FormData();
+  for(const [k,v] of Object.entries({fo:'a',hub:'c',rigs:'1',report_at:'2099-01-01T09:00'}))fd.set(k,v);
+  await assert.rejects(createBooking(fd),u=>u.searchParams.get('error').includes('not confirmed'));
+  fd.set('review:a','Sam (Bangalore) — old@example.test');
+  await assert.rejects(createBooking(fd),u=>u.searchParams.get('error').includes('changed'));
+  fd.set('review:a','Sam (Bangalore) — a@example.test');fd.set('hub','b');
+  await assert.rejects(createBooking(fd),u=>u.searchParams.get('error').includes('city'));
+  assert.equal(saved.length,0);fd.set('hub','c');
+  await assert.rejects(createBooking(fd),u=>u.searchParams.has('ok'));
+  const row={key:'r1',hubId:'b',business:'Shop',rigs:1,reportLocal:'2099-01-01T09:00',problems:[],foOptions:[],icOptions:[],icNames:[],sheetFo:'Sam',sheetIc:'Ops',foIds:['a']};
+  fd.set('rows',JSON.stringify([row]));
+  assert.equal((await bookSheetRows(fd)).failed.length,1);
+  row.foIds=['b'];fd.set('rows',JSON.stringify([row]));fd.set('review:b','Sam (Pune) — b@example.test');
+  for (const rigs of [null, -1, 1.5, 21]) {
+    fd.set('rows',JSON.stringify([{...row,rigs}]));
+    assert.equal((await bookSheetRows(fd)).failed.length,1);
+  }
+  fd.set('rows',JSON.stringify([{...row,rigs:3}]));
+  assert.deepEqual((await bookSheetRows(fd)).booked,['r1']);
+  assert.equal(saved[1].rigs,'3');
+  assert.deepEqual(saved.map(p=>p.fo_id),['a','b']);
 });

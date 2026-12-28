@@ -5,10 +5,10 @@ const {mock}=require('node:test');
 const midnight=Date.parse('2026-12-26T00:00:00+05:30');
 mock.timers.enable({apis:['Date'],now:midnight-600000});
 const now=new Date().toISOString();
-let email='first@example.test';
+let email='first@example.test', role='im';
 const booking={handover_owner:email,handover_name:'Manager',booking_id:'visit',report_at:now,reported_at:now,ready_at:now,rigs:'1',rig_ids:'IC-104',fo_id:'fo',fo_name:'Officer'};
 const item={item_id:'IC-104',item_type:'rig',status:'pending',current_hub:'blr',current_holder:'im',last_event_id:'incoming'};
-const data={qc_tracker:[booking],people:[{person_id:'fo',role:'fo',name:'Officer'},{person_id:'im',role:'im',name:'Manager'}],users:[],hubs:[{hub_id:'blr',name:'Bangalore'},{hub_id:'other',name:'Other'}],qc_checks:[{item_id:'IC-104',qc_status:'repaired',recorded_at:now}]};
+const data={qc_tracker:[booking],people:[{person_id:'fo',role:'fo',name:'Officer',linked_user:'officer@example.test'},{person_id:'im',role:'im',name:'Manager'}],users:[],hubs:[{hub_id:'blr',name:'Bangalore'},{hub_id:'other',name:'Other'}],qc_checks:[{item_id:'IC-104',qc_status:'repaired',recorded_at:now}]};
 const {Store}=require('../src/lib/store/store');
 const {CachedBackend}=require('../src/lib/store/cached');
 const batches=[];
@@ -20,10 +20,11 @@ const store={forTypes:()=>store,list:async tab=>data[tab],events:async()=>[],get
   upsert:async(tab,rows)=>{assert.equal(tab,'qc_tracker');data[tab]=rows},appendRows:async()=>{},commitBatch:testStore.commitBatch.bind(testStore)};
 let active=store;
 stub('../src/lib/store',{getStore:()=>active});
-stub('../src/lib/authz',{requireRole:async(...roles)=>{assert(roles.includes('im'));return {email,role:'im',personId:'im',name:'Manager'}}});
-stub('../src/lib/receipt-archive',{});
+stub('../src/lib/authz',{requireRole:async(...roles)=>{assert(roles.includes('im'));return {email,role,personId:role==='qc'?'qc':'im',name:'Manager'}}});
+let receiptFor;
+stub('../src/lib/receipt-archive',{archiveReceipt:(_id,_base,options)=>{receiptFor=options?.qcFo;}});
 let scheduleReceipt=()=>{};
-stub('next/server',{after:()=>scheduleReceipt()});
+stub('next/server',{after:task=>scheduleReceipt(task)});
 stub('next/headers',{headers:async()=>new Headers()});
 stub('next/cache',{revalidatePath:()=>{}});
 stub('next/navigation',{redirect:path=>{throw Error(decodeURIComponent(path.replaceAll('+',' ')))}});
@@ -154,8 +155,18 @@ async function pendingArrival(){
  batches.length=0;data.qc_tracker=[booking];
  console.log('Direct Send confirmation, exact ticket, stale allocation, receipt and duplicate protection passed');
 }
-function send(extra={}) {
- const form=new FormData();for(const [k,v] of Object.entries({qcBooking:'visit',scanned:'IC-104',fromHub:'blr',hub:'blr',recipientRole:'fo',recipient:'fo',...extra}))form.set(k,v);
+const {allocationVersion}=require('../src/lib/qc-cycle');
+const {recipientProfile,recipientVersion}=require('../src/app/handover/send/recipient');
+async function send(extra={}) {
+ const form=new FormData();for(const [k,v] of Object.entries({qcBooking:'visit',scanned:'IC-104',fromHub:'blr',hub:'blr',recipientRole:'fo',recipient:'fo',...extra})) {
+   for(const value of [v].flat()) form.append(k,value);
+ }
+ const row=(await active.list('qc_tracker')).find(t=>t.booking_id===form.get('qcBooking'));
+ const picked=(await active.list('people')).find(p=>p.person_id===form.get('recipient'));
+ if(row){
+   if(!form.has('ticketReview'))form.set('ticketReview',allocationVersion(row));
+   if(picked && !form.has('confirmedRecipient'))form.set('confirmedRecipient',recipientVersion(recipientProfile(picked),form.get('hub')));
+ }
  return sendCards(form);
 }
 // A fresh Store and expiry module for each restart. In the database suite a
@@ -219,7 +230,19 @@ async function trackerFailure(scratch) {
    assert.equal(receipts,1);
    assert.equal((await active.getItem('IC-105')).current_holder,'fo');
    assert((await ticket('retry')).issued_at);
+   // A correction and the inventory change must survive the same restart, or neither.
+   const third={...booking,booking_id:'correct',rig_ids:'IC-106',hand_at:now,hand_by:'Original IM'};
+   await active.upsert('qc_tracker',[third]);
+   await active.upsert('items',[{...item,item_id:'IC-106',status:'in_stock'}]);
+   await active.upsert('qc_checks',[{check_id:'qc-correct',item_id:'IC-106',qc_status:'pass',recorded_at:now}]);
+   await assert.rejects(send({qcBooking:'correct',recipient:'new-fo',scanned:'IC-106'}),/Assets issued to New officer/);
    const sweep=restart();
+   const corrected=await ticket('correct');
+   assert.equal(corrected.hand_at,now);assert.equal(corrected.hand_by,'Original IM');assert.notEqual(corrected.hand_at,corrected.issued_at);
+   assert.equal(corrected.fo_id,'new-fo');assert.equal(corrected.fo_name,'New officer');
+   assert.equal(corrected.fo_phone,'123456');assert.equal(corrected.edit_count,'1');
+   assert.match(corrected.edit_reason,/Recipient corrected/);
+   assert.equal((await active.getItem('IC-106')).current_holder,corrected.fo_id);
    mock.timers.setTime(midnight);
    await sweep();
    assert((await ticket('visit')).cancel_at);
@@ -232,6 +255,9 @@ async function trackerFailure(scratch) {
    assert.equal(events.find(e=>e.action==='check_out').batch_id,issued.issue_batch);
    await assert.rejects(send(second),/already issued/);
    assert.equal((await active.events({itemIds:['IC-105']})).length,2);
+   role='qc';
+   try { await require('./qc-return-checks.cjs')(active,now,require('../src/app/qc-tracker/actions').saveTicket); }
+   finally { role='im'; }
    if(pool) {
      // Exercise the separate Supabase RPC body without Supabase-specific grants.
      // Roll back the entire probe so direct PostgreSQL summaries stay intact.
@@ -252,10 +278,10 @@ async function trackerFailure(scratch) {
        client.release();
      }
      const backend=new PostgresBackend(pool);
-     for(const id of ['IC-104','IC-105']) await backend.deleteItemAndHistory(id);
-     for(const id of ['visit','retry']) await backend.deleteRow('qc_tracker',id);
+     for(const id of ['IC-104','IC-105','IC-106','IC-701','IC-702']) await backend.deleteItemAndHistory(id);
+     for(const id of ['visit','retry','correct','return','prior']) await backend.deleteRow('qc_tracker',id);
      for(const row of await active.list('qc_checks')) {
-       if(['IC-104','IC-105'].includes(row.item_id)) await backend.deleteRow('qc_checks',row.check_id);
+       if(['IC-104','IC-105','IC-106','IC-701','IC-702'].includes(row.item_id)) await backend.deleteRow('qc_checks',row.check_id);
      }
      for(const person of data.people) await backend.deleteRow('people',person.person_id);
      for(const hub of data.hubs) await backend.deleteRow('hubs',hub.hub_id);
@@ -266,15 +292,67 @@ async function trackerFailure(scratch) {
    if(pool) await pool.end();
  }
 }
+async function pendingIfoPair(){
+ const ids=['IC-282','IC-329'];
+ const rigs=ids.map(item_id=>({...item,item_id}));
+ const lookup=store.getItemsByIds;
+ store.getItemsByIds=async()=>new Map(rigs.map(r=>[r.item_id,r]));
+ data.people.push({person_id:'ifo',role:'ifo',name:'Field courier',linked_user:'courier@example.test'});
+ data.qc_checks.push(...ids.map((item_id,i)=>({item_id,qc_status:i?'repaired':'pass',recorded_at:now})));
+ data.qc_tracker=[{...booking,fo_id:'ifo',fo_name:'Field courier',rig_ids:ids.join(';'),rigs:'2'}];
+ const request={scanned:ids.join('\n'),recipientRole:'ifo',recipient:'ifo',confirmReceipt:ids};
+ await assert.rejects(send({...request,confirmReceipt:ids[0]}),/Confirm physical receipt.*IC-329/);
+ await assert.rejects(send({...request,fromHub:'other'}),/different hub/);
+ assert.equal(batches.length,0);assert(!data.qc_tracker[0].issued_at);
+ await assert.rejects(send(request),/Assets issued to Field courier/);
+ assert.equal(batches.length,1);
+ for(const id of ids){
+   const events=batches[0].events.filter(e=>e.item_id===id);
+   assert.deepEqual(events.map(e=>e.action),['receive','check_out']);
+   assert.equal(events[1].batch_id,data.qc_tracker[0].issue_batch);
+   const saved=batches[0].items.find(r=>r.item_id===id);
+   assert.equal(saved.current_holder,'ifo');assert.equal(saved.status,'traveling');
+ }
+ store.getItemsByIds=lookup;data.people.pop();data.qc_checks.splice(-2);data.qc_tracker=[booking];batches.length=0;
+ console.log('Two pending IFO rigs: receipt, hub, checkout and custody passed');
+}
 (async()=>{
  await pendingArrival();
+ await pendingIfoPair();
+ const newFo={person_id:'new-fo',name:'New officer',role:'fo',mobile:'123456',linked_user:'new@example.test',hub:'blr'};
+ data.people.push(newFo);
+ const change={recipient:newFo.person_id,confirmReceipt:item.item_id};
+ await assert.rejects(send({...change,ticketReview:''}),/not confirmed/);
+ await assert.rejects(send({...change,confirmedRecipient:'stale'}),/current recipient/);
+ newFo.linked_user='';await assert.rejects(send(change),/current recipient/);newFo.linked_user='new@example.test';
+ data.qc_tracker=[{...booking,handover_owner:''}];
+ await assert.rejects(send(change),/Only the assigned IM/);
+ data.qc_tracker=[booking,{...booking,booking_id:'duplicate',rig_ids:'IC-108',fo_id:newFo.person_id}];
+ await assert.rejects(send(change),/already has an open booking/);
+ data.qc_tracker=[booking];
+ await assert.rejects(send({...change,confirmReceipt:''}),/Confirm physical receipt/);
+ assert.equal(batches.length,0);assert.equal(data.qc_tracker[0].fo_id,'fo');
+ for (const who of ['im','admin']) {
+   role=who;email=role==='admin'?'admin@example.test':booking.handover_owner;
+   scheduleReceipt=task=>task();receiptFor=undefined;
+   await assert.rejects(send(change),/Assets issued to New officer/);
+   assert.equal(receiptFor,newFo.person_id);
+   assert.equal(data.qc_tracker[0].fo_id,newFo.person_id);
+   assert.match(data.qc_tracker[0].edit_reason,/Officer .*→ New officer/);
+   assert.equal(batches[0].items[0].current_holder,newFo.person_id);
+   assert.equal(batches[0].events.at(-1).to_id,newFo.person_id);
+   await assert.rejects(send(change),/already issued/);
+   data.qc_tracker=[booking];batches.length=0;
+ }
+ scheduleReceipt=()=>{};role='im';
+ console.log('Assigned IM and admin corrections, receipt, role checks, confirmation and stale profile checks passed');
  email='second@example.test';
  await assert.rejects(send({confirmReceipt:'IC-104'}),/Only that person/);
  await assert.rejects(send({qcBooking:'',confirmReceipt:'IC-104'}),/Only that person/);
  email=booking.handover_owner;
  await assert.rejects(send(),/send\?qcBooking=visit&error=Confirm physical receipt/);
  await assert.rejects(send({confirmReceipt:'IC-104',fromHub:'other'}),/different hub/);
- await assert.rejects(send({recipient:'wrong'}),/This handover is for/);
+ await assert.rejects(send({recipient:'wrong'}),/no longer matches/);
  await assert.rejects(send({qcBooking:'',recipient:'wrong'}),/handover\/send\?error=.*different FO.*move=IC-104/);
  const other={...item,item_id:'IC-105',status:'in_stock'};
  store.getItemsByIds=async()=>new Map([[item.item_id,item],[other.item_id,other]]);
@@ -302,9 +380,12 @@ async function trackerFailure(scratch) {
  const SendPage=require('../src/app/handover/send/page').default;
  const page=await SendPage({searchParams:Promise.resolve({qcBooking:'new'})});
  const markup=renderToStaticMarkup(page);
- assert.match(markup,/Send items to Officer/);
+ assert.match(markup,/<strong>Officer<\/strong> — officer@example\.test/);
+
+ assert.match(markup,/Review recipient/);
  assert.match(markup,/name="recipient" value="fo"/);
- assert.doesNotMatch(markup,/Previous|aria-label="Person"/);
+ assert.doesNotMatch(markup,/value="previous"|aria-label="Person"/);
+ assert.match(markup,/<summary><strong>Officer<\/strong>/);
  data.qc_checks.push({item_id:other.item_id,qc_status:'pass',recorded_at:now});
  await assert.rejects(send({qcBooking:'old'}),/one booking|already issued/);
  await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105',recipient:'previous'}),/different FO/);
@@ -389,6 +470,24 @@ async function trackerFailure(scratch) {
    await assert.rejects(send({confirmReceipt:item.item_id}),/already issued/);
    assert.equal(batches.length,before+1);
  }
+ mock.timers.setTime(midnight-1);
+ data.qc_tracker=[booking];
+ data.people[0].role='ifo';
+ item.status='in_stock';
+ const ifoPage=await SendPage({searchParams:Promise.resolve({qcBooking:'visit'})});
+ assert.match(renderToStaticMarkup(ifoPage),/name="recipientRole" value="ifo"/);
+ const count=batches.length;
+ await assert.rejects(send({recipientRole:'fo'}),/no longer matches/);
+ data.people[0].active='false';
+ await assert.rejects(send({recipientRole:'ifo'}),/no longer matches/);
+ assert.equal(batches.length,count);
+ data.people[0].active='true';
+ await assert.rejects(send({recipientRole:'ifo'}),/Assets issued/);
+ assert.equal(batches[count].items[0].status,'traveling');
+ assert.equal(batches[count].items[0].current_holder,booking.fo_id);
+ assert(data.qc_tracker[0].issued_at);
+ data.people[0].role='fo';
+ item.status='pending';
  await trackerFailure(process.argv.includes('--scratch'));
  console.log('QC Send receipt, validation, matching, checkout and redirect passed');
  mock.timers.reset();

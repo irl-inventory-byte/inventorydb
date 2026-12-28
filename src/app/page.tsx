@@ -1,3 +1,4 @@
+import LiveTripLocation from "./ifo-trip/LiveTripLocation";
 import Image from "next/image";
 import Link from "next/link";
 import RoleSwitch from "./RoleSwitch";
@@ -534,6 +535,7 @@ export default async function Home({
           </div>
         </div>
 
+        {user.role === "ifo" && <LiveTripLocation />}
         {/* No tiles at all means the login's role is not one the app knows. Say so instead of a blank page. */}
         {!ROLE_LABELS[user.role] && (
           <p className={styles.banner}>

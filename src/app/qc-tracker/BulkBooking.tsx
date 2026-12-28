@@ -4,12 +4,11 @@ import { useLayoutEffect, useRef, useState, useTransition } from "react";
 import type { createBulkBookings } from "./actions";
 import { MAX_BULK_ROWS } from "./bulk-booking-limit";
 import DateTimeField from "./DateTimeField";
-import FoPicker from "./FoPicker";
+import { BookingOfficer, useBookingReview } from "./BookingReview";
+import type { BookingFo as Fo, Location as Hub } from "./booking-roster";
 import KitFields from "./KitFields";
 import s from "./tracker.module.css";
 
-type Fo = { id: string; label: string };
-type Hub = { id: string; name: string };
 type Kit = { key: string; name: string; perRig: number };
 
 /**
@@ -19,6 +18,7 @@ type Kit = { key: string; name: string; perRig: number };
 export default function BulkBooking({ fos, hubs, kit, action }: {
   fos: Fo[]; hubs: Hub[]; kit: Kit[]; action: typeof createBulkBookings;
 }) {
+  const { ask, modal } = useBookingReview();
   const [rows, setRows] = useState<number[]>([0, 1, 2]);
   const [next, setNext] = useState(3);
   const form = useRef<HTMLFormElement>(null);
@@ -46,7 +46,13 @@ export default function BulkBooking({ fos, hubs, kit, action }: {
       event.preventDefault();
       if (pending) return;
       const data = new FormData(event.currentTarget);
-      startTransition(async () => {
+      const entries = rows.flatMap((_, i) => {
+        const id = data.get(`fo_${i}`);
+        const business = data.get(`business_${i}`);
+        return id ? [{ context: `Row ${i + 1}${business ? ` · ${business}` : ""}`, fo: fos.find(f => f.id === id) }] : [];
+      });
+      if (!entries.length) return setMessage("Fill in at least one row.");
+      ask(data, entries, () => startTransition(async () => {
         const result = await action(data);
         setMessage(result.message);
         setErrors(Object.fromEntries(result.failed.map(({ index, reason }) => [rows[index], `Submitted row ${index + 1}: ${reason}`])));
@@ -54,8 +60,9 @@ export default function BulkBooking({ fos, hubs, kit, action }: {
           // Keep each rejected row mounted under its original key as fields renumber.
           setRows(result.failed.map(({ index }) => rows[index]));
         }
-      });
+      }));
     }}>
+      {modal}
       <h2 style={{ margin: 0 }}>Bulk booking</h2>
       {message && <p role="alert" className={s.bandError}>{message}</p>}
       <input type="hidden" name="rows" value={rows.length} />
@@ -104,26 +111,20 @@ function BookingRow({ i, fos, hubs, kit, only, remove, error }: {
     }}>
       {error && <p role="alert" className={s.error}>Not created: {error}</p>}
       <div className={s.bulkRow}>
-        <b className={s.small}>{i + 1}</b>
-        <label className={s.field}>FO
-          <FoPicker fos={fos} name={`fo_${i}`} required={required} onPick={() => mark("combobox", true)} />
-        </label>
-        <label className={s.field}>Location
-          <select name={`hub_${i}`} defaultValue="" required={required}>
-            <option value="">Choose</option>
-            {hubs.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
-          </select>
-        </label>
-        <label className={s.field}>Rigs
-          <input name={`rigs_${i}`} type="number" min={0} max={20} defaultValue="1" />
-        </label>
-        <DateTimeField name={`report_at_${i}`} label="Reporting (HH:mm)" initial="" required={required} />
-        <div>
+        <b className={s.bulkIndex}>{i + 1}</b>
+        <div className={s.bulkMain}>
+          <BookingOfficer fos={fos} hubs={hubs} suffix={`_${i}`} required={required} mark={present => mark("combobox", present)} />
+          <label className={s.field}>Rigs
+            <input name={`rigs_${i}`} type="number" min={0} max={20} defaultValue="1" />
+          </label>
+          <DateTimeField name={`report_at_${i}`} label="Reporting (HH:mm)" initial="" required={required} />
+        </div>
+        <div className={s.bulkDetails}>
           <label className={s.field}>Business / location
             <input name={`business_${i}`} maxLength={120} placeholder="Business and branch" />
           </label>
           <label className={s.field}>Note
-            <input name={`note_${i}`} maxLength={500} />
+            <input name={`note_${i}`} maxLength={500} placeholder="Optional note for QC or IM" />
           </label>
         </div>
         <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} aria-label={`Remove row ${i + 1}`} onClick={remove} disabled={only}>✕</button>

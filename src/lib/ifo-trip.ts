@@ -70,21 +70,25 @@ export const OTHER_PHOTOS = 5;
 export const otherKey = (n: number) => `other_${n}`;
 export const isOtherKey = (k: string) => /^other_[1-5]$/.test(k);
 
-export interface PhotoLocation { lat: number; lng: number }
+export interface PhotoLocation { lat: number; lng: number; area?: string }
 export function parsePhotoLocation(latitude: string, longitude: string): PhotoLocation | null {
   if (![latitude, longitude].every(v => /^-?\d{1,3}(?:\.\d+)?$/.test(v))) return null;
   const lat = Number(latitude), lng = Number(longitude);
+  // Reject a missing-fix placeholder even if both fields contain numbers.
+  if (lat === 0 && lng === 0) return null;
   return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
 }
 
-export type PhotoRole = "owner" | "admin";
+export type PhotoRole = "owner" | "admin" | "finalOwner";
 export type PhotoApproval = { email: string; name: string; at: string };
 export interface PhotoReviews {
+  // A separate stamp keeps any previous creator/reviewer approvals intact.
+  finalOwner?: PhotoApproval;
   owner?: PhotoApproval;
   admin?: PhotoApproval;
 }
 export function photoVerified(photo: PhotoReviews) {
-  return !!photo.owner && !!photo.admin && photo.owner.email !== photo.admin.email;
+  return !!photo.finalOwner || (!!photo.owner && !!photo.admin && photo.owner.email !== photo.admin.email);
 }
 
 export interface ItemPhoto extends PhotoReviews {
@@ -105,6 +109,7 @@ export function photosDone(t: Pick<IfoTrip, "items" | "photos" | "receipt">): bo
 }
 
 export interface CheckIn extends PhotoReviews {
+  area?: string;
   at: string;
   lat: number;
   lng: number;

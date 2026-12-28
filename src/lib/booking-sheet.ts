@@ -199,6 +199,11 @@ export function istLocal(ms: number): string {
   return new Date(ms + 5.5 * 3_600_000).toISOString().slice(0, 16);
 }
 
+export const MAX_RIGS_PER_BOOKING = 20;
+export function validRigTotal(rigs: number, officers: number) {
+  return Number.isInteger(rigs) && rigs >= 0 && rigs <= MAX_RIGS_PER_BOOKING * Math.max(1, officers);
+}
+
 /** Rigs shared out as evenly as possible: 3 rigs, 2 FOs → [2, 1]. */
 export function splitRigs(rigs: number, fos: number): number[] {
   if (fos <= 0) return [];
@@ -246,7 +251,9 @@ export interface PreviewRow {
   line: number;
   business: string;
   city: string;
+  rigInput?: string;
   hubId: string;
+  cityKey: string;
   hubName: string;
   location: string;
   rigs: number;
@@ -326,6 +333,7 @@ const norm = (s: string) => {
   const n = s.toLowerCase().replace(/[^a-z]/g, "");
   return CITY_ALIASES[n] ?? n;
 };
+export const bookingCityKey = norm;
 /** Same city, allowing aliases and up to 2 typos (same first letter). Used to match the hub sheet too. */
 export function sameCity(a: string, b: string): boolean {
   const x = norm(a);
@@ -394,6 +402,7 @@ export function uploadFoCount(row: Pick<PreviewRow, "foConfirmed" | "foIds" | "f
 
 export function uploadStatus(row: Pick<PreviewRow, "foConfirmed" | "icConfirmed" | "foIds" | "icNames" | "foOptions" | "icOptions" | "problems" | "reportLocal">) {
   if (row.problems.length || !row.reportLocal) return "blocked";
+  if (!row.foConfirmed && row.foOptions.some(p => !p.value)) return "need";
   if (!uploadFoCount(row) || !(row.icConfirmed ? row.icNames.length : row.icOptions.length)) return "need";
   return "ready";
 }

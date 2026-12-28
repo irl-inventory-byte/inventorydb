@@ -1,6 +1,8 @@
-import { Fragment } from "react";
+import EquipmentTable, {type EquipmentDay} from "./EquipmentTable";
+import TimeColumns, {minuteSeconds} from "./TimeColumns";
+import c from "./cycle-times.module.css";
 import {
-  KIT_PER_RIG, LATE_FO_GRACE_MIN, STAGE_LABEL, STAGE_TONE, isLateFo, kitCounts, minutesBetween, rigList, stageOf,
+  KIT_PER_RIG, LATE_FO_GRACE_MIN, isLateFo, kitCounts, measuredStart, minutesBetween, rigList,
 } from "@/lib/qc-tracker";
 import type { QcBooking } from "@/lib/schema";
 import { formatIst, istDay } from "@/lib/time";
@@ -31,7 +33,7 @@ function violationsOf(live: QcBooking[]): Violation[] {
     if (isLateFo(b)) out.push({ at: day, team: "FO", person: b.fo_name, what: `Reported ${Math.round(minutesBetween(b.report_at, b.reported_at))} min late (Ops: ${b.created_by_name || "—"})`, fo: b.fo_name });
     const qcLate = gap(b.report_at, b.ready_at);
     if (qcLate > 0) out.push({ at: day, team: "QC", person: b.ready_by || b.prep_by || "—", what: `Rigs ready ${Math.round(qcLate)} min after the FO reporting time`, fo: b.fo_name });
-    const hi = gap(b.hand_at, b.issued_at);
+    const hi = gap(measuredStart(b), b.issued_at);
     if (hi > SLOW.handoverToIssued) out.push({ at: day, team: "IM", person: b.issued_by || b.hand_by || "—", what: `Handover to issue took ${Math.round(hi)} min`, fo: b.fo_name });
     const wait = gap(b.reported_at, b.issued_at);
     if (wait > SLOW.foWait) out.push({ at: day, team: "IM", person: b.issued_by || b.hand_by || "—", what: `FO waited ${Math.round(wait)} min from reporting to issue`, fo: b.fo_name });
@@ -63,8 +65,9 @@ const Empty = ({ cols, text = "Nothing for these filters." }: { cols: number; te
 );
 
 /** The detailed Analytics sections, all worked out from the filtered, non-cancelled bookings. */
-export default function AnalyticsMore({ live, team, keep, now }: {
-  live: QcBooking[]; team: string; keep: Record<string, string>; now: number;
+export default function AnalyticsMore({ live, team, keep, equipmentRows = live }: {
+  equipmentRows?: QcBooking[];
+  live: QcBooking[]; team: string; keep: Record<string, string>;
 }) {
   // Repeat late FOs: late rate in the selected dates.
   const byFo = new Map<string, QcBooking[]>();
@@ -109,7 +112,7 @@ export default function AnalyticsMore({ live, team, keep, now }: {
       avgText:
         p.team === "Ops" ? `Late allocations: ${p.list.filter((b) => b.late_booking === "yes").length}`
           : p.team === "QC" ? `Avg prep time: ${mins(avg(p.list.map((b) => gap(b.prep_at, b.ready_at))))}`
-            : `Avg pickup time: ${mins(avg(p.list.map((b) => gap(b.reported_at, b.hand_at))))}`,
+            : `Avg pickup time: ${mins(avg(p.list.map((b) => gap(b.reported_at, measuredStart(b)))))}`,
       violations: vCount.get(`${p.team}|${p.person}`) ?? 0,
     }))
     .sort((a, c) => c.violations - a.violations || c.cycles - a.cycles);
@@ -117,12 +120,19 @@ export default function AnalyticsMore({ live, team, keep, now }: {
   // Peak hours: by the hour the FO reported, average wait reported → issued.
   const hours = new Map<string, number[]>();
   for (const b of live) {
-    if (!b.reported_at) continue;
+    if (!Number.isFinite(t(b.reported_at))) continue;
     const h = IST_HOUR.format(new Date(t(b.reported_at))).replace("24", "00");
-    hours.set(h, [...(hours.get(h) ?? []), gap(b.reported_at, b.issued_at)]);
+    const samples = hours.get(h) ?? [];
+    samples.push(gap(b.reported_at, b.issued_at));
+    hours.set(h, samples);
   }
-  const peak = [...hours].sort((a, c) => a[0].localeCompare(c[0])).map(([h, w]) => ({ h, fos: w.length, wait: avg(w) }));
-  const maxWait = Math.max(1, ...peak.map((p) => p.wait ?? 0));
+  const peak = [...hours].sort(([a], [b]) => a.localeCompare(b)).map(([h, waits]) => {
+    const valid = waits.filter(ok);
+    return {
+      label: `${h}:00`, detail: `${valid.length}/${waits.length} timed`,
+      value: valid.length ? valid.reduce((sum, v) => sum + v, 0) / valid.length : null,
+    };
+  });
 
   // Late allocations (after the Ops deadline).
   const lateAlloc = live.filter((b) => b.late_booking === "yes").sort((a, c) => t(c.created_at) - t(a.created_at));
@@ -136,9 +146,11 @@ export default function AnalyticsMore({ live, team, keep, now }: {
   const opsRows = [...byOps].filter(([, o]) => o.late > 0).sort((a, c) => c[1].late - a[1].late);
 
   // IM times.
-  const hiVals = live.map((b) => gap(b.hand_at, b.issued_at)).filter(ok);
+  const hiVals = live.map((b) => gap(measuredStart(b), b.issued_at)).filter(ok);
   const icVals = live.map((b) => gap(b.issued_at, b.exit_at)).filter(ok);
-  const stat = (v: number[]) => ({ avg: avg(v), min: v.length ? Math.round(Math.min(...v)) : null, max: v.length ? Math.round(Math.max(...v)) : null, n: v.length });
+  // Keep fractional minutes until display so individual waits aren't rounded before averaging.
+  const mean = (v: number[]) => v.length ? v.reduce((sum, n) => sum + n, 0) / v.length : null;
+  const stat = (v: number[]) => ({ avg: mean(v), min: v.length ? Math.min(...v) : null, max: v.length ? Math.max(...v) : null, n: v.length });
   const imMetrics: [string, ReturnType<typeof stat>][] = [
     ["Handover starts → Assets issued to FO", stat(hiVals)],
     ["Assets issued to FO → FO clear out", stat(icVals)],
@@ -151,41 +163,31 @@ export default function AnalyticsMore({ live, team, keep, now }: {
     imPeople.set(name, p);
   };
   for (const b of live) {
-    imAdd(b.issued_by || b.hand_by, "hi", gap(b.hand_at, b.issued_at));
+    imAdd(b.issued_by || b.hand_by, "hi", gap(measuredStart(b), b.issued_at));
     imAdd(b.exit_by, "ic", gap(b.issued_at, b.exit_at));
   }
   const imRows = [...imPeople].sort((a, c) => c[1].hi.length + c[1].ic.length - a[1].hi.length - a[1].ic.length);
   const tickets = live
-    .filter((b) => b.hand_at && b.issued_at)
-    .map((b) => ({ b, hi: Math.round(gap(b.hand_at, b.issued_at)), ic: b.exit_at ? Math.round(gap(b.issued_at, b.exit_at)) : null }))
-    .sort((a, c) => c.hi - a.hi);
+    .filter((b) => b.issued_at)
+    .map((b) => {
+      const hi = gap(measuredStart(b), b.issued_at), ic = gap(b.issued_at, b.exit_at);
+      return { b, hi: ok(hi) ? hi : null, ic: ok(ic) ? ic : null };
+    })
+    .sort((a, c) => (c.hi ?? -1) - (a.hi ?? -1));
 
   // Equipment: planned (booked) vs issued.
-  const issued = live.filter((b) => b.issued_at);
-  const equipment: [string, number, number][] = [
-    ["Rigs", live.reduce((n, b) => n + (Number(b.rigs) || 0), 0), issued.reduce((n, b) => n + (rigList(b).length || Number(b.rigs) || 0), 0)],
-    ...KIT_PER_RIG.map((k, i): [string, number, number] => [
-      k.name,
-      live.reduce((n, b) => n + kitCounts(b)[i], 0),
-      issued.reduce((n, b) => n + kitCounts(b)[i], 0),
-    ]),
-  ];
-
-  // Rigs by IC number (from issued bookings).
-  const rigs = new Map<string, QcBooking[]>();
-  for (const b of issued) for (const id of rigList(b)) {
-    const k = id.trim().toUpperCase();
-    rigs.set(k, [...(rigs.get(k) ?? []), b]);
+  // Aggregate before sending to the browser so equipment can use its own date range.
+  const days: Record<string, EquipmentDay> = {};
+  for (const b of equipmentRows) {
+    const at = t(b.report_at);
+    if (!Number.isFinite(at) || b.cancel_at) continue;
+    const counts = [Number(b.rigs) || 0, ...kitCounts(b)];
+    const day = days[istDay(at)] ??= {planned:counts.map(()=>0), issued:counts.map(()=>0)};
+    counts.forEach((count,i) => {
+      day.planned[i] += count;
+      if (b.issued_at) day.issued[i] += i === 0 ? rigList(b).length || count : count;
+    });
   }
-  const rigRows = [...rigs]
-    .map(([id, list]) => ({ id, n: list.length, last: list.reduce((x, y) => (t(y.issued_at) > t(x.issued_at) ? y : x)) }))
-    .sort((a, c) => c.n - a.n || a.id.localeCompare(c.id));
-  const rigIssues = rigRows.reduce((n, r) => n + r.n, 0);
-
-  const stageChip = (b: QcBooking) => {
-    const st = stageOf(b, now);
-    return <span className={`${s.chip} ${s[STAGE_TONE[st]]}`}>{STAGE_LABEL[st]}</span>;
-  };
 
   return (
     <>
@@ -248,18 +250,11 @@ export default function AnalyticsMore({ live, team, keep, now }: {
         </tbody>
       </Section>
 
-      <Section title="Peak hours (average FO wait, reported to issued)">
-        <thead><tr><th>Hour</th><th>FOs</th><th>Avg wait</th><th style={{ width: "45%" }} aria-label="Bar" /></tr></thead>
-        <tbody>
-          {!peak.length && <Empty cols={4} />}
-          {peak.map((p) => (
-            <tr key={p.h}>
-              <td>{p.h}:00</td><td>{p.fos}</td><td>{mins(p.wait)}</td>
-              <td><div className={s.bar}><span style={{ width: `${((p.wait ?? 0) / maxWait) * 100}%` }} /></div></td>
-            </tr>
-          ))}
-        </tbody>
-      </Section>
+      <section className={c.chartBox}>
+        <h3>Peak hours · Average FO wait</h3>
+        <p className={s.muted}>FO report to asset issue, grouped by arrival hour (IST). Counts show timed tickets out of all arrivals.</p>
+        {peak.length ? <TimeColumns showSeconds title="Average FO wait by arrival hour" points={peak} /> : <p className={s.muted}>No arrivals for these filters.</p>}
+      </section>
 
       <Section title="Late allocations (after the Ops deadline)" note={`${lateAlloc.length} late allocation(s) in the selected dates.`}>
         <thead><tr><th>Ops person</th><th>Late allocations</th><th>Total allocations</th><th>Late %</th></tr></thead>
@@ -289,11 +284,11 @@ export default function AnalyticsMore({ live, team, keep, now }: {
         </div>
       )}
 
-      <Section title="IM time analysis" scroll={false}>
+      <Section title="IM time analysis" note="Handover time starts when IM opens Assets handover. Tickets without a separate start time are excluded from this metric." scroll={false}>
         <thead><tr><th>Metric</th><th>Average</th><th>Fastest</th><th>Slowest</th><th>Tickets</th></tr></thead>
         <tbody>
           {imMetrics.map(([label, m]) => (
-            <tr key={label}><td>{label}</td><td>{mins(m.avg)}</td><td>{mins(m.min)}</td><td>{mins(m.max)}</td><td>{m.n}</td></tr>
+            <tr key={label}><td>{label}</td><td>{minuteSeconds(m.avg)}</td><td>{minuteSeconds(m.min)}</td><td>{minuteSeconds(m.max)}</td><td>{m.n}</td></tr>
           ))}
         </tbody>
       </Section>
@@ -305,8 +300,8 @@ export default function AnalyticsMore({ live, team, keep, now }: {
           {imRows.map(([name, p]) => (
             <tr key={name}>
               <td><b>{name}</b></td>
-              <td>{p.hi.length ? `${avg(p.hi)} min (${p.hi.length})` : "—"}</td>
-              <td>{p.ic.length ? `${avg(p.ic)} min (${p.ic.length})` : "—"}</td>
+              <td>{p.hi.length ? `${minuteSeconds(mean(p.hi))} (${p.hi.length})` : "—"}</td>
+              <td>{p.ic.length ? `${minuteSeconds(mean(p.ic))} (${p.ic.length})` : "—"}</td>
             </tr>
           ))}
         </tbody>
@@ -318,36 +313,15 @@ export default function AnalyticsMore({ live, team, keep, now }: {
           {!tickets.length && <Empty cols={7} />}
           {tickets.slice(0, 500).map(({ b, hi, ic }) => (
             <tr key={b.booking_id}>
-              <td>{istDay(t(b.report_at))}</td><td><b>{b.fo_name}</b></td><td>{time(b.hand_at)}</td><td>{time(b.issued_at)}</td>
-              <td>{hi} min</td><td>{time(b.exit_at)}</td><td>{ic === null ? "—" : `${ic} min`}</td>
+              <td>{istDay(t(b.report_at))}</td><td><b>{b.fo_name}</b></td><td>{time(measuredStart(b))}</td><td>{time(b.issued_at)}</td>
+              <td>{minuteSeconds(hi)}</td><td>{time(b.exit_at)}</td><td>{minuteSeconds(ic)}</td>
             </tr>
           ))}
         </tbody>
       </Section>
 
-      <Section title="Equipment (selected dates)" note="Planned = booked; issued = on bookings where the assets were issued.">
-        <thead><tr><th>Item</th><th>Planned</th><th>Issued</th></tr></thead>
-        <tbody>
-          {equipment.map(([name, planned, given]) => (
-            <tr key={name}><td>{name}</td><td>{planned}</td><td>{given}</td></tr>
-          ))}
-        </tbody>
-      </Section>
-
-      <Section title="Rigs by IC number" note={`${rigRows.length} different rigs used, ${rigIssues} rig issues in the selected dates. IC numbers are entered by QC.`}>
-        <thead><tr><th>IC number</th><th>Times issued</th><th>Last FO</th><th>Prepared by</th><th>Last date</th><th>Last stage</th></tr></thead>
-        <tbody>
-          {!rigRows.length && <Empty cols={6} />}
-          {rigRows.slice(0, 500).map((r) => (
-            <Fragment key={r.id}>
-              <tr>
-                <td><b>{r.id}</b></td><td>{r.n}</td><td>{r.last.fo_name}</td><td>{r.last.ready_by || r.last.prep_by || "—"}</td>
-                <td>{istDay(t(r.last.issued_at))}</td><td>{stageChip(r.last)}</td>
-              </tr>
-            </Fragment>
-          ))}
-        </tbody>
-      </Section>
+      <EquipmentTable key={JSON.stringify(keep)} days={days} names={["Rigs", ...KIT_PER_RIG.map(k=>k.name)]}
+        from={keep.from || ""} to={keep.to || ""} />
     </>
   );
 }

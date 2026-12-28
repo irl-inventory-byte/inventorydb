@@ -13,8 +13,16 @@ const PrepContext = createContext<{
   feedback?: Feedback;
 } | null>(null);
 
-export function PrepDialog({ id, name, prepared, children }: {
-  id: string; name: string; prepared: boolean; children: ReactNode;
+export function QcPrepButtons() {
+  const queue = useContext(PrepContext);
+  return <div className={s.prepActions}>
+    <button type="button" className={s.tkGhost} disabled={queue?.pending} onClick={() => queue?.show(null)}>Cancel</button>
+    <button type="submit" className={s.tkBtn} disabled={queue?.pending}>Start preparation</button>
+  </div>;
+}
+
+export function PrepDialog({ id, name, prepared, replacement, quick, children }: {
+  id: string; name: string; prepared: boolean; replacement?: boolean; quick?: boolean; children: ReactNode;
 }) {
   const queue = useContext(PrepContext);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -32,18 +40,18 @@ export function PrepDialog({ id, name, prepared, children }: {
     };
   }, [open]);
   return <>
-    {prepared && <button type="button" className={s.tkBtn} aria-haspopup="dialog" onClick={() => queue?.show(id)}>Continue preparation</button>}
+    {(quick || prepared) && <button type="button" className={s.tkBtn} aria-haspopup="dialog" onClick={() => queue?.show(id)}>{replacement ? "Assign replacement" : prepared ? "Continue preparation" : "Prepare rigs"}</button>}
     <dialog ref={dialog} className={`${s.issuedDialog} ${s.prepDialog}`} aria-label={`Prepare rigs for ${name}`}
       onCancel={e => { e.preventDefault(); if (!queue?.pending) queue?.show(null); }}>
       <div className={s.prepHeading}>
         <strong>Prepare rigs</strong>
-        <button type="button" aria-label="Close rig preparation" disabled={queue?.pending} onClick={() => queue?.show(null)}>×</button>
+        {!quick && <button type="button" aria-label="Close rig preparation" disabled={queue?.pending} onClick={() => queue?.show(null)}>×</button>}
       </div>
-      <div className={s.ticketBody}>
+      <div className={s.ticketBody} key={quick && open ? "editing" : "idle"}>
         {open && (queue.pending || queue.feedback) && <div className={`${s.prepFeedback} ${queue.feedback?.failed ? s.alert : s.bandOk}`}
           role={queue.feedback?.failed ? 'alert' : 'status'}>{queue.pending ? 'Saving…' : queue.feedback?.message}</div>}
         {children}
-        <button type="button" disabled={queue?.pending} className={s.tkGhost} onClick={() => queue?.show(null)}>Back to ticket</button>
+        {!quick && <button type="button" disabled={queue?.pending} className={s.tkGhost} onClick={() => queue?.show(null)}>Back to ticket</button>}
       </div>
     </dialog>
   </>;

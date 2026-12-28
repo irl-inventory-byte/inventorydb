@@ -38,7 +38,8 @@
 .biz { font-weight: 700; font-size: 0.95rem; }
 .sub { font-size: 0.8rem; color: var(--muted-text); overflow-wrap: anywhere; }
 .problem { font-size: 0.8rem; color: var(--error-text); }
-.rigs { font-size: 1.1rem; font-weight: 800; }
+.rigs { width: 74px; min-height: 42px; padding: 6px; border-radius: 8px; border: 1px solid var(--edge); background: var(--background); color: var(--foreground); text-align: center; font-size: 1.05rem; font-weight: 700; }
+.rigs[aria-invalid="true"] { border-color: var(--error-text); }
 .split { font-size: 0.75rem; color: var(--link-text); white-space: nowrap; }
 .items { font-size: 0.8rem; color: var(--secondary); line-height: 1.6; white-space: nowrap; }
 .nowrap { white-space: nowrap; }

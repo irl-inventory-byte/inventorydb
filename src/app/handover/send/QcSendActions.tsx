@@ -8,10 +8,9 @@ import styles from "../form.module.css";
 const WARNING_MS = 30 * 60_000;
 const indiaDate = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", dateStyle: "medium" });
 
-export default function QcSendActions({ cutoff, initialNow, foName }: {
+export default function QcSendActions({ cutoff, initialNow }: {
   cutoff: number;
   initialNow: number;
-  foName: string;
 }) {
   const [now, setNow] = useState(initialNow);
   const readClock = useRef(() => initialNow);
@@ -92,7 +91,7 @@ export default function QcSendActions({ cutoff, initialNow, foName }: {
             }
           }}
         >
-          Send items to {foName}
+          Review recipient
         </button>
         <Link href="/handover/receive">Receive items instead →</Link>
       </div>

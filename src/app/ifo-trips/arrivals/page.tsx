@@ -63,7 +63,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
   const all = mine.filter(
     (tr) => (!fIfo || tr.ifo_id === fIfo) && (!fCity || includesHub(tr.from_city, fCity) || includesHub(tr.to_city, fCity)) && (!fDate || tr.travel_date === fDate),
   );
-  const roles = new Map(await Promise.all(all.map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
+  const roles = new Map(await Promise.all([...all, ...ownReturns].map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
   const link = (q: Record<string, string>) => `/ifo-trips/arrivals?${new URLSearchParams(Object.entries({ city: fCity, ...q }).filter(([, v]) => v))}`;
   // Clicking an IFO's name shows every photo of their trips on that day.
   const gallery = showPhotos && fIfo && fDate ? all : [];
@@ -111,7 +111,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
             {ownReturns.map(tr => <div key={tr.trip_id} style={{marginTop:12}}>
               <strong>{tr.ifo_name} · {tr.from_city} → {tr.to_city}</strong>
               <p className={styles.muted}>{tr.travel_date} · {tr.travel_time} IST · {totalOf(tr.items)} items</p>
-              <TripFiles tr={tr} role="owner" />
+              <TripFiles tr={tr} role={roles.get(tr.trip_id)} />
             </div>)}
           </details>}
         </section>}
@@ -178,6 +178,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                   label: STEP_LABEL[s],
                   url: tr.checkins[s]!.photo,
                   at: tr.checkins[s]!.at,
+                  location: tr.checkins[s]!,
                 })),
               ];
               return (

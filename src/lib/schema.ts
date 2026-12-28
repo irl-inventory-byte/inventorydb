@@ -285,6 +285,7 @@ export const TABS = {
     "late_comment_at",
     "late_comment_by",
     "updated_at",
+    "returned_at",
   ],
 } as const;
 
@@ -626,6 +627,7 @@ export interface QcBooking extends Row {
   issued_at: string;
   issued_by: string;
   issue_batch: string;
+  returned_at: string;
   confirmed_at: string;
   confirmed_by: string;
   exit_at: string;

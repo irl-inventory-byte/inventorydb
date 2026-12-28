@@ -1,3 +1,4 @@
+import LiveTripLocation from "./LiveTripLocation";
 import { PhotoStatus } from "../ifo-trips/PhotoReview";
 import { requireRole } from "@/lib/authz";
 import {
@@ -50,7 +51,7 @@ function Done({ c, target, label }: { c: CheckIn; target?: string; label: string
         <div>
           <b>{formatIst(c.at)}</b> ·{" "}
           <a href={mapLink([c.lat, c.lng])} target="_blank" rel="noreferrer">
-            {c.lat.toFixed(4)}, {c.lng.toFixed(4)}
+            {c.area && `${c.area} · `}{c.lat.toFixed(4)}, {c.lng.toFixed(4)}
           </a>{" "}
           {c.away !== undefined && c.away <= 1500 && <Chip tone="green">At the right place ✓</Chip>}
         </div>
@@ -129,6 +130,7 @@ export default async function MyTripPage({ searchParams }: { searchParams: Promi
         <p className={styles.back}>
           <BackLink />
         </p>
+        <LiveTripLocation />
         {ok && <p className={t.msgOk}>{ok}</p>}
         {error && <p className={t.msgErr}>{error}</p>}
         {!user.personId ? (
@@ -232,7 +234,7 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
         <h3 className={t.stepTitle}>
           1. Photo of each item {isDone(trip, "photos") && <Chip tone="green">Done</Chip>}
         </h3>
-        <p className={styles.muted}>Upload one photo per item. Your phone will ask for location permission so the trip team can see where you uploaded each photo. Other items are optional.</p>
+        <p className={styles.muted}>Upload one photo per item. GPS coordinates are required for every photo. Allow location when taking or selecting a photo. The date, IST time, nearby area and current GPS coordinates will appear on the photo and all downloads. Other items are optional.</p>
         <div className={t.photoGrid}>
           {need.map((k) => (
             <PhotoBox key={k} trip={trip} k={k} label={`${labelOf(k)} (${trip.items[k]})`} photo={photos[k]} now={photoOpen} />

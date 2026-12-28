@@ -37,7 +37,7 @@ export default function TripFiles({ tr, role }: { tr: IfoTrip; role?: PhotoRole 
     {!!shots.length && !tr.cancel_at && <details>
       <summary className={t.reviewToggle}>Photos · {shots.filter(x => photoVerified(x.photo)).length}/{shots.length} verified</summary>
       <div className={t.reviewList}>
-        <small>Requires the trip creator and a different admin or designated IFO reviewer.</small>
+        <small>An IFO desk owner can verify a photo directly. Otherwise, the trip creator and a separate reviewer must approve it.</small>
         {shots.map(({slot, photo, url, label}) => <div key={slot}>
           <a href={url} target="_blank" rel="noreferrer">
             <b>{label}</b>

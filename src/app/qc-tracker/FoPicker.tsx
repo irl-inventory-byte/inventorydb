@@ -1,29 +1,50 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
-type Fo = { id: string; label: string };
+type Fo = { id: string; label: string; phone?: string; email?: string };
+
+function displayName(fo: Fo) {
+  return fo.email === undefined ? fo.label : fo.label.split(" — ")[0];
+}
+
+function contact(fo: Fo) {
+  return <span style={{ display: "grid", gap: 3, marginTop: 4, fontWeight: 400, overflowWrap: "anywhere" }}>
+    <span>Email: {fo.email || "Not provided"}</span>
+    <span>Mobile: {fo.phone?.trim() || "Not provided"}</span>
+  </span>;
+}
 
 /**
  * FO picker for a booking: type part of a name or phone number to narrow the list, then pick one.
  * The chosen person_id is sent as a hidden "fo" field; typed text must always match a selection.
  */
-export default function FoPicker({ fos, initial, name = "fo", required = true, onPick }: {
-  fos: Fo[]; initial?: string; name?: string; required?: boolean; onPick?: () => void;
+export default function FoPicker({ fos, initial, name = "fo", required = true, onPick, onClear }: {
+  fos: Fo[]; initial?: string; name?: string; required?: boolean; onPick?: () => void; onClear?: () => void;
 }) {
   const listId = useId();
-  const start = fos.find((f) => f.id === initial);
+  const start = initial ? fos.find((f) => f.id === initial) : undefined;
   const [chosen, setChosen] = useState<Fo | undefined>(start);
   const [text, setText] = useState(start?.label ?? "");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (chosen && !fos.some(f => f.id === chosen.id && f.label === chosen.label)) {
+      setChosen(undefined);
+      setText("");
+      input.current?.setCustomValidity("");
+      onClear?.();
+    }
+  }, [chosen, fos, onClear]);
+
   const matches = useMemo(() => {
+    if (!open) return [];
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-    const all = chosen && text === chosen.label ? fos : fos.filter((f) => words.every((w) => f.label.toLowerCase().includes(w)));
-    return all.slice(0, 60);
-  }, [fos, text, chosen]);
+    const all = chosen && text === chosen.label ? fos : fos.filter((f) => words.every((w) => `${f.label} ${f.phone ?? ""}`.toLowerCase().includes(w)));
+    return all;
+  }, [fos, text, chosen, open]);
 
   const pick = (f: Fo) => {
     setChosen(f);
@@ -34,7 +55,7 @@ export default function FoPicker({ fos, initial, name = "fo", required = true, o
   };
 
   return (
-    <div style={{ position: "relative" }}>
+    <div style={{ position: "relative", minWidth: 0 }}>
       <input type="hidden" name={name} value={chosen?.id ?? ""} />
       <input
         ref={input}
@@ -45,8 +66,9 @@ export default function FoPicker({ fos, initial, name = "fo", required = true, o
         aria-controls={listId}
         aria-autocomplete="list"
         autoComplete="off"
-        placeholder="Type FO name or phone"
-        value={text}
+        placeholder={onClear ? "Search name, phone or email" : "Type FO name or phone"}
+        title={chosen?.label}
+        value={chosen ? displayName(chosen) : text}
         onChange={(e) => {
           setText(e.target.value);
           setChosen(undefined);
@@ -111,6 +133,7 @@ export default function FoPicker({ fos, initial, name = "fo", required = true, o
                 }}
                 onMouseEnter={() => setActive(i)}
                 style={{
+                  overflowWrap: "anywhere",
                   padding: "8px 10px",
                   borderRadius: 6,
                   cursor: "pointer",
@@ -118,12 +141,14 @@ export default function FoPicker({ fos, initial, name = "fo", required = true, o
                   color: i === active ? "var(--btn-text)" : "var(--foreground)",
                 }}
               >
-                {f.label}
+                {displayName(f)}
+                {f.email !== undefined && contact(f)}
               </li>
             ))
           )}
         </ul>
       )}
+      {!open && chosen && chosen.email !== undefined && contact(chosen)}
     </div>
   );
 }

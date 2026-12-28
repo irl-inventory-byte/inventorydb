@@ -11,7 +11,7 @@ export async function reportingUpdate(team: 'qc' | 'im') {
   if (team !== 'qc' && team !== 'im') throw new Error('Invalid team');
   await requireRole(...(team === 'qc' ? QC_TRACKER_QC_ROLES : QC_TRACKER_IM_ROLES));
   const store = getStore();
-  const [rows, hubs, checks] = await Promise.all([store.list('qc_tracker'),store.list('hubs'),store.list('qc_checks')]);
+  const [rows, hubs, checks, people] = await Promise.all([store.list('qc_tracker'),store.list('hubs'),store.list('qc_checks'),store.list('people')]);
   const now = Date.now();
-  return reportingList(team, currentAllocations(rows, checks, now), hubs, now);
+  return reportingList(team, currentAllocations(rows, checks, now), hubs, now, people);
 }

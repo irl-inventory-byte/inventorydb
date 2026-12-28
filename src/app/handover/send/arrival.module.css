@@ -10,10 +10,115 @@
   overflow-wrap: anywhere;
   line-height: 1.45;
 }
-.dialog::backdrop { background: rgb(0 0 0 / 55%); }
-.dialog h2 { font-size: 1.2rem; margin: 0 0 12px; }
-.dialog p { margin: 10px 0; }
-.buttons { display: grid; gap: 8px; margin-top: 18px; }
-.buttons button { min-height: 44px; padding: 9px; font: inherit; font-weight: 600; border-radius: 9px; border: 1px solid var(--link-text); background: transparent; color: var(--link-text); cursor: pointer; }
-.buttons button:first-child { background: var(--link-text); color: var(--background); }
-.buttons button:disabled { opacity: .65; cursor: wait; }
+.dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.dialog h2 {
+  font-size: 1.2rem;
+  margin: 0 0 12px;
+}
+.dialog p {
+  margin: 10px 0;
+}
+.buttons {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+}
+.buttons button {
+  min-height: 44px;
+  padding: 9px;
+  font: inherit;
+  font-weight: 600;
+  border-radius: 9px;
+  border: 1px solid var(--link-text);
+  background: transparent;
+  color: var(--link-text);
+  cursor: pointer;
+}
+.buttons button:first-child {
+  background: var(--link-text);
+  color: var(--background);
+}
+.buttons button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.picker {
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.picker summary {
+  padding: 12px;
+  cursor: pointer;
+}
+.picker input {
+  background: var(--background);
+  color: inherit;
+  width: calc(100% - 20px);
+  margin: 0 10px 8px;
+  padding: 10px;
+  font: inherit;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+.picker small {
+  display: block;
+  padding: 10px;
+  color: var(--muted-text);
+}
+.list {
+  max-height: min(260px, 40dvh);
+  overflow: auto;
+}
+.list button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.list button[aria-pressed="true"],
+.list button:hover {
+  background: var(--soft-bg);
+  color: var(--link-text);
+}
+.list span {
+  font-size: 0.88rem;
+}
+.changed {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-radius: 8px;
+  padding: 12px;
+}
+.facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 14px;
+}
+.facts dt {
+  color: var(--muted-text);
+}
+.facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.check input {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}

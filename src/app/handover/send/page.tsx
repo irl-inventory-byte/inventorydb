@@ -1,3 +1,7 @@
+import { TicketRecipient } from "./TicketForm";
+import HeldAccessories from "@/app/qc-tracker/HeldAccessories";
+import { heldAccessories } from "@/lib/qc-return";
+import { canCorrectRecipient, recipientProfile } from "./recipient";
 import Link from "next/link";
 import { actorOptions, allowedActors, defaultActor } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
@@ -7,7 +11,7 @@ import { SEND_ROLES, canSeeType, handoverStoreFor } from "@/lib/access";
 import styles from "../form.module.css";
 import SendForm from "./SendForm";
 import SendScanFields from "./SendScanFields";
-import { currentAllocations, canIssue, handoverConflict, handoverOwner } from "@/lib/qc-cycle";
+import { ticketCutoff, allocationVersion, currentAllocations, canIssue, handoverConflict, handoverOwner } from "@/lib/qc-cycle";
 import { redirect } from "next/navigation";
 import { rigCondition, latestQcMap } from "@/lib/rig-state";
 import { rigHomeHub, rigTeamHub, productivityTeamHub } from "@/lib/rig-hub";
@@ -17,7 +21,7 @@ import SendToFields from "./SendToFields";
 import { personHasRole, secondaryByPerson } from "@/lib/roles";
 import { mobileAliases } from "@/lib/scan";
 import BackLink from "../../BackLink";
-import { reportingCutoff, rigList } from "@/lib/qc-tracker";
+import { activeFieldPerson, matchesBookedOfficer, rigList } from "@/lib/qc-tracker";
 import QcSendActions from "./QcSendActions";
 import { getStore } from "@/lib/store";
 import { canManageDemoRigs, demoRigManagers, isDemoRigManager, sendableToRsm } from "@/lib/rsm";
@@ -168,11 +172,13 @@ export default async function SendPage({
     : undefined;
   if (one(sp.qcBooking) && (!qcBooking || !canIssue(qcBooking))) redirect("/qc-tracker?view=im&error=Booking+is+no+longer+ready+to+issue");
   const conflict = qcBooking && handoverConflict(qcBooking, handoverOwner(user));
-  if (conflict) redirect(`/qc-tracker?${new URLSearchParams({ view: "im", error: conflict })}`);
+  if (conflict && user.role !== "admin") redirect(`/qc-tracker?${new URLSearchParams({ view: "im", error: conflict })}`);
   const qcRigs = qcBooking ? rigList(qcBooking) : [];
   const qcFromHub = items.find((i) => i.item_id === qcRigs[0])?.current_hub;
-  const qcFo = qcBooking ? recipients.find(p => p.person_id === qcBooking.fo_id && personHasRole(p, "fo", secondary)) : undefined;
-  if (qcBooking && (!qcFo || qcFo.name.trim().toLowerCase() !== qcBooking.fo_name.trim().toLowerCase())) {
+  const qcFo = qcBooking ? recipients.find(p => matchesBookedOfficer(qcBooking, p)) : undefined;
+  const editable = !!qcBooking && canCorrectRecipient(qcBooking,user);
+  if (qcBooking && !["im", "admin"].includes(user.role)) redirect("/?denied=1");
+  if (qcBooking && !qcFo && !editable) {
     redirect(`/qc-tracker?${new URLSearchParams({view:"im", error:"The booked FO does not match an active field officer. Check the ticket and Manage people before sending."})}`);
   }
 
@@ -193,7 +199,12 @@ export default async function SendPage({
           Only these rigs can be issued on this ticket. If QC changed the allocation, update the ticket first.
         </p>
       )}
-      <SendForm desk={!qcBooking && !user.viewOnly && (user.role === "im" || user.role === "admin")}>
+      {qcBooking && <HeldAccessories name={qcBooking.fo_name}
+        items={(await heldAccessories(store, [qcBooking], qcChecks, items)).get(qcBooking.booking_id)} />}
+      <SendForm ticket={qcBooking ? {
+        version:allocationVersion(qcBooking), bookedId:qcBooking.fo_id, bookedName:qcBooking.fo_name,
+        rigs:qcRigs, editable, options:recipients.filter(p=>activeFieldPerson(p) && (editable || p === qcFo)).map(recipientProfile),
+      } : undefined} desk={!qcBooking && !user.viewOnly && (user.role === "im" || user.role === "admin")}>
         {qcBooking && <input type="hidden" name="qcBooking" value={qcBooking.booking_id} />}
         <div className={styles.field}>
           <label className={styles.label} htmlFor="by">
@@ -244,21 +255,13 @@ export default async function SendPage({
           unknownHint={isRsm ? "not with you: Admin or a demo rig manager must send it to you, and you receive it first" : undefined}
         />
 
-        {qcBooking && qcFo ? (
+        {qcBooking ? (
           <>
-            <div className={styles.field}>
-              <span className={styles.label}>Send to (FO)</span>
-              <div className={styles.control}>
-                <strong>{qcFo.name}</strong>
-                <input type="hidden" name="recipientRole" value="fo" />
-                <input type="hidden" name="recipient" value={qcFo.person_id} />
-                <p className={styles.hint}>Recipient locked to this checkout ticket.</p>
-              </div>
-            </div>
+            <TicketRecipient />
             <div className={styles.field}>
               <label className={styles.label} htmlFor="hub">Send to (location)</label>
               <div className={styles.control}>
-                <select name="hub" id="hub" required defaultValue={isActive(qcFo.hub) ? qcFo.hub : qcBooking.hub}>
+                <select name="hub" id="hub" required defaultValue={qcFo && isActive(qcFo.hub) ? qcFo.hub : qcBooking.hub}>
                   <option value="">Select a location</option>
                   {activeHubs.map(h => <option key={h.hub_id} value={h.hub_id}>{h.name}</option>)}
                 </select>
@@ -271,7 +274,7 @@ export default async function SendPage({
           <HardwareSendFields groups={personGroups} hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))} bangalore={bangalore} />
         ) : (
           <SendToFields
-            key={qcBooking?.booking_id ?? "regular"}
+            key="regular"
             groups={personGroups}
             hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))}
             allowInternal={!held && !isRsm}
@@ -305,9 +308,8 @@ export default async function SendPage({
         {qcBooking ? (
           <QcSendActions
             key={qcBooking.booking_id}
-            cutoff={reportingCutoff(qcBooking.report_at)}
+            cutoff={ticketCutoff(qcBooking)}
             initialNow={new Date().getTime()}
-            foName={qcBooking.fo_name}
           />
         ) : (
           <div className={styles.actions}>

@@ -14,8 +14,8 @@ import { formatIst } from "./time";
 /** Who opens the tile, and who does each part. Admin can do everything. */
 /** Who can open the tracker and its reports (every role, user 2026-12-16). Team tabs and saves stay team-only. */
 export const QC_TRACKER_ROLES: Role[] = ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"];
-/** The tracker's own teams: only they can press steps such as FO clear out. */
-export const QC_TRACKER_TEAM_ROLES: Role[] = ["admin", "ic", "qc", "im"];
+/** Only Ops, IM and Admin can close a confirmed handover. */
+export const QC_TRACKER_CLEAR_OUT_ROLES: Role[] = ["admin", "ic", "im"];
 export const QC_TRACKER_BOOK_ROLES: Role[] = ["admin", "ic"];
 export const QC_TRACKER_QC_ROLES: Role[] = ["admin", "qc"];
 export const QC_TRACKER_IM_ROLES: Role[] = ["admin", "im"];
@@ -52,7 +52,7 @@ export const BOOKING_DEADLINE_HOUR = 18;
 export const LATE_FO_GRACE_MIN = 15;
 /** No report this many hours after the reporting time: a no-show. */
 export const NO_SHOW_AFTER_H = 3;
-export const MAX_RIGS_PER_BOOKING = 20;
+
 
 const IST_MS = 5.5 * 3_600_000;
 const t = (v: string) => (v ? Date.parse(v) : NaN);
@@ -150,6 +150,11 @@ export function isOpen(b: QcBooking): boolean {
   return !b.cancel_at && !b.exit_at && !b.leave_at && !b.issued_at;
 }
 
+/** Item-only bookings are automatically Ready without preparation. */
+export function preparationStarted(b: QcBooking): boolean {
+  return !!(b.prep_at || b.rig_ids || (needsQc(b) && b.ready_at));
+}
+
 /** Prioritize physical arrivals before scheduled visits, longest wait first. */
 export function awaitingRigs(b: QcBooking) {
   return isOpen(b) && needsQc(b) && !!b.reported_at && !b.ready_at && !b.hand_at;
@@ -195,6 +200,12 @@ export const minutesBetween = (a: string, b: string) => {
   return Number.isFinite(d) ? d : NaN;
 };
 
+// Older checkouts and direct issues copied the issue time into both fields.
+// They have no independent handover start, not a measured zero-second wait.
+export function measuredStart(b: QcBooking) {
+  return b.issued_at && !(t(b.hand_at) < t(b.issued_at)) ? "" : b.hand_at;
+}
+
 export function isLateFo(b: QcBooking): boolean {
   return !!b.reported_at && minutesBetween(b.report_at, b.reported_at) > LATE_FO_GRACE_MIN;
 }
@@ -214,6 +225,16 @@ export function lateCommentDue(b: QcBooking): number {
 export function lateCommentState(b: QcBooking): "missing" | "ontime" | "after" {
   if (!b.late_comment) return "missing";
   return Date.parse(b.late_comment_at) <= lateCommentDue(b) ? "ontime" : "after";
+}
+
+type FieldPerson = { person_id: string; role: string; active?: string; name: string };
+export function activeFieldPerson(p?: FieldPerson): boolean {
+  return !!p?.person_id && p.active !== "false" && (p.role === "fo" || p.role === "ifo");
+}
+
+export function matchesBookedOfficer(b: QcBooking, p?: FieldPerson): boolean {
+  const normalize = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  return !!p && activeFieldPerson(p) && p.person_id === b.fo_id && normalize(p.name) === normalize(b.fo_name);
 }
 
 /** How many times each FO (by fo_id) reported late, across all bookings. */
@@ -247,7 +268,7 @@ export function trackerStats(rows: QcBooking[], now = Date.now()) {
     rigs: live.reduce((n, b) => n + (Number(b.rigs) || 0), 0),
     avgPrep: avg(live.filter((b) => b.ready_at).map((b) => minutesBetween(b.created_at, b.ready_at))),
     avgWait: avg(live.filter((b) => b.issued_at && b.reported_at).map((b) => minutesBetween(b.reported_at, b.issued_at))),
-    avgHand: avg(live.filter((b) => b.issued_at && b.hand_at).map((b) => minutesBetween(b.hand_at, b.issued_at))),
+    avgHand: avg(live.filter((b) => b.issued_at && measuredStart(b)).map((b) => minutesBetween(b.hand_at, b.issued_at))),
   };
 }
 
@@ -359,7 +380,7 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     b.late_comment, b.late_comment_by, when(b.late_comment_at),
     Number(b.edit_count) || 0, b.edit_reason, b.note,
     ...kitCounts(b),
-    mins(b.created_at, b.ready_at), mins(b.reported_at, b.issued_at), mins(b.hand_at, b.issued_at),
+    mins(b.created_at, b.ready_at), mins(b.reported_at, b.issued_at), mins(measuredStart(b), b.issued_at),
   ]);
   const s = trackerStats(rows, now);
   const summary: Cell[][] = [

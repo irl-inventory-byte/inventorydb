@@ -24,9 +24,10 @@ const lookup = cache(async () => {
 type Reviewer = { email?: string | null; role: string; viewOnly?: boolean };
 export async function reviewRole(user: Reviewer, trip: IfoTrip): Promise<PhotoRole | undefined> {
   if (trip.cancel_at || user.viewOnly || !user.email) return;
+  if (canManageIfoTrips(user)) return 'finalOwner';
   const email = user.email.trim().toLowerCase();
   const owner = trip.owner_email?.trim().toLowerCase() || (await lookup()).get(trip.created_by);
-  if (owner === email && (canManageIfoTrips(user) || (user.role === 'im' && trip.return_of && trip.owner_email))) return 'owner';
+  if (owner === email && user.role === 'im' && trip.return_of && trip.owner_email) return 'owner';
   // The stored "admin" field is the second signature, not an admin role grant.
   if ((user.role === 'admin' || isIfoReviewer(user)) && owner !== email) return 'admin';
 }

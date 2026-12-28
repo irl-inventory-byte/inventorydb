@@ -3,7 +3,7 @@ import { SHARED_CITY } from "./ifo-cities";
 import { sameCity } from "./booking-sheet";
 import { MAP_PINS } from "./hub-pins";
 import { parseLatLng, readHubSheet } from "./hub-sheet";
-import { airportOf, planKey, tripEditError, type TripPlan, type PhotoApproval, type PhotoRole, type IfoTrip } from "./ifo-trip";
+import { canManageIfoTrips, airportOf, planKey, tripEditError, type TripPlan, type PhotoApproval, type PhotoRole, type IfoTrip } from "./ifo-trip";
 import { locate, roadTimes } from "./route-time";
 import { getSwitching } from "./store";
 import { refuseIfViewOnly } from "./store/view-only";
@@ -234,13 +234,18 @@ export async function roadMinutes(from: [number, number], to: [number, number]):
 // the whole object, so stale pages cannot sign off on a new upload.
 export async function approveTripPhoto(trip: IfoTrip, key: string, checkin: boolean, url: string, role: PhotoRole, stamp: PhotoApproval) {
   await refuseIfViewOnly();
+  if (canManageIfoTrips(stamp) !== (role === 'finalOwner')) return false;
   const column = checkin ? "checkins" : "photos";
   const result = await pool().query(
     `update ifo_trips set ${column} = jsonb_set(${column}, array[$2::text, $3::text], $4::jsonb)
      where trip_id = $1 and cancel_at = '' and owner_email = $5 and created_by = $6
        and ${column} -> $2::text ->> $7::text = $8
        and ${column} -> $2::text -> $3::text is null
-       and (${column} -> $2::text -> $9::text ->> 'email') is distinct from $10`,
+       and ${column} -> $2::text -> 'finalOwner' is null
+       and (case when $3::text = 'finalOwner' then
+         (${column} -> $2::text -> 'owner' is null or ${column} -> $2::text -> 'admin' is null
+          or ${column} -> $2::text -> 'owner' ->> 'email' = ${column} -> $2::text -> 'admin' ->> 'email')
+       else (${column} -> $2::text -> $9::text ->> 'email') is distinct from $10 end)`,
     [trip.trip_id, key, role, JSON.stringify(stamp), trip.owner_email ?? "", trip.created_by,
       checkin ? "photo" : "url", url, role === "owner" ? "admin" : "owner", stamp.email],
   );

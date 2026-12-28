@@ -9,16 +9,33 @@ export function autoCancelled(b: QcBooking) {
     (b.cancel_reason === EXPIRY_REASON || b.cancel_reason === LEGACY_EXPIRY_REASON);
 }
 
-export function expired(b: QcBooking, now = Date.now()) {
-  return isOpen(b) && !b.issue_batch && now >= reportingCutoff(b.report_at);
+// A physical return after midnight must not immediately expire the reopened ticket.
+// Keep the scheduled reporting time and actual FO arrival for the existing reports.
+export function ticketCutoff(b: QcBooking) {
+  const scheduled = reportingCutoff(b.report_at);
+  return b.returned_at ? Math.max(scheduled, reportingCutoff(b.returned_at)) : scheduled;
 }
 
-// Old versions stamped handover on navigation. No issue means no completed handover.
+export function canReturnIssued(b: QcBooking) {
+  const ids = rigList(b);
+  return !!(b.issued_at && b.issue_batch && b.fo_id && b.hub) && !b.exit_at && !b.leave_at && !b.cancel_at &&
+    ids.length > 0 && ids.length === Number(b.rigs) && new Set(ids).size === ids.length;
+}
+
+export function returnVersion(b: QcBooking) {
+  return JSON.stringify([b.booking_id, b.issue_batch, b.issued_at, b.fo_id, b.rig_ids, b.hub]);
+}
+
+export function expired(b: QcBooking, now = Date.now()) {
+  return isOpen(b) && !b.issue_batch && now >= ticketCutoff(b);
+}
+
+// Keep an active IM start across resumes. Discard orphaned starts from older tickets.
 export function currentTicket(b: QcBooking, now = Date.now()): QcBooking {
-  const ticket = b.hand_at && !b.issued_at && !b.issue_batch ? {...b, hand_at:'', hand_by:''} : b;
+  const ticket = b.hand_at && !b.handover_owner && !b.issued_at && !b.issue_batch ? {...b, hand_at:'', hand_by:''} : b;
   if (!expired(ticket, now)) return ticket;
-  const at = istTimestamp(new Date(reportingCutoff(b.report_at)));
-  return {...ticket, handover_owner:'', handover_name:'', cancel_at:at, cancel_by:'System', cancel_reason:EXPIRY_REASON, updated_at:at};
+  const at = istTimestamp(new Date(ticketCutoff(b)));
+  return {...ticket, handover_owner:'', handover_name:'', hand_at:'', hand_by:'', cancel_at:at, cancel_by:'System', cancel_reason:EXPIRY_REASON, updated_at:at};
 }
 
 export function canIssue(b: QcBooking) {
@@ -74,7 +91,7 @@ export function currentAllocations(rows: QcBooking[], checks: {item_id:string; r
     const ids = rigList(b);
     const kept = ids.filter(id => !((reset.get(id) ?? 0) > approved));
     if (kept.length === ids.length) return b;
-    return {...b, rig_ids:kept.join(';'), ready_at:'', ready_by:'', handover_owner:'', handover_name:''};
+    return {...b, rig_ids:kept.join(';'), ready_at:'', ready_by:'', handover_owner:'', handover_name:'', hand_at:'', hand_by:''};
   });
 }
 

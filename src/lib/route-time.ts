@@ -176,7 +176,7 @@ let photonFails = 0;
 /** At most 2 Photon requests at a time, about 4 a second, so a big sheet doesn't get refused. */
 let photonBusy = 0;
 let photonLast = 0;
-async function photonTurn<T>(fn: () => Promise<T>): Promise<T> {
+export async function photonTurn<T>(fn: () => Promise<T>): Promise<T> {
   while (photonBusy >= 2 || Date.now() - photonLast < 250) await new Promise((r) => setTimeout(r, 60));
   photonBusy++;
   photonLast = Date.now();

@@ -29,15 +29,33 @@ async function test() {
     assert(await review(owner,'admin'));
     assert.equal(await review(owner,'owner'),'');
     assert(await review(owner,'owner'));
-    assert(!photoVerified((await read()).photos.rigs));
-    assert.equal(await review(admin,'admin'),'');
+    assert(photoVerified((await read()).photos.rigs));
+    assert(await review(admin,'admin'));
+    const other={...owner,email:IFO_DESK_EMAILS[1],name:'Desk'};
+    const {renderToStaticMarkup}=require('react-dom/server');
+    require.extensions['.css']=m=>m.exports={};
+    const PhotoReview=require('../src/app/ifo-trips/PhotoReview').default;
+    const render=photo=>renderToStaticMarkup(PhotoReview({photo,role:'finalOwner',id,slot:'rigs',url:'/one'}));
+    for(const prior of [{owner:{email:'creator@example.test',name:'Original',at:'2026-12-27T12:00:00Z'}},
+      {admin:{email:other.email,name:'Reviewer',at:'2026-12-27T12:00:00Z'}}]) {
+      await db.query('update pg_temp.ifo_trips set photos=$1',[{rigs:{url:'/one',...prior}}]);
+      const pending=render((await read()).photos.rigs);
+      assert.match(pending,/Approve as owner/);assert.doesNotMatch(pending,/Approve as reviewer|Pending reviewer approval/);
+      assert(await review(other,'admin'));
+      assert.equal(await review(other,'owner'),'');
+      const signed=(await read()).photos.rigs;
+      assert.equal(signed.finalOwner.email,other.email);
+      assert.deepEqual(signed.owner,prior.owner);assert.deepEqual(signed.admin,prior.admin);
+      assert.match(render(signed),/Photo verified/);assert.doesNotMatch(render(signed),/Approve as/);
+      assert(await review(owner,'owner'));
+    }
     assert(photoVerified((await read()).photos.rigs));
     assert.equal(await review(admin,'admin','airport','/two'),'');
     assert.equal(await review(owner,'owner','airport','/two'),'');
     const before = await read();
     assert(await setItemPhoto(before,'rigs',{url:'/replacement'}));
     assert(await review(owner,'owner'));
-    assert(!await approveTripPhoto(before,'rigs',false,'/one','owner',before.photos.rigs.owner));
+    assert(!await approveTripPhoto(before,'rigs',false,'/one','finalOwner',before.photos.rigs.finalOwner));
     const after = await read();
     assert.deepEqual(after.photos.rigs,{url:'/replacement'});
     assert(photoVerified(after.checkins.airport));

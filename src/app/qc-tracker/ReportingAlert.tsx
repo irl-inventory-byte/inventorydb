@@ -12,8 +12,8 @@ export function dueVisits(snapshot: Snapshot, now: number) {
   return snapshot.visits.filter(v => v.at > now && v.at - now < 30 * 60_000);
 }
 
-export default function ReportingAlert({team, initial, account}: {
-  team:'qc'|'im'; initial: Snapshot; account: string;
+export default function ReportingAlert({team, initial, account, filtered}: {
+  team:'qc'|'im'; initial: Snapshot; account: string; filtered?: boolean;
 }) {
   const storageKey = `reporting-alert:${account}:${team}`;
   const [dismissed, setDismissed] = useState<string[] | null>(null);
@@ -53,7 +53,21 @@ export default function ReportingAlert({team, initial, account}: {
   }, [team, initial.now]);
 
   const due = dueVisits(sample, Math.max(now, sample.now));
-  if (!due.length || !dismissed) return null;
+  const notices = sample.replacements.length ? <div aria-live="polite" style={{flexBasis:"100%",minWidth:0}}>
+    {sample.replacements.map(m => {
+      const anchor = `#replacement-${encodeURIComponent(m.id)}`;
+      const href = filtered || sample !== initial ? `/qc-tracker?view=${team}${anchor}` : anchor;
+      return <div key={m.id} className={`${s.priorityNotice} ${s.replacement}`}>
+        <div>
+          <strong>Replacement needed · {m.name} has reported</strong>
+          {m.owner} to assign {m.missing} rig{m.missing === 1 ? "" : "s"} · {m.hub} · {m.business || m.id}
+          <span className={s.tkLine}>{m.rig} moved to {m.recipient}’s ticket · Reported {m.reported}</span>
+        </div>
+        {(team === "im" || m.owner === "QC") && <a href={href}>Open ticket</a>}
+      </div>;
+    })}
+  </div> : null;
+  if (!due.length || !dismissed) return notices;
   const open = due.some(v => !dismissed.includes(v.key));
   function toggle() {
     const keys = open ? due.map(v => v.key) : [];
@@ -69,10 +83,13 @@ export default function ReportingAlert({team, initial, account}: {
       </div>
       <ul>{due.map(v => <li key={v.key}>
         <div><strong>{v.name}</strong><b>{v.at - now < 60000 ? 'Under 1 min' : `${Math.ceil((v.at-now)/60000)} min`}</b></div>
+        <span>Email: {v.email || 'Not provided'}</span>
+        <span>Mobile: {v.phone || 'Not provided'}</span>
         <span>{clock.format(v.at)} IST · {v.hub}{v.business && ` · ${v.business}`}</span>
         <span>{v.rigs ? `${v.rigs} rig${v.rigs === 1 ? '' : 's'} · ${v.ready ? 'Ready' : 'Not ready'}` : 'Items only'}</span>
       </li>)}</ul>
       <button type="button" onClick={toggle} className={s.tkGhost}>Dismiss</button>
     </aside>}
+    {notices}
   </>;
 }

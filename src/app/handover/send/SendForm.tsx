@@ -5,7 +5,15 @@ import { sendCards, sendFromDesk, type ArrivalPrompt } from "../actions";
 import styles from "../form.module.css";
 import s from "./arrival.module.css";
 
-export default function SendForm({desk, children}: {desk:boolean; children:ReactNode}) {
+import TicketForm from "./TicketForm";
+import type {TicketReview} from "./recipient";
+
+export default function SendForm({desk, children, ticket}: {desk:boolean; children:ReactNode; ticket?:TicketReview}) {
+  if(ticket) return <TicketForm key={ticket.version} ticket={ticket}>{children}</TicketForm>;
+  return <RegularSend desk={desk}>{children}</RegularSend>;
+}
+
+function RegularSend({desk, children}: {desk:boolean; children:ReactNode}) {
   const [pending,start] = useTransition();
   const [review,setReview] = useState<{ticket:ArrivalPrompt; data:FormData}>();
   const dialog = useRef<HTMLDialogElement>(null);

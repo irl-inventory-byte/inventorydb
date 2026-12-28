@@ -28,7 +28,8 @@ import { peopleActingAs } from "@/lib/roles";
 import { istTimestamp, formatIst } from "@/lib/time";
 import { allocationVersion, currentAllocations, canIssue, expired, withBooking, handoverOwner, handoverConflict } from "@/lib/qc-cycle";
 import { latestQcMap } from "@/lib/rig-state";
-import { rigList, isOpen, QC_TRACKER_IM_ROLES } from "@/lib/qc-tracker";
+import { canCorrectRecipient, recipientProfile, recipientVersion, validProfile } from "./send/recipient";
+import { activeFieldPerson, duplicateVisit, matchesBookedOfficer, rigList, isOpen, QC_TRACKER_IM_ROLES } from "@/lib/qc-tracker";
 import type { QcBooking } from "@/lib/schema";
 import { revalidatePath } from "next/cache";
 
@@ -104,7 +105,7 @@ export async function run(
     actor: defaultActor(user),
     actorRole: user.role,
     recipient: String(formData.get("recipient") ?? ""),
-    recipientRole: String(formData.get("recipientRole") ?? ""),
+    recipientRole: formData.get("qcBooking") ? undefined : String(formData.get("recipientRole") ?? ""),
   });
 
   // Who is recording the handover (Sent by / Received by). Only an admin may name someone else; anyone
@@ -200,18 +201,19 @@ async function submitSend(formData: FormData, desk = false) {
 
   const login = await requireRole(...SEND_ROLES);
   let id = String(formData.get("qcBooking") ?? "");
+  const explicitTicket = !!id && !desk;
   const confirmation = desk ? String(formData.get("arrivalVersion") ?? "") : "";
   if (desk && (!!id !== !!confirmation || id.length > 128 || confirmation.length > 4096))
     redirect(go("/handover/send",{error:"The arrival confirmation is incomplete. Nothing was sent."}));
   // Never let a previous reservation replace the FO selected on direct Send.
-  if (id || formData.get("recipientRole") === "fo") {
+  if (id || formData.get("recipientRole") === "fo" || formData.get("recipientRole") === "ifo") {
     const codes = new Set(collectIds(String(formData.get("scanned") ?? ""), formData.getAll("ids").map(String)).map(v => v.toUpperCase()));
     const stored = await getStore().list("qc_tracker");
     const live = currentAllocations(stored, await getStore().list("qc_checks"));
     const matches = live.filter(b => isOpen(b) && !b.issue_batch && !expired(b) &&
       rigList(b).some(r => codes.has(r.toUpperCase())));
     const reserved = matches.find(b => handoverConflict(b, handoverOwner(login)));
-    if (reserved) redirect(go("/handover/send", {error: handoverConflict(reserved, handoverOwner(login))}));
+    if (reserved && !(explicitTicket && login.role === "admin" && reserved.booking_id === id)) redirect(go("/handover/send", {error: handoverConflict(reserved, handoverOwner(login))}));
     const mismatch = !id && matches.find(b => b.fo_id !== formData.get("recipient"));
     if (mismatch && (login.role === "qc" || QC_TRACKER_IM_ROLES.includes(login.role))) {
       const rig = rigList(mismatch).find(r=>codes.has(r.toUpperCase()))!;
@@ -229,15 +231,16 @@ async function submitSend(formData: FormData, desk = false) {
   }
   if (id) {
     await requireRole(...QC_TRACKER_IM_ROLES);
-    return withBooking(id, () => sendChecked(formData, hwOutcome, desk, confirmation));
+    return withBooking(id, () => sendChecked(formData, hwOutcome, desk, confirmation, explicitTicket));
   }
   return sendChecked(formData, hwOutcome);
 }
 
-async function sendChecked(formData: FormData, hwOutcome: string, desk = false, confirmation = "") {
+async function sendChecked(formData: FormData, hwOutcome: string, desk = false, confirmation = "", explicitTicket = false) {
   // Opened from the QC checkout tracker's "Assets handover" button: this send issues that booking's rigs.
   const qcBookingId = String(formData.get("qcBooking") ?? "");
   let qcBooking: QcBooking | undefined;
+  let correction: { previousFoId:string; previousOwner:string; previousUpdate:string } | undefined;
   let issuerId = "";
   let issuedBy = "";
   let arrival: ArrivalPrompt | undefined;
@@ -250,7 +253,7 @@ async function sendChecked(formData: FormData, hwOutcome: string, desk = false, 
     issuerId = sender.personId ?? "";
     issuedBy = sender.name || sender.email || "";
     const conflict = qcBooking && handoverConflict(qcBooking, handoverOwner(sender));
-    if (conflict) redirect(go("/qc-tracker", { view: "im", error: conflict }));
+    if (conflict && !(explicitTicket && sender.role === "admin")) redirect(go("/qc-tracker", { view: "im", error: conflict }));
     if (confirmation && (!qcBooking || allocationVersion(qcBooking) !== confirmation))
       redirect(go("/handover/send",{error:"The ticket changed. Check the allocation and try again. Nothing was sent."}));
     if (desk && qcBooking && !qcBooking.reported_at && !sender.viewOnly && !qcBooking.handover_owner) {
@@ -263,7 +266,27 @@ async function sendChecked(formData: FormData, hwOutcome: string, desk = false, 
       }
     }
     if (!qcBooking || !canIssue(qcBooking)) redirect(go("/qc-tracker", { view: "im", error: "Check that the ticket is open, the FO has reported and all rigs are ready." }));
-    if (formData.get("recipient") !== qcBooking.fo_id || formData.get("recipientRole") !== "fo" || formData.get("internalName")) {
+    if (explicitTicket) {
+      const fail = (error:string):never => redirect(go("/qc-tracker",{view:"im",error:`${error} Nothing was sent.`}));
+      if (sender.viewOnly || formData.get("ticketReview") !== allocationVersion(qcBooking))
+        fail("Ticket changed or not confirmed. Reopen the handover and review the recipient.");
+      const recipient = (await getStore().list("people")).find(p=>p.person_id===formData.get("recipient"));
+      if (!recipient || !activeFieldPerson(recipient) || recipient.role !== formData.get("recipientRole"))
+        return fail("The recipient no longer matches Manage people.");
+      const profile = recipientProfile(recipient);
+      if (!validProfile(profile) || formData.get("confirmedRecipient") !== recipientVersion(profile,String(formData.get("hub") || "")))
+        fail("Confirm the current recipient name and email before sending.");
+      if (!matchesBookedOfficer(qcBooking,recipient)) {
+        if (!canCorrectRecipient(qcBooking,sender)) fail("Only the assigned IM or an admin can change the recipient.");
+        const next = {...qcBooking, fo_id:profile.id, fo_name:profile.name, fo_phone:profile.phone};
+        if (duplicateVisit(currentAllocations(await getStore().list("qc_tracker"),await getStore().list("qc_checks")),next,next.booking_id))
+          fail("This recipient already has an open booking for this visit.");
+        correction = {previousFoId:qcBooking.fo_id,previousOwner:qcBooking.handover_owner || "",previousUpdate:qcBooking.updated_at || ""};
+        qcBooking = {...next,edit_at:istTimestamp(),edit_count:String((Number(next.edit_count)||0)+1),
+          edit_reason:`Recipient corrected by ${sender.name || sender.email}: ${qcBooking.fo_name} (${qcBooking.fo_id}) → ${profile.name} (${profile.id})`};
+      }
+    }
+    if (formData.get("recipient") !== qcBooking.fo_id || !["fo", "ifo"].includes(String(formData.get("recipientRole"))) || formData.get("internalName")) {
       redirect(go("/qc-tracker", {view:"im",error:"This handover is for a different FO. Reopen the correct ticket. Nothing was sent."}));
     }
   }
@@ -306,7 +329,7 @@ async function sendChecked(formData: FormData, hwOutcome: string, desk = false, 
     qcBookingId && !arrival ? `/handover/send?${new URLSearchParams({qcBooking:qcBookingId})}` : "/handover/send",
     async (targets, ctx) => {
       // Use the actual recipient too, not just the category submitted by the form.
-      if (!qcBooking && formData.get("recipientRole") !== "fo" && ctx.people.some(p => p.person_id === input.recipient && p.role === "fo")) {
+      if (!qcBooking && ctx.people.some(p => p.person_id === input.recipient && activeFieldPerson(p) && p.role !== formData.get("recipientRole"))) {
         const rigs = new Set(targets.filter(t => t.item_type === "rig").map(t => t.item_id.toUpperCase()));
         if (rigs.size && currentAllocations(await getStore().list("qc_tracker"), await getStore().list("qc_checks")).some(b => b.handover_owner && isOpen(b) && !expired(b) && rigList(b).some(r => rigs.has(r.toUpperCase())))) {
           return { events: [], items: [], errors: ["Resume this reserved handover in the checkout tracker."] };
@@ -319,9 +342,11 @@ async function sendChecked(formData: FormData, hwOutcome: string, desk = false, 
         const assigned = new Set(rigList(qcBooking).map(r => r.toUpperCase()));
         const left = [...assigned].filter(r => !sent.has(r));
         const extra = targets.filter(t => t.item_type === "rig" && !assigned.has(t.item_id.toUpperCase()));
+        const reviewed = ctx.people.find(p => p.person_id === input.recipient);
         const errors = [
-          ...(!ctx.people.some(p => p.person_id === input.recipient && p.role === "fo" && p.active !== "false" &&
-            p.name.trim().toLowerCase() === qcBooking.fo_name.trim().toLowerCase()) ? ["The booked FO no longer matches Manage people. Check the ticket before sending."] : []),
+          ...(explicitTicket && (!reviewed || formData.get("confirmedRecipient") !== recipientVersion(recipientProfile(reviewed),input.toHub))
+            ? ["Recipient details changed. Review the ticket again."] : []),
+          ...(!ctx.people.some(p => p.role === formData.get("recipientRole") && matchesBookedOfficer(qcBooking, p)) ? ["The booked FO no longer matches Manage people. Check the ticket before sending."] : []),
           ...(left.length ? [`Include every rig set aside for ${qcBooking.fo_name}: ${left.join(", ")}.`] : []),
           ...(extra.length ? [`Not allocated to this ticket: ${extra.map(t => t.item_id).join(", ")}. Ask QC to update the allocation first.`] : []),
         ];
@@ -499,9 +524,10 @@ async function sendChecked(formData: FormData, hwOutcome: string, desk = false, 
       const now = istTimestamp();
       return {
         ...qcBooking,
+        ...correction,
         ...(arrival && {reported_at:now,reported_by:issuedBy}),
         handover_owner: "", handover_name: "",
-        hand_at: now, hand_by: issuedBy,
+        hand_at: qcBooking.hand_at || now, hand_by: qcBooking.hand_by || issuedBy,
         issued_at: now, issued_by: issuedBy,
         issue_batch: plan.events.find(e => e.action === "check_out")?.batch_id ?? "",
         updated_at: now,

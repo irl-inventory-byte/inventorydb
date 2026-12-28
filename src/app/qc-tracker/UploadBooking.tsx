@@ -1,7 +1,9 @@
 "use client";
 
+import { useBookingReview } from "./BookingReview";
+import type { BookingFo } from "./booking-roster";
 import { useState, useTransition } from "react";
-import { uploadFoCount, uploadStatus, type BookResult, type PreviewResult, type PreviewRow } from "@/lib/booking-sheet";
+import { splitRigs, validRigTotal, MAX_RIGS_PER_BOOKING, uploadFoCount, uploadStatus, type BookResult, type PreviewResult, type PreviewRow } from "@/lib/booking-sheet";
 import s from "./tracker.module.css";
 import u from "./upload.module.css";
 
@@ -19,9 +21,10 @@ const dayLabel = (local: string) => {
   return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 };
 const dur = (m: number) => `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} m`;
-const share = (rigs: number, n: number) => Array.from({ length: n }, (_, i) => Math.floor(rigs / n) + (i < rigs % n ? 1 : 0));
+const maxRigs = (row: PreviewRow) => MAX_RIGS_PER_BOOKING * Math.max(1, uploadFoCount(row));
+const invalidRigs = (row: PreviewRow) => row.rigInput !== undefined || !validRigTotal(row.rigs, uploadFoCount(row));
 
-type Choice = { id: string; label: string };
+type Choice = { id: string; label: string; phone?: string };
 
 function PersonChoice({ row, options, ic = false, apply }: {
   row: PreviewRow; options: Choice[]; ic?: boolean; apply: (ids: string[]) => void;
@@ -36,12 +39,12 @@ function PersonChoice({ row, options, ic = false, apply }: {
   const candidates = new Set(ic || confirmed ? [] : row.foOptions.flatMap(p => p.candidates ?? []));
   const [showAll, setShowAll] = useState(false);
   const terms = query.trim().toLowerCase().split(/\s+/);
-  const matches = open ? options.filter(f => (!candidates.size || showAll || candidates.has(f.id)) && terms.every(t => f.label.toLowerCase().includes(t))) : [];
+  const matches = open ? options.filter(f => (!candidates.size || showAll || candidates.has(f.id)) && terms.every(t => `${f.label} ${f.phone ?? ""}`.toLowerCase().includes(t))) : [];
   const name = (id: string) => options.find(f => f.id === id)?.label.split(" · ")[0] ?? `Unavailable ${role}`;
   const unmatched = (ic ? row.icOptions : row.foOptions).filter(p => !p.value).map(p => p.label);
   return <>
     <div className={u.sheetName}><b>Sheet {role}:</b> {original || "Not listed"}</div>
-    {!!unmatched.length && !confirmed && !ic && <div className={u.sub}>IM verifies identity at reporting.</div>}
+    {!!unmatched.length && !confirmed && !ic && <div className={u.sub}>Choose the correct FO for this city before booking.</div>}
     <details className={u.pick} data-dropdown onToggle={e => {
       setOpen(e.currentTarget.open);
       if (e.currentTarget.open) { setDraft(selected); setQuery(""); setShowAll(false); }
@@ -54,9 +57,9 @@ function PersonChoice({ row, options, ic = false, apply }: {
       </summary>
       {open && <div className={u.pickMenu}>
         {candidates.size > 0 && <button type="button" className={`${s.btn} ${s.ghost} ${s.sm}`} onClick={() => { setShowAll(!showAll); setQuery(""); }}>
-          {showAll ? `Show ${candidates.size} matching FOs` : "Show all FOs"}
+          {showAll ? `Show ${candidates.size} matching FOs` : "Show all FOs in this city"}
         </button>}
-        <input type="search" aria-label={`Search ${role}s for ${row.business}`} placeholder={ic ? "IC name" : "FO name or phone"} value={query} onChange={e => setQuery(e.target.value)} />
+        <input type="search" aria-label={`Search ${role}s for ${row.business}`} placeholder={ic ? "IC name" : "FO name, phone or email"} value={query} onChange={e => setQuery(e.target.value)} />
         <div className={u.foList}>
           {matches.map(f => <label className={u.pickOption} key={f.id}>
             <input type="checkbox" checked={draft.includes(f.id)} onChange={e => setDraft(e.target.checked ? [...draft, f.id] : draft.filter(id => id !== f.id))} />
@@ -89,7 +92,7 @@ export default function UploadBooking({
   preview,
   book,
 }: {
-  fos: Choice[];
+  fos: BookingFo[];
   hubs: { city: string; hasSpot: boolean }[];
   tomorrow: string;
   mapsSource: "google" | "free";
@@ -97,6 +100,7 @@ export default function UploadBooking({
   preview: (fd: FormData) => Promise<PreviewResult>;
   book: (fd: FormData) => Promise<BookResult>;
 }) {
+  const { ask, modal } = useBookingReview();
   const [day, setDay] = useState(tomorrow);
   const [file, setFile] = useState<File | null>(null);
   const [rows, setRows] = useState<PreviewRow[]>([]);
@@ -106,6 +110,7 @@ export default function UploadBooking({
   const [ok, setOk] = useState("");
   const [failed, setFailed] = useState<Record<string, string>>({});
   const [busy, start] = useTransition();
+  const [editingRigs, setEditingRigs] = useState("");
   const [filter, setFilter] = useState<"all" | ReturnType<typeof uploadStatus>>("all");
   const perRig = (key: string) => kit.find((k) => k.key === key)?.perRig ?? 0;
   const cablesPerRig = perRig("eth") + perRig("pbc") + perRig("typec");
@@ -140,12 +145,12 @@ export default function UploadBooking({
       return next;
     });
   };
-  const status = (r: PreviewRow) => failed[r.key] ? "blocked" : uploadStatus(r);
+  const status = (r: PreviewRow) => failed[r.key] || invalidRigs(r) ? "blocked" : uploadStatus(r);
   const filters = [
     ["all", "All", u.cAll], ["ready", "Ready", u.cReady],
     ["need", "Need FO / IC", u.cNeed], ["blocked", "Can't book", u.cBad],
   ] as const;
-  const visible = rows.filter(r => filter === "all" || status(r) === filter);
+  const visible = rows.filter(r => filter === "all" || status(r) === filter || r.key === editingRigs);
   const [bookingKey, setBookingKey] = useState("");
 
   // Use the same authenticated preview and route calculation for one corrected destination.
@@ -177,34 +182,42 @@ export default function UploadBooking({
   const submit = (row?: PreviewRow) => {
     const selected = row ? [row] : ready;
     if (busy || bookingKey || !selected.length || selected.some(r => status(r) !== "ready")) return;
-    if (!row && !window.confirm(`Book all ${selected.length} Ready business rows across all filters? Incomplete and blocked rows will be skipped.`)) return;
+    const entries = selected.flatMap(r => {
+      const shares = splitRigs(r.rigs, r.foIds.length);
+      return r.foIds.map((id, i) => ({
+      context: `Row ${r.line} · ${r.business} · ${shares[i]} ${shares[i] === 1 ? "rig" : "rigs"}`, fo: fos.find(f => f.id === id && f.city === r.cityKey),
+      }));
+    });
     const fd = new FormData();
     fd.set("rows", JSON.stringify(selected));
     fd.set("mode", row ? "one" : "allReady");
-    setBookingKey(row?.key ?? "allReady");
-    setError("");
-    setOk("");
-    start(async () => {
-      try {
-        const res = await book(fd);
-        const booked = new Set(res.booked);
-        setRows(rs => rs.filter(r => !booked.has(r.key)));
-        if (res.failed.length) {
-          setFailed(previous => ({ ...previous, ...Object.fromEntries(res.failed.map(f => [f.key, f.message])) }));
-          setError(row ? `${row.business} (row ${row.line}): ${res.failed[0].message}` : res.message);
-        } else if (!booked.size) setError(res.message);
-        else setOk(row ? `Booked ${row.business} (row ${row.line}) for ${uploadFoCount(row)} FO${uploadFoCount(row) === 1 ? "" : "s"}.` : res.message);
-        if (!row || res.failed.length) setFilter("all");
-      } catch {
-        setError("Could not confirm the booking. Check the booking list before retrying.");
-      } finally {
-        setBookingKey("");
-      }
-    });
+    ask(fd, entries, () => {
+      setBookingKey(row?.key ?? "allReady");
+      setError("");
+      setOk("");
+      start(async () => {
+        try {
+          const res = await book(fd);
+          const booked = new Set(res.booked);
+          setRows(rs => rs.filter(r => !booked.has(r.key)));
+          if (res.failed.length) {
+            setFailed(previous => ({ ...previous, ...Object.fromEntries(res.failed.map(f => [f.key, f.message])) }));
+            setError(row ? `${row.business} (row ${row.line}): ${res.failed[0].message}` : res.message);
+          } else if (!booked.size) setError(res.message);
+          else setOk(row ? `Booked ${row.business} (row ${row.line}) for ${uploadFoCount(row)} FO${uploadFoCount(row) === 1 ? "" : "s"}.` : res.message);
+          if (!row || res.failed.length) setFilter("all");
+        } catch {
+          setError("Could not confirm the booking. Check the booking list before retrying.");
+        } finally {
+          setBookingKey("");
+        }
+      });
+    }, row ? undefined : `Booking ${selected.length} Ready rows across all filters. Other rows will be skipped.`);
   };
 
   return (
     <div style={{ display: "grid", gap: 14 }}>
+      {modal}
       <div className={u.top}>
         <div className={s.card}>
           <div className={u.step}>Step 1 · Upload</div>
@@ -262,7 +275,7 @@ export default function UploadBooking({
           <div className={u.tableHead}>
             <div>
               <div className={u.step}>Step 2 · Check and book</div>
-              <div className={s.small} style={{ color: "var(--secondary)", marginTop: 2 }}>FO and IC names from the sheet are used automatically. Use the dropdowns only to fill gaps or make changes.</div>
+              <div className={s.small} style={{ color: "var(--secondary)", marginTop: 2 }}>FOs are matched within each city. Choose any missing or ambiguous FOs, then review names and emails before booking.</div>
             </div>
             <div className={u.counts} role="group" aria-label="Filter by booking status">
               {filters.map(([key, label, color]) => (
@@ -318,12 +331,22 @@ export default function UploadBooking({
                         {r.note && <div className={u.sub}>{r.note}</div>}
                       </td>
                       <td>
-                        <div className={u.rigs}>{r.rigs}</div>
-                        {uploadFoCount(r) > 1 && <div className={u.split}>{share(r.rigs, uploadFoCount(r)).join(" + ")}</div>}
+                        <input className={u.rigs} type="text" inputMode="numeric" aria-label={`Rigs for ${r.business}, row ${r.line}`}
+                          disabled={busy || !!bookingKey} aria-invalid={invalidRigs(r)} value={r.rigInput ?? r.rigs}
+                          onFocus={() => setEditingRigs(r.key)} onBlur={() => setEditingRigs("")}
+                          onChange={e => {
+                            const raw = e.target.value;
+                            update(r.key, /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))
+                              ? { rigs: Number(raw), rigInput: undefined } : { rigInput: raw });
+                          }} />
+                        {invalidRigs(r) ? <div className={u.problem}>Enter 0–{maxRigs(r)} whole rigs.</div> :
+                          uploadFoCount(r) > 1 && <div className={u.split}>{splitRigs(r.rigs, uploadFoCount(r)).join(" + ")}</div>}
                       </td>
                       <td className={u.items}>
+                        {invalidRigs(r) ? "—" : <>
                         <div>🔋 Power bank <b>{perRig("pb") * r.rigs}</b> · 💾 SD <b>{perRig("sd") * r.rigs}</b></div>
                         <div>📱 Phone <b>{perRig("phone") * r.rigs}</b> · 🔌 Cables <b>{cablesPerRig * r.rigs}</b></div>
+                        </>}
                       </td>
                       <td className={u.nowrap} style={{ fontWeight: 600 }}>{r.businessLocal ? hm(r.businessLocal) : "—"}</td>
                       <td className={u.nowrap}>{r.roadMin !== undefined ? <>{r.roadMin} min<div className={u.sub}>{r.km} km</div></> : "—"}</td>
@@ -357,7 +380,7 @@ export default function UploadBooking({
                           <span className={u.problem}>Can&apos;t work out</span>
                         )}
                       </td>
-                      <td><PersonChoice row={r} options={fos} apply={foIds => update(r.key, { foIds, foConfirmed: true })} /></td>
+                      <td><PersonChoice row={r} options={fos.filter(f => f.city === r.cityKey)} apply={foIds => update(r.key, { foIds, foConfirmed: true })} /></td>
                       <td><PersonChoice row={r} options={ics} ic apply={icNames => update(r.key, { icNames, icConfirmed: true })} /></td>
                     </tr>
                   );

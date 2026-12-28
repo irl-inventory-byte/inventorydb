@@ -1,5 +1,7 @@
 "use server";
 
+import { photoArea } from "@/lib/ifo-area";
+import { stampTripImage } from "@/lib/ifo-stamp-image";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { displayName } from "@/lib/actors";
@@ -243,26 +245,42 @@ async function ownTrip(id: string) {
   return { user, trip: trip! };
 }
 
+export async function previewPhotoArea(latitude: string, longitude: string) {
+  await requireRole("ifo");
+  if (typeof latitude !== "string" || typeof longitude !== "string") return;
+  const location = parsePhotoLocation(latitude, longitude);
+  if (location) return photoArea(location);
+}
+
+async function saveStampedPhoto(fd: FormData, photo: File, location: {lat:number;lng:number}, email: string) {
+  const at = Number(field(fd, "photoAt"));
+  const age = Date.now() - at;
+  if (!Number.isSafeInteger(at) || age < -120_000 || age > 15 * 60_000)
+    throw new Error("Photo time missing or out of date. Check your phone clock and retake the photo.");
+  const area = await photoArea(location);
+  const stamped = await stampTripImage(photo, at, {...location, area});
+  return {...await saveOneFile(stamped, "image", email), area};
+}
+
 /** IFO, step 1: a photo of one item type on the trip (or an optional "other items" photo); replaceable until the receipt. */
 export async function uploadItemPhoto(fd: FormData) {
   const { user, trip } = await ownTrip(field(fd, "id"));
   const key = field(fd, "key");
   if (!(photoKeys(trip) as string[]).includes(key) && !isOtherKey(key)) go("/ifo-trip", { error: "Unknown item. Refresh the page." });
   if (trip.receipt) go("/ifo-trip", { error: "The receipt is already uploaded, so the item photos are locked." });
-  const skip = field(fd, "skipLocation") === "yes";
-  const location = skip ? null : parsePhotoLocation(field(fd, "lat"), field(fd, "lng"));
-  if (!skip && !location) return go("/ifo-trip", { error: "Location missing. Refresh and retry the photo upload." });
+  const location = parsePhotoLocation(field(fd, "lat"), field(fd, "lng"));
+  if (!location) return go("/ifo-trip", { error: "GPS coordinates are required. Allow location and retry." });
   const photo = fd.get("photo");
   if (!(photo instanceof File) || !photo.size) go("/ifo-trip", { error: "Choose or take the photo first." });
   let saved;
   try {
-    saved = await saveOneFile(photo as File, "image", user.email ?? "");
+    saved = await saveStampedPhoto(fd, photo as File, location, user.email ?? "");
   } catch (e) {
     return go("/ifo-trip", { error: (e as Error).message });
   }
-  const ok = await setItemPhoto(trip, key, { location, url: saved.url, name: saved.name, at: istTimestamp() });
+  const ok = await setItemPhoto(trip, key, { location: {...location, area:saved.area}, url: saved.url, name: saved.name, at: istTimestamp() });
   revalidatePath("/ifo-trip");
-  go("/ifo-trip", ok ? { ok: location ? "Photo and location saved." : "Photo saved without location." } : { error: "The trip changed or photos are locked. Refresh before trying again." });
+  go("/ifo-trip", ok ? { ok: "Photo and location saved." } : { error: "The trip changed or photos are locked. Refresh before trying again." });
 }
 
 /** The PDFs picked in a receipt form (one or more), checked before any is stored. */
@@ -323,20 +341,20 @@ export async function checkIn(fd: FormData) {
   const step = field(fd, "step") as PhotoStep;
   if (!photoStepsOf(trip).includes(step) || nextStep(trip) !== step) go("/ifo-trip", { error: "Do the steps in order. Refresh the page." });
   const location = parsePhotoLocation(field(fd, "lat"), field(fd, "lng"));
-  if (!location) return go("/ifo-trip", { error: "Your location was not found. Allow location for this site, then try again." });
+  if (!location) return go("/ifo-trip", { error: "GPS coordinates are required. Allow location and retry." });
   const { lat, lng } = location;
   const photo = fd.get("photo");
   if (!(photo instanceof File) || !photo.size) go("/ifo-trip", { error: "Take a photo first." });
   let saved;
   try {
-    saved = await saveOneFile(photo as File, "image", user.email ?? "");
+    saved = await saveStampedPhoto(fd, photo as File, location, user.email ?? "");
   } catch (e) {
     return go("/ifo-trip", { error: (e as Error).message });
   }
 
   const here: [number, number] = [lat, lng];
   const now = Date.now();
-  const c: CheckIn = { at: istTimestamp(), lat, lng, photo: saved.url };
+  const c: CheckIn = { at: istTimestamp(), lat, lng, area:saved.area, photo: saved.url };
   const awayFrom = (p?: [number, number]) => (p ? Math.round(kmBetween(here, p) * 1000) : undefined);
   const etaRoad = async (target: [number, number] | undefined, what: string) => {
     if (!target) return;

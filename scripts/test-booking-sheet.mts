@@ -135,7 +135,8 @@ assert.equal(icForEmail("DA@ailabs.instawork.com"), "Damini A");
     ...sheetPicks(fo, ic, [], []), problems: [], reportLocal: "2099-01-01T09:00", foIds: [], icNames: [],
   });
   const namesOnly = preview("Sheet Officer", "Sheet IC");
-  assert.equal(uploadStatus(namesOnly), "ready");
+  assert.equal(uploadStatus(namesOnly), "need");
+  assert.equal(uploadStatus({ ...namesOnly, foConfirmed: true, foIds: ["picked"] }), "ready");
   assert.equal(uploadStatus({ ...namesOnly, reportLocal: "" }), "blocked");
   assert.equal(uploadStatus(preview("", "Sheet IC")), "need");
   assert.equal(uploadStatus(preview("Sheet Officer", "N/A")), "need");

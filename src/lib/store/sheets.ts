@@ -150,6 +150,7 @@ export class SheetsBackend implements TableBackend {
   }
 
   async commitQcIssue(events: Row[], items: Row[], issue: Row) {
+    if (issue.returnBatch) throw new Error("Issued rig pullback is not supported on Google Sheets.");
     // Resolve existing row positions first (including blank lines), then send
     // exactly one atomic Sheets request. Append events without reading history.
     const spreadsheetId = this.id;

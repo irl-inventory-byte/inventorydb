@@ -202,7 +202,7 @@ export default function ScanBox({
       {results.map(r => r.id && confirmIds.has(r.id) && r.state === "ok" && (
         <label key={`${hub}:${r.id}`} style={{display:"flex",alignItems:"center",gap:8,minHeight:44,overflowWrap:"anywhere"}}>
           <input type="checkbox" name="confirmReceipt" value={r.id} required />
-          I physically received {r.id} at {hubNames[hub ?? ""] ?? hub}. Record receipt and send to FO.
+          I physically received {r.id} at {hubNames[hub ?? ""] ?? hub}. Record receipt before sending to the FO or IFO.
         </label>
       ))}
       {results.length > 0 && (

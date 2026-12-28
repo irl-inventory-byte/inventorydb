@@ -9,7 +9,7 @@ mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-25T12:00:00+05:30')});
 const now = Date.now();
 const iso = minutes => new Date(now + minutes*60000).toISOString();
 const booking = {booking_id:'test',fo_id:'fo',fo_name:'Sample officer', rigs:'1',hub:'blr',report_at:iso(20),created_at:iso(-40),created_by_name:'Ops',note:'Business: Sample store',rig_ids:''};
-const data = {qc_tracker:[booking,{...booking,booking_id:'two',fo_name:'Scheduled officer',report_at:iso(5)}],hubs:[{hub_id:'blr',name:'Bangalore',city:'Bangalore'}],qc_checks:[{item_id:'IC-1',qc_status:'pass',recorded_at:iso(-60)}],items:[{item_id:'IC-1',item_type:'rig',status:'in_stock',current_hub:'blr'}]};
+const data = {people:[{person_id:'fo',name:'Sample officer',role:'fo'}],qc_tracker:[booking,{...booking,booking_id:'two',fo_name:'Scheduled officer',report_at:iso(5)}],hubs:[{hub_id:'blr',name:'Bangalore',city:'Bangalore'}],qc_checks:[{item_id:'IC-1',qc_status:'pass',recorded_at:iso(-60)}],items:[{item_id:'IC-1',item_type:'rig',status:'in_stock',current_hub:'blr'}]};
 const store = {
   forTypes:()=>store, list: async key => data[key] || [],
   getItemsByIds:async()=>new Map([['IC-1',data.items[0]]]),
@@ -20,7 +20,7 @@ const store = {
 };
 stub('../src/lib/store',{getStore:()=>store});
 let account={role:'admin',name:'Desk',email:'first@example.test'};
-stub('../src/lib/authz',{requireRole:async (...roles)=>{assert(roles.includes('admin'));return account;}});
+stub('../src/lib/authz',{requireRole:async (...roles)=>{assert(roles.includes('admin'));if(account.role==='qc' && !roles.includes('qc')) throw Error('denied');return account;}});
 stub('../src/app/handover/actions',{});
 stub('../src/lib/receipt-archive',{});
 stub('next/navigation',{redirect:path=>{throw Error(decodeURIComponent(path.replaceAll('+',' ')));}});
@@ -33,7 +33,7 @@ const find = (n,name) => Array.isArray(n) ? n.map(m=>find(m,name)).find(Boolean)
 async function view(view, q='', ticket='', filters={}) {
   const tree = await page({searchParams:Promise.resolve({view,q,ticket,...filters})});
   const part = find(tree, view==='qc'?'QcView':'ImView');
-  return render(await part.type(part.props));
+  return render(find(tree,'ReportingAlert'))+render(await part.type(part.props));
 }
 const form = step => { const fd=new FormData();fd.set('id','test');fd.set('step',step);return fd; };
 function checkCollapsed(html, action) {
@@ -49,7 +49,7 @@ function checkCollapsed(html, action) {
     const guide = header.match(/<ol class="teamSteps"[^]*?<\/ol>/)?.[0];
     assert(guide);
     assert.deepEqual([...guide.matchAll(/<\/b>([^<]+)<\/li>/g)].map(m=>m[1]),
-      view==='qc' ? ['Prepare rigs','Mark ready'] : ['FO report','Asset handover','Asset issued','FO clear out']);
+      view==='qc' ? ['Enter IC numbers','Start preparation'] : ['FO report','Asset handover','Asset issued','FO clear out']);
     assert(!find(queue,'ReassignRig'));
     const reminder=find(queue,'ReportingAlert');
     assert.equal(reminder.props.team,view);
@@ -59,6 +59,54 @@ function checkCollapsed(html, action) {
     assert.match(render(review),/Reassign rig/);
     assert(!find(review,'TicketQueue'));
   }
+  // Reassignment affects the original visit, not every booking for its FO.
+  const savedRows=data.qc_tracker;
+  const {allocationVersion}=require("../src/lib/qc-cycle");
+  const fresh={...booking,rigs:'2'};
+  data.qc_tracker=[fresh];
+  const quick=form('');quick.set('from','qc');quick.set('ready','1');quick.set('qcVersion',allocationVersion(fresh));
+  quick.set('rig','1');
+  assert((await saveTicket('prepareBooking',quick)).failed);
+  quick.append('rig','1');assert((await saveTicket('prepareBooking',quick)).failed);
+  assert.equal(data.qc_tracker[0],fresh);
+  data.qc_tracker=[{...booking}];
+  quick.set('rig','1');assert((await saveTicket('prepareBooking',quick)).failed);
+  quick.set('qcVersion',allocationVersion(booking));
+  const prepared=await saveTicket('prepareBooking',quick);
+  assert(!prepared.failed && /are ready/.test(prepared.message));
+  const immediate=data.qc_tracker[0];
+  assert.equal(immediate.rig_ids,'IC-1');assert(immediate.prep_at && immediate.prep_at===immediate.ready_at && !immediate.issued_at);
+  assert((await saveTicket('prepareBooking',quick)).failed);
+  assert.match(await view('qc'),/Prepared rigs \(1\)/);
+  console.log('QC one-step preparation, missing or duplicate ICs, stale and repeated submit passed');
+  const originalVisit={...booking,prep_at:iso(-5),rig_ids:'IC-1',ready_at:iso(-3)};
+  const destination={...booking,booking_id:'dest',fo_id:'new',fo_name:'New officer',reported_at:iso(-2),rigs:'2'};
+  data.qc_tracker=[originalVisit,destination,{...booking,booking_id:'same-fo',reported_at:iso(-3)}];
+  const {reassignRig}=require('../src/app/qc-tracker/actions');
+  const alertMove=form('');
+  for(const [k,v] of Object.entries({from:'test',to:'dest',view:'qc',rig:'IC-1',confirm:'yes',
+    sourceVersion:allocationVersion(originalVisit),targetVersion:allocationVersion(destination)}))alertMove.set(k,v);
+  assert.match(await view('qc'),/Reassign rig IC-1/);
+  await assert.rejects(reassignRig(alertMove),/reassigned to New officer/);
+  assert.equal(data.qc_tracker[1].rig_ids,'IC-1');
+  for(const team of ['qc','im'])assert.doesNotMatch(await view(team),/Replacement needed/);
+  await assert.rejects(imStep(form('reported')),/reported at/);
+  for(const team of ['qc','im']) {
+    const shown=await view(team);
+    assert.match(shown,/Replacement needed · Sample officer has reported/);
+    assert.match(shown,/IC-1 moved to New officer/);
+    assert.match(shown,/href="#replacement-test"/);
+    assert.equal(shown.match(/>Open ticket</g)?.length,1);
+    assert.match(await view(team,'unmatched'),new RegExp(`view=${team}#replacement-test`));
+    if(team==='qc')assert.match(shown,/Assign replacement/);
+  }
+  const waitingVisit=data.qc_tracker[0];
+  for(const patch of [{rig_ids:'IC-55'},{cancel_at:now},{leave_at:now},{issued_at:now}]){
+    data.qc_tracker[0]={...waitingVisit,...patch};
+    for(const team of ['qc','im'])assert.doesNotMatch(await view(team),/Replacement needed/);
+  }
+  data.qc_tracker=savedRows;
+  console.log('QC and IM replacement notices, reporting trigger, exact visit and clearing passed');
   const im = await view('im');
   assert.match(im,/Reporting date \(IST\)/);
   assert.match(im,/Prep team/);
@@ -115,10 +163,12 @@ function checkCollapsed(html, action) {
   assert(inventory.split("<b>Pune</b>")[1].split("</tr>")[0].endsWith("<td>1</td>"));
   data.hubs.pop();data.items.length=1;data.qc_checks.length=1;data.qc_tracker.pop();
   const prepPopup=qc.match(/<dialog[^>]+aria-label="Prepare rigs for Sample officer"[^]*?<\/dialog>/)?.[0];
-  assert.match(prepPopup,/Sample store[^]*Bangalore[^]*Kit:[^]*Prepared [^]*IC-[^]*Update IC[^]*Mark ready[^]*Back to ticket/);
+  assert.match(prepPopup,/IC number 1[^]*IC-[^]*Cancel[^]*Start preparation/);
+  assert.doesNotMatch(prepPopup,/Sample store|Bangalore|Kit:|Update IC|Mark ready|Back to ticket/);
+  assert.equal(prepPopup.match(/<button/g).length,2);
   assert.equal(prepPopup.match(/name="rig"/g).length,1);
   assert.match(qc,/Continue preparation/);
-  checkCollapsed(qc,'Update IC');
+  checkCollapsed(qc,'Continue preparation');
   const order = ['Rigs in stock','Rigs by city','Show available rigs','To prepare, reported FOs first'].map(label => qc.indexOf(label));
   assert(order.every((index,i) => index >= 0 && (!i || index > order[i-1])));
   assert.doesNotMatch(im,/Show available rigs/);
@@ -201,10 +251,37 @@ function checkCollapsed(html, action) {
   data.qc_tracker[0]=original;
   assert(imReady.indexOf('Sample officer') < imReady.indexOf('Scheduled officer'));
   assert.match(imReady,/Priority · FO reported/);
+  data.people[0].name='Updated officer';
+  assert.match(await view('im'),/Confirm recipient/);
+  await assert.rejects(imStep(form('handover')),/Verify the recipient/);
+  assert(!data.qc_tracker[0].handover_owner);
+  const verify=form('verifyRecipient');
+  verify.set('previousFo','fo');verify.set('currentName','Updated officer');verify.set('fo','other');
+  await assert.rejects(imStep(verify),/unavailable/);
+  verify.set('fo','fo');
+  data.people[0].active='false';
+  await assert.rejects(imStep(verify),/current active/);
+  assert.match(await view('im'),/Ask an admin to check Manage people/);
+  assert.match(await view('im'),/Choose a different recipient/);
+  await assert.rejects(imStep(form('correctRecipient')),/handover\/send\?qcBooking=test/);
+  assert.equal(data.qc_tracker[0].fo_id,original.fo_id);
+  assert(!data.qc_tracker[0].issued_at);
+  data.qc_tracker[0]=original;
+  data.people[0].active='true';
+  await assert.rejects(imStep(verify),/Recipient verified/);
+  assert.equal(data.qc_tracker[0].fo_name,'Updated officer');
+  assert.equal(data.qc_tracker[0].rig_ids,original.rig_ids);
+  assert.match(await view('im'),/value="handover"/);
+  data.people[0].name=original.fo_name;
+  data.qc_tracker[0]=original;
   await assert.rejects(saveTicket('imStep',form('handover')),/handover\/send\?qcBooking=test/);
-  assert(!data.qc_tracker[0].hand_at && !data.qc_tracker[0].issued_at);
+  const startedAt=data.qc_tracker[0].hand_at;
+  assert(startedAt && !data.qc_tracker[0].issued_at);
+  mock.timers.setTime(now+35000);
   await assert.rejects(imStep(form('handover')),/handover\/send\?qcBooking=test/);
   const held=data.qc_tracker[0];
+  assert.equal(held.hand_at,startedAt);
+  mock.timers.setTime(now);
   assert.equal(held.handover_owner,account.email);
   assert.match(await view('im'),/Resume handover/);
   account={role:'im',email:'second@example.test',name:'Desk'};
@@ -214,7 +291,7 @@ function checkCollapsed(html, action) {
   assert.equal(data.qc_tracker[0],held);
   account={role:'im',email:'first@example.test',name:'Desk'};
   await assert.rejects(imStep(form('release')),/Handover released/);
-  assert(!data.qc_tracker[0].handover_owner && !data.qc_tracker[0].issued_at);
+  assert(!data.qc_tracker[0].handover_owner && !data.qc_tracker[0].issued_at && !data.qc_tracker[0].hand_at);
   data.qc_tracker[0]={...held,issued_at:iso(0),hand_at:iso(0),issued_by:'Desk',handover_owner:''};
   const result=await view('im','','test');
   const inClearOut = html => {
@@ -228,6 +305,7 @@ function checkCollapsed(html, action) {
   assert.match(dialog,/Sample officer/); assert.match(dialog,/IC-1/); assert.match(dialog,/FO clear out/);
   assert.doesNotMatch(dialog,/Scheduled officer|Retry receipt preparation/);
   data.qc_tracker[0].issue_batch='b-test';
+  account.role='qc';assert.match(await view('qc'),/Confirm return and reopen/);account.role='im';
   const issued=await view('im','','test',{ok:'The receipt could not be scheduled.'});
   assert.match(issued,/<dialog[^]*receipt could not be scheduled[^]*FO clear out[^]*<\/dialog>/);
   assert.doesNotMatch(issued,/Retry receipt preparation|If scheduling failed/);
@@ -242,6 +320,7 @@ function checkCollapsed(html, action) {
     account.role=role;
     const exit=form('exit');
     exit.set('from',role==='ic'?'ops':role);
+    if(role==='qc') { await assert.rejects(saveTicket('imStep',exit),/denied/); continue; }
     assert.match((await saveTicket('imStep',exit)).message,/must confirm assets handover/);
     if(role!=='im') assert((await saveTicket('imStep',confirm)).failed);
     assert.equal(data.qc_tracker[0],issuedTicket);
@@ -263,8 +342,25 @@ function checkCollapsed(html, action) {
   const updatedDialog=(await view('im','','test')).match(/<dialog[\s\S]*?<\/dialog>/)?.[0];
   assert.match(updatedDialog,/Assets handover confirmed: <b>Desk<\/b>[^]*value="exit"/);
   assert.doesNotMatch(updatedDialog,/value="confirm_handover"/);
+  account.role='qc';
+  const preparedQc=await view('qc');
+  assert.match(preparedQc,/Sample officer/);
+  assert.match(preparedQc,/<input (?=[^>]*required)[^>]*name="physicalReturn"/);
+  const pull = form('return');pull.set('physicalReturn','yes');pull.set('reason','Replace rig');
+  pull.set('returnVersion',require('../src/lib/qc-cycle').returnVersion(confirmed));
+  assert.doesNotMatch(preparedQc,/value="exit"|>FO clear out<\/button>/);
+  for(const from of ['qc','im','ops']) {
+    const exit=form('exit');exit.set('from',from);
+    await assert.rejects(saveTicket('imStep',exit),/denied/);
+    assert(!data.qc_tracker[0].exit_at);
+  }
+  account.role='im';
   assert(!(await saveTicket('imStep',form('exit'))).failed);
   assert(data.qc_tracker[0].exit_at);
+  account.role='qc';
+  assert.doesNotMatch(await view('qc'),/Confirm return and reopen/);
+  assert.match((await saveTicket('pullBack',pull)).message,/closed/);
+  account.role='im';
   assert.match(await view('im'),/id="im-clear-out"[^]*FO clear out \(0\)[^]*id="im-completed"[^]*id="im-test"/);
   assert((await saveTicket('imStep',confirm)).failed);
   assert.doesNotMatch(await view('im','','two'),/<dialog/);
@@ -279,6 +375,32 @@ function checkCollapsed(html, action) {
   };
   const completedTicket={...confirmed,exit_at:iso(0)};
   const savedBookings=data.qc_tracker;
+  data.qc_tracker=[{...confirmed, hand_at:iso(-12), issued_at:iso(-7), confirmed_at:iso(-2)}];
+  const timeline=await opsHtml();
+  const stages=[...timeline.matchAll(/class="stepLabel">([^<]+)<\/span><span class="stepTime">([^]*?)<\/span>/g)];
+  assert.deepEqual(stages.map(s=>s[1]),['Booked','QC prepare','Ready','FO reported','Asset handover - start','Asset issue','Asset handover - complete','Clear out']);
+  assert.match(stages[4][2],/11:48:00/);
+  assert.match(stages[5][2],/11:53:00/);
+  assert.match(stages[6][2],/11:58:00/);
+  data.qc_tracker=[held];
+  assert.match(await opsHtml(),/Asset issue<\/span><span class="stepTime">—/);
+  account.role='ic';
+  data.qc_tracker=[{...booking}];
+  assert.match(await opsHtml(),/<summary>Edit<\/summary>/);
+  const staleEdit=form('');
+  for(const state of [{prep_at:iso(-1)},{rig_ids:'IC-1'},{ready_at:iso(-1)}]) {
+    data.qc_tracker=[{...booking,...state}];
+    const locked=await opsHtml();
+    assert.doesNotMatch(locked,/<summary>Edit<\/summary>/);
+    assert.match(locked,/Cancel booking/);
+    await assert.rejects(require('../src/app/qc-tracker/actions').editBooking(staleEdit),/Preparation has started/);
+    assert.deepEqual(data.qc_tracker,[{...booking,...state}]);
+  }
+  data.qc_tracker=[{...booking,rigs:'0',ready_at:iso(-1)}];
+  assert.match(await opsHtml(),/<summary>Edit<\/summary>/);
+  account.role='admin';
+  data.qc_tracker=[{...booking,prep_at:iso(-1)}];
+  assert.match(await opsHtml(),/<summary>Edit<\/summary>/);
   data.qc_tracker=[
     {...booking,fo_name:'Tomorrow booking',report_at:iso(1440)},
     {...confirmed,booking_id:'older',fo_name:'Awaiting clear out',report_at:iso(-14400)},

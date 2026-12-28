@@ -19,7 +19,7 @@ export async function verifyPhoto(id: string, key: string, url: string, expected
     const trip = await getTrip(id);
     if (!trip || trip.cancel_at) return stale;
     const role = await reviewRole(user, trip);
-    if (!role || role !== expectedRole) return 'You cannot approve this photo.';
+    if (!role || (role === 'finalOwner' ? 'owner' : role) !== expectedRole) return 'You cannot approve this photo.';
     const current = checkin ? trip.checkins[key as PhotoStep]?.photo : trip.photos[key]?.url;
     if (url !== current) return stale;
     const email = user.email.trim().toLowerCase();

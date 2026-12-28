@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 const { window } = new JSDOM('<main></main>');
 const { document } = window;
+window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
 Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 require.extensions['.css'] = m => { m.exports = { bulkRow: 'bulkRow' }; };
 require.cache[require.resolve('../src/app/handover/send/ticket-time')] = { exports: {} };
@@ -250,6 +251,13 @@ test('single booking requires a selected FO even after clearing', t => {
   assert.equal(form.checkValidity(), false);
 });
 
+async function submitReviewed(form) {
+  await act(async () => form.requestSubmit());
+  const modal = form.querySelector('dialog[open]');
+  assert.ok(modal);
+  await act(async () => modal.querySelector('button:last-child').click());
+}
+
 function useWindowFormData(t) {
   const nativeFormData = globalThis.FormData;
   globalThis.FormData = window.FormData;
@@ -293,7 +301,7 @@ test('removing a failed booking keeps errors with their FOs and leaves a fresh r
   const alpha = ['Alpha', 'Not created: Submitted row 1: Unknown FO'];
   const charlie = ['Charlie', 'Not created: Submitted row 3: Booking already open'];
   const echo = ['Echo', 'Not created: Submitted row 5: Invalid location'];
-  await act(async () => form.requestSubmit());
+  await submitReviewed(form);
   check(alpha, charlie, echo);
   act(() => form.querySelector('[aria-label="Remove row 2"]').click());
   check(alpha, echo);
@@ -305,8 +313,8 @@ function mountBulkSave(t, saveGate) {
   const stub = (path, exports) => { require.cache[require.resolve(path)] = { exports }; };
   const { KIT_PER_RIG } = require('../src/lib/qc-tracker');
   const data = {
-    people: [{ person_id: 'a', name: 'Alpha', role: 'fo' }],
-    hubs: [{ hub_id: 'h' }],
+    people: [{ person_id: 'a', name: 'Alpha', role: 'fo', hub:'h' }],
+    hubs: [{ hub_id: 'h', name:'Hub' }],
     qc_tracker: [],
   };
   const store = {
@@ -325,7 +333,8 @@ function mountBulkSave(t, saveGate) {
   const { createBulkBookings } = require('../src/app/qc-tracker/actions');
   const submissions = [];
   const action = async fd => {
-    submissions.push(Object.fromEntries(fd));
+    assert.equal(fd.get('review:a'), 'Alpha (Hub) — Email missing');
+    submissions.push(Object.fromEntries([...fd].filter(([k]) => !k.startsWith('review:'))));
     if (saveGate) await saveGate;
     try {
       return await createBulkBookings(fd);
@@ -336,7 +345,7 @@ function mountBulkSave(t, saveGate) {
   };
   useWindowFormData(t);
   const form = mount(t, h(BookingNow.Provider, { value: Date.now() },
-    h(BulkBooking, { fos, hubs: [{ id: 'h', name: 'Hub' }], kit: KIT_PER_RIG, action })));
+    h(BulkBooking, { fos:[{id:'a',label:'Alpha (Hub) — Email missing'}], hubs: [{ id: 'h', name: 'Hub' }], kit: KIT_PER_RIG, action })));
   function fill(i, business) {
     const row = form.querySelectorAll('.bulkRow')[i];
     const picker = row.querySelector('[role=combobox]');
@@ -364,7 +373,7 @@ test('an understated row count keeps every booking editable and a corrected retr
   const original = values();
   assert.equal(original.rows, '3');
   form.elements.rows.value = '2';
-  await act(async () => form.requestSubmit());
+  await submitReviewed(form);
   assert.deepEqual(submissions, [{ ...original, rows: '2' }]);
   assert.equal(save.redirect, undefined);
   assert.deepEqual(data.qc_tracker, []);
@@ -380,7 +389,7 @@ test('an understated row count keeps every booking editable and a corrected retr
     enter(note, `gate ${i}`);
   });
   const retry = { ...original, note_0: 'gate 0', note_1: 'gate 1', note_2: 'gate 2' };
-  await act(async () => form.requestSubmit());
+  await submitReviewed(form);
   assert.equal(submissions.length, 2);
   assert.deepEqual(submissions[1], retry);
   assert.match(save.redirect, /ok=Created\+3\+of\+3\+bookings/);
@@ -399,7 +408,7 @@ test('slow mixed bulk save ignores repeated submits, keeps the rejected visit af
   enter(form.elements.kit_pb_2, '7');
   enter(form.elements.note_2, 'side door');
   const submit = () => [...form.querySelectorAll('button')].find(b => b.type === 'submit');
-  await act(async () => form.requestSubmit());
+  await submitReviewed(form);
   assert.equal(submissions.length, 1);
   assert.equal(submit().textContent, 'Creating…');
   assert.equal(submit().disabled, true);
@@ -422,7 +431,7 @@ test('slow mixed bulk save ignores repeated submits, keeps the rejected visit af
   assert.equal(form.querySelectorAll('.bulkRow').length, 1);
   const row = form.querySelector('.bulkRow');
   assert.match(row.parentElement.querySelector('[role=alert]').textContent, /Submitted row 3: Alpha already has an open booking/);
-  assert.equal(row.querySelector('[role=combobox]').value, 'Alpha');
+  assert.equal(row.querySelector('[role=combobox]').value, 'Alpha (Hub) — Email missing');
   const retry = Object.fromEntries(new window.FormData(form));
   assert.equal(retry.rows, '1');
   assert.equal(form.querySelector("[role=status]").textContent, "1 of 50 rows");
@@ -430,10 +439,81 @@ test('slow mixed bulk save ignores repeated submits, keeps the rejected visit af
     if (key.endsWith('_2')) assert.equal(retry[key.replace(/_2$/, '_0')], value, key);
   }
   enter(form.elements.business_0, 'Station');
-  await act(async () => form.requestSubmit());
+  await submitReviewed(form);
   assert.equal(submissions.length, 2);
   assert.deepEqual(submissions[1], { ...retry, business_0: 'Station' });
   assert.match(save.redirect, /ok=Created\+1\+of\+1\+booking/);
   assert.equal(data.qc_tracker.length, 2);
   assert.match(data.qc_tracker[1].note, /Station.*side door/);
+});
+
+const { BookingOfficer, SingleBooking } = require('../src/app/qc-tracker/BookingReview');
+const roster = ['Pune','Kolhapur'].map((city,i) => ({id:String(i),city:city.toLowerCase(),label:`Sam (${city}) — sam${i}@example.test`,email:`sam${i}@example.test`,phone:`12345${i}`}));
+const locations = roster.map(f => ({id:f.id,city:f.city,name:f.city}));
+test('city change clears old selection and single review can be dismissed without saving', async t => {
+  useWindowFormData(t);
+  const saved=[];
+  const form=mount(t,h(SingleBooking,{fos:roster,action:async fd => saved.push(fd)},h(BookingOfficer,{fos:roster,hubs:locations})));
+  const change = city => act(()=>{ form.elements.hub.value=city;form.elements.hub.dispatchEvent(new window.Event('change',{bubbles:true})); });
+  change('0');
+  const input=form.querySelector('[role=combobox]');
+  enter(input,'Sam');
+  const options=form.querySelectorAll('[role=option]');
+  assert.equal(options.length,1);
+  assert.match(options[0].textContent,/Sam \(Pune\)Email: sam0@example.testMobile: 123450/);
+  pick(input);
+  change('1');
+  assert.equal(input.value,'');assert.equal(form.elements.fo.value,'');
+  assert(!form.textContent.includes(roster[0].phone));
+  enter(input,roster[1].phone);pick(input);
+  assert.equal(input.value,'Sam (Kolhapur)');
+  assert(form.textContent.includes(`Email: ${roster[1].email}`));
+  assert(form.textContent.includes(`Mobile: ${roster[1].phone}`));
+  await act(async()=>form.requestSubmit());
+  const dialog=()=>document.querySelector('dialog[open]');
+  assert(dialog().textContent.includes(roster[1].label));
+  assert(dialog().textContent.includes(`Mobile: ${roster[1].phone}`));
+  act(()=>dialog().querySelector('button').click());
+  assert.equal(saved.length,0);assert.equal(input.value,'Sam (Kolhapur)');
+  await act(async()=>form.requestSubmit());
+  await act(async()=>dialog().querySelector('button:last-child').click());
+  assert.equal(saved.length,1);assert.equal(saved[0].get('review:1'),roster[1].label);
+});
+
+test('sheet single and all-ready review show only the submitted FO visits before saving', async t=>{
+  useWindowFormData(t);
+  const Upload = require('../src/app/qc-tracker/UploadBooking').default;
+  const rows=roster.map((fo,i)=>({key:fo.id,line:i+2,business:`Shop ${i}`,hubId:fo.id,city:fo.city,cityKey:fo.city,location:'Area',rigs:1,
+    businessLocal:'2099-01-01T11:00',reportLocal:'2099-01-01T08:00',problems:[],foIds:[fo.id],foOptions:[{value:fo.id,label:'Sam'}],icNames:['Ops'],icOptions:[{label:'Ops',value:'Ops'}]}));
+  const saves=[];
+  mount(t,h(Upload,{fos:roster,hubs:[],kit:[{key:'pb',perRig:2}],tomorrow:'2099-01-01',preview:async()=>({rows}),book:async fd=>{saves.push(fd);return {booked:['0','1'],failed:[],message:'Booked'};}}));
+  const input=document.querySelector('input[type=file]');
+  Object.defineProperty(input,'files',{value:[new window.File(['test'],'test.csv')]});
+  await act(async()=>input.dispatchEvent(new window.Event('change',{bubbles:true})));
+  const click = async button=>act(async()=>button.click());
+  const dialog=()=>document.querySelector('dialog[open]');
+  const rigs=document.querySelector('[aria-label="Rigs for Shop 0, row 2"]');
+  for(const value of ['', '-1', '2.5', '21']) {
+    enter(rigs,value);
+    assert.equal(rigs.getAttribute('aria-invalid'),'true');
+    assert(!document.querySelector('[aria-label="Book Shop 0, row 2"]'));
+  }
+  enter(rigs,'0');
+  assert.equal(rigs.getAttribute('aria-invalid'),'false');
+  enter(rigs,'3');
+  assert.match(rigs.closest('tr').textContent,/Power bank 6/);
+  await click(document.querySelector('[aria-label="Book Shop 0, row 2"]'));
+  assert.match(dialog().textContent,/Shop 0 · 3 rigs/);
+  assert(dialog().textContent.includes(roster[0].email));assert(!dialog().textContent.includes(roster[1].email));
+  await click(dialog().querySelector('button'));
+  await click([...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('Book all Ready')));
+  assert.equal(saves.length,0);
+  for(const f of roster) {
+    assert(dialog().textContent.includes(f.label));
+    assert(dialog().textContent.includes(`Mobile: ${f.phone}`));
+  }
+  await click(dialog().querySelector('button:last-child'));
+  assert.equal(saves.length,1);
+  assert.deepEqual(JSON.parse(saves[0].get('rows')).map(r=>r.rigs),[3,1]);
+  for(const f of roster)assert.equal(saves[0].get('review:'+f.id),f.label);
 });

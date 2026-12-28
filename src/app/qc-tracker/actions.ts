@@ -3,7 +3,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { revalidatePath } from "next/cache";
 import { MAX_BULK_ROWS } from "./bulk-booking-limit";
-import { allocationVersion, canReassign } from "@/lib/qc-cycle";
+import { outgoingMove } from "@/lib/rig-replacement";
+import { returnIssuedRigs } from "@/lib/qc-return";
+import { canReturnIssued, returnVersion, allocationVersion, canReassign } from "@/lib/qc-cycle";
 import { currentAllocations, currentTicket, handoverOwner, handoverConflict, withBooking, withBookings, expired } from "@/lib/qc-cycle";
 import { redirect } from "next/navigation";
 import { displayName } from "@/lib/actors";
@@ -14,9 +16,9 @@ import { newId } from "@/lib/new-id";
 import {
   KIT_PER_RIG,
   MAX_KIT_COUNT,
-  MAX_RIGS_PER_BOOKING,
   QC_TRACKER_BOOK_ROLES,
-  QC_TRACKER_TEAM_ROLES,
+  preparationStarted,
+  QC_TRACKER_CLEAR_OUT_ROLES,
   QC_TRACKER_IM_ROLES,
   QC_TRACKER_QC_ROLES,
   fromLocalInput,
@@ -31,11 +33,13 @@ import {
   businessNote,
   duplicateVisit,
   isQcCity,
+  activeFieldPerson, matchesBookedOfficer,
 } from "@/lib/qc-tracker";
 import type { QcBooking } from "@/lib/schema";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
 import {
+  bookingCityKey,
   sheetPicks,
   MAX_SHEET_ROWS,
   PREP_AND_BUFFER_MIN,
@@ -50,10 +54,13 @@ import {
   readSheetRows,
   sameCity,
   splitRigs,
+  MAX_RIGS_PER_BOOKING,
+  validRigTotal,
   type BookResult,
   type PreviewResult,
   type PreviewRow,
 } from "@/lib/booking-sheet";
+import { bookingFo, cityOfHub, cityRoster } from "./booking-roster";
 import { parseTable } from "@/lib/csv";
 import { readHubSheet, parseLatLng } from "@/lib/hub-sheet";
 import { locate, mapLimit, placeOf, roadTimes, type Place } from "@/lib/route-time";
@@ -148,13 +155,19 @@ function futureTime(fail: Fail, label: string, v: string, kept?: string) {
   if (Date.parse(v) <= Date.now()) fail(`${label} must be later than the current time.`);
 }
 
-async function bookingFields(fd: FormData, view: string, was?: QcBooking, fail: Fail = (error) => back(view, { error }), sheetName = "") {
+async function bookingFields(fd: FormData, view: string, was?: QcBooking, fail: Fail = (error) => back(view, { error }), review = fd) {
   const store = getStore();
   const [people, hubs] = await Promise.all([store.list("people"), store.list("hubs")]);
-  const fo = sheetName ? { person_id: "", name: sheetName, mobile: "" } : people.find((p) => p.person_id === field(fd, "fo") && p.active !== "false" && (p.role === "fo" || p.role === "ifo"));
+  const fo = people.find((p) => p.person_id === field(fd, "fo") && p.active !== "false" && (p.role === "fo" || p.role === "ifo"));
   if (!fo) fail("Choose the FO. Not on the list? Add them in Manage people first.");
   const hub = hubs.find((h) => h.hub_id === field(fd, "hub") && h.active !== "false");
   if (!hub) fail("Choose the location.");
+  if (!was || was.fo_id !== fo!.person_id || was.hub !== hub!.hub_id) {
+    const current = bookingFo(fo!, hubs.find(h => h.hub_id === fo!.hub));
+    if (!current.city || current.city !== bookingCityKey(cityOfHub(hub))) fail("Select an active FO from the booking city.");
+    if (!was && review.get(`review:${current.id}`) !== current.label)
+      fail("FO details changed or were not confirmed. Refresh and check the name and email again.");
+  }
   const report_at = fromLocalInput(field(fd, "report_at"));
   if (!report_at) fail("Enter the FO reporting date and time (HH:mm).");
   futureTime(fail, "FO reporting time", report_at, was?.report_at);
@@ -196,7 +209,7 @@ function newRow(f: Fields, by: { email: string; name: string }): QcBooking {
   const now = istTimestamp();
   const empty = Object.fromEntries(
     ["rig_ids", "prep_at", "prep_by", "ready_at", "ready_by", "reported_at", "reported_by", "hand_at", "hand_by", "handover_owner", "handover_name", "issued_at",
-      "issued_by", "issue_batch", "confirmed_at", "confirmed_by", "exit_at", "exit_by", "leave_at", "leave_by", "cancel_at", "cancel_by", "cancel_reason",
+      "issued_by", "issue_batch", "returned_at", "confirmed_at", "confirmed_by", "exit_at", "exit_by", "leave_at", "leave_by", "cancel_at", "cancel_by", "cancel_reason",
       "edit_reason", "edit_at", "late_comment", "late_comment_at", "late_comment_by"].map((k) => [k, ""]),
   );
   return {
@@ -279,7 +292,7 @@ export async function createBulkBookings(fd: FormData) {
     for (const k of ["fo", "hub", "rigs", "report_at", "business", "note"]) one.set(k, field(fd, `${k}_${i}`));
     for (const k of KIT_PER_RIG) one.set(`kit_${k.key}`, field(fd, `kit_${k.key}_${i}`));
     try {
-      const f = await bookingFields(one, "ops", undefined, (error) => { throw new RowError(error); });
+      const f = await bookingFields(one, "ops", undefined, (error) => { throw new RowError(error); }, fd);
       if (duplicateVisit(all, f) || duplicateVisit(made, f)) throw new RowError(`${f.fo_name} already has an open booking for this business location and day`);
       made.push(newRow(f, by));
     } catch (e) {
@@ -304,7 +317,10 @@ export async function editBooking(fd: FormData) {
 async function editBookingLocked(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   const { b } = await loadBooking("fo", field(fd, "id"));
-  if (b.cancel_at || b.reported_at || b.leave_at) back("ops", { error: "This booking can't be edited any more: the FO has reported, or it was closed." });
+  if (user.role !== "admin" && preparationStarted(b)) {
+    back("ops", { error: "Preparation has started. Ops can no longer edit this booking." });
+  }
+  if (!isOpen(b) || b.reported_at) back("ops", { error: "This booking can't be edited any more: the FO has reported, or it was closed." });
   const reason = field(fd, "reason").slice(0, 300);
   const f = await bookingFields(fd, "ops", b);
   if (duplicateVisit((await getStore().list("qc_tracker")).map(row => currentTicket(row)), f, b.booking_id)) {
@@ -496,7 +512,10 @@ async function prepareBookingLocked(fd: FormData) {
   const { user, b, all, v } = await preparer(fd);
   const replace = field(fd, "replace") === "1";
   const reason = field(fd, "reason").slice(0, 300);
-  const markReady = replace || field(fd, "ready") === "1";
+  const quick = v === "qc" && !replace && fd.has("qcVersion");
+  if (quick && (user.viewOnly || b.handover_owner || field(fd,"qcVersion") !== allocationVersion(b)))
+    return back(v, {error:"The ticket changed. Close and reopen it before preparing the rigs."});
+  const markReady = quick || replace || field(fd, "ready") === "1";
   if (b.issue_batch) return back(v, {error: "This ticket already has an issue receipt."});
   if (replace) {
     if (!b.ready_at || field(fd, "previous") !== b.rig_ids || field(fd, "foId") !== b.fo_id || field(fd, "readyAt") !== b.ready_at)
@@ -506,7 +525,7 @@ async function prepareBookingLocked(fd: FormData) {
   }
   if (!isOpen(b) || b.hand_at) back(v, { error: "This booking is closed or the handover has started." });
   if (!needsQc(b)) back(v, { error: "This booking has no rigs, so it doesn't need preparing." });
-  if (!b.prep_at) back(v, { error: `Click "Prepare rigs" for ${b.fo_name} first.` });
+  if (!b.prep_at && !quick) back(v, { error: `Click "Prepare rigs" for ${b.fo_name} first.` });
   if (b.ready_at && !replace) back(v, { error: `${b.fo_name}'s rigs are already ready. To change them, pull them back first.` });
 
   const entered = fd.getAll("rig").map((value) => String(value).trim()).filter(Boolean);
@@ -607,11 +626,14 @@ export async function reassignRig(fd: FormData) {
       ...row, updated_at:at, edit_at:at, edit_count:String((Number(row.edit_count)||0)+1),
       edit_reason:reason, ready_at:"", ready_by:"", handover_owner:"", handover_name:"",
     });
+    // A partial incoming transfer must not hide a previous outgoing shortage.
+    const outstanding = next.length < Number(b.rigs) ? outgoingMove(b) : undefined;
     if (expired(a) || expired(b)) return fail("The reporting day ended. Refresh the tracker.");
     try {
       await store.upsert("qc_tracker",[
         {...edit(a),rig_ids:previous.filter(id=>id!==rig).join(";")},
-        {...edit(b),rig_ids:next.join(";"),prep_at:b.prep_at || at,prep_by:b.prep_by || actor,
+        {...edit(b),edit_reason:outstanding ? `${reason}\n${outstanding.audit}` : reason,
+          rig_ids:next.join(";"),prep_at:b.prep_at || at,prep_by:b.prep_by || actor,
           ready_at:ready ? at : "",ready_by:ready ? actor : ""},
       ]);
     } catch {
@@ -630,11 +652,33 @@ export async function pullBack(fd: FormData) {
 
 async function pullBackLocked(fd: FormData) {
   const { user, b, v } = await preparer(fd);
-  if (!isOpen(b) || b.issue_batch || b.hand_at) back(v, { error: "This booking is closed or the handover has started." });
-  const reason = field(fd, "reason").slice(0, 300);
-  if (!reason) back(v, { error: "Give a reason for pulling the rigs back." });
+  if (user.viewOnly || b.exit_at || b.cancel_at || b.leave_at)
+    return back(v, {error:"This booking is closed. Pullback is not allowed after FO clear out."});
+  const reason = field(fd, "reason");
+  if (!reason || reason.length > 300) return back(v, {error:"Give a reason for pulling the rigs back (up to 300 characters)."});
+  if (b.issued_at || b.issue_batch || fd.has("returnVersion") || fd.has("physicalReturn")) {
+    if (v !== "qc" || !QC_TRACKER_QC_ROLES.includes(user.role) || !canReturnIssued(b) ||
+        field(fd, "returnVersion") !== returnVersion(b))
+      return back(v, {error:"This checkout changed or was already pulled back. Refresh the ticket."});
+    if (field(fd,"physicalReturn") !== "yes") return back(v, {error:"Confirm physical return of every issued rig."});
+    const id = user.personId || (user.role === "admin" ? user.email : "");
+    if (!id || !user.email) return back(v, {error:"Use a linked QC account to receive these rigs."});
+    let error;
+    try {
+      error = await returnIssuedRigs(getStore(), b, {id, name:await whoIs(user), email:user.email}, reason);
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === "Issued rig pullback is not supported on Google Sheets.")
+        return back(v, {error:cause.message});
+      console.error("QC return failed", cause);
+      return back(v, {error:"Could not confirm the return. Refresh and check the ticket and rig custody before retrying."});
+    }
+    if (error) return back(v, {error});
+    revalidatePath(PAGE);
+    return back(v, {ok:`${rigList(b).join(", ")} returned to QC for reinspection. Preparation reopened for ${b.fo_name}.`});
+  }
+  if (!isOpen(b) || !b.rig_ids) return back(v, {error:"No prepared rigs to pull back."});
   await save(b, v, {
-    rig_ids: "", prep_at: "", prep_by: "", ready_at: "", ready_by: "", handover_owner: "", handover_name: "",
+    rig_ids: "", prep_at: "", prep_by: "", ready_at: "", ready_by: "", hand_at: "", hand_by: "", handover_owner: "", handover_name: "",
     edit_reason: `Rigs pulled back (${rigList(b).join(", ")}) by ${await whoIs(user)}: ${reason}`,
     edit_at: istTimestamp(),
   });
@@ -649,10 +693,10 @@ export async function imStep(fd: FormData) {
 
 async function imStepLocked(fd: FormData) {
   const step = field(fd, "step");
-  // FO clear out: anyone on the tracker (Ops, QC, IM, admin) may record it; every other step is the IM's.
-  const user = await requireRole(...(step === "exit" ? QC_TRACKER_TEAM_ROLES : QC_TRACKER_IM_ROLES));
+  // Clear out is restricted independently of the tab that submitted the form.
+  const user = await requireRole(...(step === "exit" ? QC_TRACKER_CLEAR_OUT_ROLES : QC_TRACKER_IM_ROLES));
   const from = field(fd, "from");
-  const view = step === "exit" && ["ops", "qc", "im"].includes(from) ? from : "im";
+  const view = step === "exit" && from === "ops" ? "ops" : "im";
   const { b } = await loadBooking(view, field(fd, "id"));
   if (b.cancel_at) back(view, { error: "This booking was cancelled." });
   if (step !== "reported" && !b.ready_at) back(view, { error: "The rigs are not marked ready yet. Set them aside and mark ready first." });
@@ -681,14 +725,34 @@ async function imStepLocked(fd: FormData) {
   if (step === "release") {
     if (!isOpen(b) || !b.handover_owner || (b.handover_owner !== handoverOwner(user) && user.role !== "admin"))
       return back("im", { error: "Only the assigned IM or an admin can release an open handover." });
-    await save(b, view, { handover_owner: "", handover_name: "" });
+    await save(b, view, { handover_owner: "", handover_name: "", hand_at: "", hand_by: "" });
     return back("im", { ok: `Handover released for ${b.fo_name}. No assets issued.` });
   }
-  if (step === "handover") {
-    if (!b.fo_id) return back("im", { error: "Verify the reporting FO first." });
+  if (step === "verifyRecipient") {
+    if (user.viewOnly || !isOpen(b) || !b.reported_at || b.issue_batch || handoverConflict(b, handoverOwner(user)) ||
+        field(fd, "previousFo") !== b.fo_id || (b.fo_id && field(fd, "fo") !== b.fo_id)) {
+      return back("im", { error: "Ticket changed or unavailable. Refresh before verifying the recipient." });
+    }
+    const person = (await getStore().list("people")).find(p => p.person_id === field(fd, "fo"));
+    if (!person || !activeFieldPerson(person) || matchesBookedOfficer(b, person) ||
+        (b.fo_id && field(fd, "currentName") !== person.name.trim())) {
+      return back("im", { error: "Check the current active FO or IFO before confirming." });
+    }
+    const linked = { fo_id: person.person_id, fo_name: person.name, fo_phone: person.mobile ?? "" };
+    if (!b.fo_id && duplicateVisit((await getStore().list("qc_tracker")).map(row => currentTicket(row)), { ...b, ...linked }, b.booking_id))
+      return back("im", { error: "This FO already has an open booking for this business visit." });
+    await save(b, view, { ...linked, edit_at: now, edit_reason: `Recipient verified by ${name}: ${b.fo_name} → ${person.name}` });
+    return back("im", { ok: `Recipient verified: ${person.name}. Open Assets handover to continue.` });
+  }
+  if (step === "handover" || step === "correctRecipient") {
+    const correct = step === "correctRecipient";
+    if (correct && (user.viewOnly || !needsQc(b) || !b.fo_id || b.issue_batch))
+      return back("im", {error:"This ticket cannot be corrected here."});
     if (!b.reported_at) back("im", { error: "Record FO reported first." });
     if (!b.ready_at) back("im", { error: "The rigs are not marked ready yet." });
-    if (!isOpen(b) || b.hand_at) back("im", { error: `Handover was already started by ${b.hand_by || "someone else"}.` });
+    if (!isOpen(b) || b.issue_batch) back("im", { error: `Handover was already started by ${b.hand_by || "someone else"}.` });
+    if (!correct && !(await getStore().list("people")).some(p => matchesBookedOfficer(b, p)))
+      return back("im", { error: "Verify the recipient on this ticket before handover." });
     if (!needsQc(b)) {
       // No rigs to send: nothing goes through the Send window, so the handover also completes the issue.
       await save(b, view, { hand_at: now, hand_by: name, issued_at: now, issued_by: name, issue_batch: "" });
@@ -699,7 +763,9 @@ async function imStepLocked(fd: FormData) {
     const conflict = handoverConflict(b, owner);
     if (conflict) return back("im", { error: conflict });
     // Keep the reservation through Back and validation errors. Do not stamp completion.
-    if (!b.handover_owner) await save(b, view, { handover_owner: owner, handover_name: name });
+    if (!b.handover_owner || !b.hand_at) {
+      await save(b, view, { handover_owner: owner, handover_name: name, hand_at: now, hand_by: name });
+    }
     // The rigs are sent in the normal Send window; that send marks the booking "Assets issued" by itself.
     redirect(`/handover/send?${new URLSearchParams({ qcBooking: b.booking_id })}`);
   }
@@ -816,11 +882,11 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
     if (!r.business) problems.push("Business name is empty");
     if (!hub) problems.push(r.city ? `No active hub for city "${r.city}"` : "City is empty");
     const rigs = Number(r.rigsRaw || "0");
-    if (!Number.isInteger(rigs) || rigs < 0) problems.push(`Rigs "${r.rigsRaw}" is not a whole number`);
+
     const startMin = parseClock(r.startRaw);
     if (startMin === undefined) problems.push(r.startRaw ? `Can't read business start time "${r.startRaw}"` : "Business start time is empty");
     const rowDay = parseDay(r.dateRaw) ?? day;
-    const { foOptions, icOptions } = sheetPicks(r.fo, r.ic, fos, ics);
+    const { foOptions, icOptions } = sheetPicks(r.fo, r.ic, cityRoster(fos, hubs, hub?.hub_id ?? ""), ics);
     const place = places[i];
 
     rows.push({
@@ -829,11 +895,13 @@ export async function previewBookingSheet(fd: FormData): Promise<PreviewResult> 
       business: r.business,
       city: r.city,
       hubId: hub?.hub_id ?? "",
+      cityKey: bookingCityKey(cityOfHub(hub)),
       hubName: hub?.name ?? "",
       location: r.location,
       mapPoint: place && "latLng" in place ? place.latLng : undefined,
       mapError: !r.location ? "Location missing in sheet" : !place ? "Could not read this Maps link" : undefined,
-      rigs: Number.isInteger(rigs) && rigs >= 0 ? rigs : 0,
+      rigs: Number.isSafeInteger(rigs) && rigs >= 0 ? rigs : 0,
+      ...(!Number.isSafeInteger(rigs) || rigs < 0 ? { rigInput: r.rigsRaw } : {}),
       businessLocal: startMin === undefined ? "" : istLocal(istMs(rowDay, startMin)),
       reportLocal: "",
       foOptions, icOptions, sheetFo: r.fo, sheetIc: r.ic,
@@ -900,7 +968,7 @@ export async function bookSheetRows(fd: FormData): Promise<BookResult> {
     return { booked: [], failed: [], message: "Nothing to book. Upload the sheet again." };
   }
   const store = getStore();
-  const [all, people, users] = await Promise.all([store.list("qc_tracker").then(rows => rows.map(row => currentTicket(row))), store.list("people"), store.list("users")]);
+  const [all, people, users, hubs] = await Promise.all([store.list("qc_tracker").then(rows => rows.map(row => currentTicket(row))), store.list("people"), store.list("users"), store.list("hubs")]);
   const ics = icNames(people, users);
   const email = (user.email ?? "").toLowerCase();
   const eligibleFos = people.filter(p => (p.role === "fo" || p.role === "ifo") && p.active !== "false");
@@ -917,19 +985,22 @@ export async function bookSheetRows(fd: FormData): Promise<BookResult> {
           !Array.isArray(r.foIds) || !Array.isArray(r.icNames)) throw new RowError("Upload the sheet again to verify names");
       // Re-resolve the original cells on the server. A sheet name is a booking label,
       // never a recipient ID. Only a roster match or explicit selection links a person.
+      const localFos = cityRoster(eligibleFos, hubs, r.hubId);
       const { foOptions, icOptions } = sheetPicks(
         String(r.sheetFo ?? r.foOptions.map(p => p.label).join(",")),
-        String(r.sheetIc ?? r.icOptions.map(p => p.label).join(",")), eligibleFos, ics);
+        String(r.sheetIc ?? r.icOptions.map(p => p.label).join(",")), localFos, ics);
       const chosen = r.foConfirmed === true
         ? [...new Set(r.foIds.map(String))].map(value => ({ value, label: "" })) : foOptions;
       if (!chosen.length) throw new RowError("Choose at least one FO");
-      if (r.foConfirmed && chosen.some(p => !eligibleFos.some(f => f.person_id === p.value))) {
-        throw new RowError("Choose an active FO from the dropdown.");
+      if (chosen.length !== r.foIds.length || chosen.some((p, i) => !p.value || p.value !== r.foIds[i] || !localFos.some(f => f.person_id === p.value))) {
+        throw new RowError("Choose and confirm an active FO from this city.");
       }
       const icPicked = r.icConfirmed === true ? [...new Set(r.icNames.map(String))] : icOptions.map(p => p.value || p.label);
       if (r.icConfirmed && icPicked.some(name => !ics.includes(name))) throw new RowError("Choose an IC from the current Ops list.");
       if (!icPicked.length) throw new RowError("Choose at least one Ops in-charge");
-      const shares = splitRigs(Number(r.rigs) || 0, chosen.length);
+      if (!validRigTotal(r.rigs, chosen.length) || r.rigInput !== undefined)
+        throw new RowError(`Enter a whole rig count from 0 to ${MAX_RIGS_PER_BOOKING * chosen.length}.`);
+      const shares = splitRigs(r.rigs, chosen.length);
       const road = r.roadMin !== undefined ? ` · road ${r.roadMin} min${r.km !== undefined ? ` (${r.km} km)` : ""} + ${PREP_AND_BUFFER_MIN} min = ${durationText((r.roadMin ?? 0) + PREP_AND_BUFFER_MIN)}` : "";
       const hand = r.manualTime && r.roadMin === undefined ? " · reporting time typed by hand (address not on the map)" : "";
       const site = (r.mapPoint?.join(", ") || String(r.location ?? "")).trim().slice(0, 140);
@@ -945,7 +1016,7 @@ export async function bookSheetRows(fd: FormData): Promise<BookResult> {
         one.set("report_at", String(r.reportLocal ?? ""));
         one.set("business_at", String(r.businessLocal ?? ""));
         one.set("note", note);
-        const f = await bookingFields(one, "ops", undefined, (error) => { throw new RowError(error); }, choice.value ? "" : choice.label);
+        const f = await bookingFields(one, "ops", undefined, (error) => { throw new RowError(error); }, fd);
         if (duplicateVisit(all, f) || duplicateVisit(made, f) || duplicateVisit(rowMade, f)) {
           throw new RowError(`${f.fo_name} already has an open booking for this business location and day`);
         }

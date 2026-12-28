@@ -10,9 +10,9 @@ export default function ApprovePhoto({id, slot, url, role}: {id:string; slot:str
   return <>
     <button type="button" className={t.light} disabled={pending} onClick={() => start(async () => {
       setError('');
-      try { setError(await verifyPhoto(id, slot, url, role)); }
+      try { setError(await verifyPhoto(id, slot, url, role === 'finalOwner' ? 'owner' : role)); }
       catch { setError('Unable to confirm approval. Refresh and check the photo.'); }
-    })}>{pending ? 'Saving…' : `Approve as ${role === 'owner' ? 'event owner' : 'reviewer'}`}</button>
+    })}>{pending ? 'Saving…' : `Approve as ${role === 'finalOwner' ? 'owner' : role === 'owner' ? 'event owner' : 'reviewer'}`}</button>
     {error && <span role="alert">{error}</span>}
   </>;
 }

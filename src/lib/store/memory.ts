@@ -1,3 +1,4 @@
+import { returnChecks, stillIssued } from "../qc-return";
 import { TABS, type Row, type TabName } from "../schema";
 import type { TableBackend } from "./backend";
 
@@ -19,13 +20,27 @@ export class MemoryBackend implements TableBackend {
     // Stage all three lists synchronously so no other writer can interleave.
     const tickets = [...(this.tabs.get("qc_tracker") ?? [])];
     const at = tickets.findIndex(t => t.booking_id === issue.booking_id);
-    if (at < 0 || tickets[at].issued_at || tickets[at].issue_batch || tickets[at].cancel_at) {
-      throw new Error("QC ticket no longer available.");
-    }
-    tickets[at] = { ...issue };
+    const current = tickets[at];
     const inventory = new Map(this.tabs.get("items")?.map(r => [r.item_id, r]));
+    const {previousFoId, previousOwner, previousUpdate, returnBatch, returnIssuedAt, returnRigs, ...saved} = issue;
+    if (!current || current.cancel_at || current.exit_at || current.leave_at) throw new Error("QC ticket no longer available.");
+    if (returnBatch) {
+      if (current.issue_batch !== returnBatch || current.issued_at !== returnIssuedAt || current.rig_ids !== returnRigs ||
+          current.fo_id !== issue.fo_id || current.hub !== issue.hub || current.rigs !== issue.rigs)
+        throw new Error("Checkout changed before QC return.");
+      const history = this.tabs.get("events") ?? [];
+      for (const item of items) {
+        const last = history.findLast(e => e.item_id === item.item_id);
+        if (!stillIssued(inventory.get(item.item_id),last,current.fo_id,returnBatch)) throw new Error("Rig custody changed.");
+      }
+    } else if (current.issued_at || current.issue_batch || (previousFoId !== undefined &&
+        (current.fo_id !== previousFoId || (current.handover_owner || '') !== previousOwner || (current.updated_at || '') !== previousUpdate))) {
+      throw new Error('QC ticket changed. Reopen it before sending.');
+    }
+    tickets[at] = saved;
     for (const item of items) inventory.set(item.item_id, { ...item });
     const history = [...(this.tabs.get("events") ?? []), ...events.map(e => ({ ...e }))];
+    if (returnBatch) this.tabs.set("qc_checks", [...(this.tabs.get("qc_checks") ?? []), ...returnChecks(events)]);
     this.tabs.set("events", history);
     this.tabs.set("items", [...inventory.values()]);
     this.tabs.set("qc_tracker", tickets);
