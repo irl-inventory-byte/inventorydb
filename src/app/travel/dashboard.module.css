@@ -62,6 +62,38 @@
 .barLabel { font-size: 10px; font-family: var(--mono); color: var(--secondary); margin-bottom: 3px; white-space: nowrap; }
 .xlabels { display: flex; gap: 6px; margin-left: 52px; padding: 4px 8px 0; }
 .xlabel { flex: 1; text-align: center; font-size: 11px; color: var(--secondary); max-width: 220px; white-space: nowrap; overflow: hidden; }
+.weekDate, .weekTrips { display: block; margin-top: 2px; }
+.weekDate { font-weight: 600; color: var(--foreground); }
+.weekTrips { color: var(--muted); }
+.weeklyPlot { font-variant-numeric: tabular-nums; }
+.weekRow {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) 140px;
+  gap: 8px clamp(16px, 2vw, 32px);
+  align-items: center;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+.weekRow:last-child { padding-bottom: 4px; }
+.weekInfo, .weekTotal { display: grid; gap: 3px; color: var(--muted); font-size: 12px; }
+.weekInfo strong, .weekTotal strong { color: var(--foreground); font-size: 14px; }
+.weekTotal { text-align: right; }
+.weekTotal strong { font-size: 16px; }
+.weekTrack { display: flex; position: relative; height: 16px; border-radius: 5px; overflow: hidden; background: var(--soft-bg); }
+.weekTrack i { position: absolute; inset-block: 0; border-left: 1px solid var(--foreground); }
+.weekAmounts { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 7px; font-size: 12px; }
+.weekAmounts div, .weekAmounts span { display: flex; align-items: center; gap: 6px; }
+.weekAmounts span { color: var(--muted); }
+.weekAmounts i { width: 9px; height: 9px; border-radius: 2px; }
+.weekAmounts b { font-weight: 600; }
+@media (max-width: 760px) {
+  .weekRow { grid-template-columns: 1fr auto; }
+  .weekTotal { grid-area: 1 / 2; }
+  .weekBreakdown { grid-column: 1 / -1; }
+  .weekAmounts { justify-content: space-between; gap: 6px; }
+  .weekAmounts div { flex-direction: column; align-items: flex-start; gap: 3px; }
+  .weekAmounts span { font-size: 11px; gap: 4px; }
+}
 .empty { color: var(--muted); font-size: 13px; padding: 20px 0; text-align: center; }
 .tableBox { overflow-x: auto; }
 .table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
@@ -76,12 +108,20 @@
 .totalRow { background: var(--ok-bg); color: var(--ok-text); font-weight: 700; }
 .deskLine { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin: 6px 0; white-space: nowrap; }
 @media (max-width: 900px) {
+  .tog, .togOn { min-height: 44px; padding: 6px 8px; }
   .header { grid-template-columns: 1fr; }
   .sync, .syncErr { justify-self: start; }
   .kpis { grid-template-columns: repeat(2, 1fr); }
   .row2 { grid-template-columns: 1fr; }
 }
 @media (max-width: 520px) {
+  .toggle { width: 100%; }
+  .tog, .togOn { flex: 1; padding: 5px 3px; }
+  .plot, .xlabels { gap: 2px; padding-inline: 2px; }
+  .yaxis { min-width: 38px; font-size: 9px; padding-right: 3px; }
+  .xlabels { margin-left: 41px; }
+  .xlabel, .barLabel { font-size: 10px; }
+  .weekDate, .weekTrips { font-size: 9px; white-space: normal; }
   .kpis { grid-template-columns: 1fr; }
   .wrap { padding: 12px; }
 }

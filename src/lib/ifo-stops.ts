@@ -33,6 +33,26 @@ export function arrivals(tr: IfoTrip) {
   const stops = tr.stops?.length ? tr.stops : [{city:tr.to_city,items:tr.items}];
   return stops.map((s,i) => ({...s, key:arrivalKey(tr,i), number:i+1, photo:tr.checkins[arrivalKey(tr,i)]}));
 }
+
+/** Keep delivery keys stable. Never ask for a missing departure after a later arrival was saved. */
+export function hubSteps(tr: IfoTrip) {
+  const stops = arrivals(tr);
+  return stops.flatMap((stop, i) => {
+    const reach = {...stop, key:tr.stop_key ?? stop.key, departure:false};
+    const key = `depart_${tr.stop_number ?? stop.number}` as const;
+    const photo = tr.checkins[key];
+    const next = stops[i+1];
+    if (!photo && (!next || next.photo)) return [reach];
+    return [reach, {...stop, key, photo, departure:true}];
+  });
+}
+
+export function hubPhotos(tr: IfoTrip) {
+  return hubSteps(tr).flatMap(({key, city, photo, departure}) => photo?.photo
+    ? [{slot:key, photo, url:photo.photo, label:`${departure ? "Left" : "Reached"} ${city} hub`}]
+    : []);
+}
+
 export function itemText(items: ItemCounts) {
   return TRIP_ITEMS.filter(([k])=>items[k]).map(([k,l])=>`${l}: ${items[k]}`).join(' · ');
 }
@@ -43,10 +63,12 @@ export function deliveries(tr: IfoTrip): IfoTrip[] {
   return arrivals(tr).map(({city,items,key,photo,number})=>{
     const check = tr.stop_results?.[key];
     const {left_hub,airport,landed} = tr.checkins;
+    const departure = `depart_${number}` as const;
     const photos = Object.fromEntries(Object.entries(tr.photos ?? {}).filter(([slot]) =>
       slot.startsWith('other_') || Object.hasOwn(items,slot)));
     return {...tr, photos, stop_key:key, stop_number:number, to_city:city, items, stops:[], stop_results:{},
-      checkins:{left_hub,airport,landed,arrived:photo}, received:check?.received ?? {},
+      checkins:{left_hub,airport,landed,arrived:photo,
+        ...(tr.checkins[departure] ? {[departure]:tr.checkins[departure]} : {})}, received:check?.received ?? {},
       received_at:check?.received_at ?? '',received_note:check?.received_note ?? '',
       received_by:check?.received_by ?? '',result:check?.result ?? ''};
   });

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { requireRole } from "@/lib/authz";
 import { one } from "@/lib/labels";
 import { getStore } from "@/lib/store";
-import { formatHms, sumHms } from "@/lib/duration";
+import { displayHms, durationSeconds, sumHms } from "@/lib/duration";
 import { formatIst, istDate } from "@/lib/time";
 import styles from "../admin/admin.module.css";
 import BackLink from "../BackLink";
@@ -286,7 +286,7 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
                       <th>City</th>
                       <th>Total SD cards</th>
                       <th>Total clips</th>
-                      <th>Total hrs</th>
+                      <th>Total duration</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -295,7 +295,7 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
                         <td>{c.city}</td>
                         <td>{c.cardCount}</td>
                         <td>{c.clipsTotal}</td>
-                        <td>{formatHms(c.seconds)}</td>
+                        <td>{durationSeconds(c.seconds)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -430,8 +430,8 @@ export default async function SdDetailsPage({ searchParams }: SdDetailsPageProps
                   </td>
                   <td>{r.city}</td>
                   <td>{r.serial}</td>
-                  <td>{r.duration}</td>
-                  <td>{r.failed_hours || "—"}</td>
+                  <td>{displayHms(r.duration)}</td>
+                  <td>{displayHms(r.failed_hours)}</td>
                   <td>{r.raw_clips}</td>
                   <td>{r.recorded_by_name || r.recorded_by || "—"}</td>
                   <td>{r.recorded_at ? formatIst(r.recorded_at) : "—"}</td>

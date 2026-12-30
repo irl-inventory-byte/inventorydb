@@ -1,65 +1,95 @@
 "use client";
 
-import TimeColumns, { minuteSeconds } from "./TimeColumns";
+import { minuteSeconds as duration } from "./TimeColumns";
 import { useState } from "react";
+import { Icon } from "../dashboard/icons";
 import type { cycleTimes } from "./cycle-times";
 import s from "./tracker.module.css";
 import c from "./cycle-times.module.css";
 
 type Data = ReturnType<typeof cycleTimes>;
+
+const stages = [
+  ["lead", "Booking lead", "Booking created → scheduled FO report", "Ops", "blue"],
+  ["prep", "Rig preparation", "Preparation started → rigs ready", "QC / IM", "green"],
+  ["wait", "FO wait for rigs", "FO arrived → rigs ready (zero if already ready)", "QC / IM", "green"],
+  ["pickup", "Wait for handover", "FO arrived → handover started", "IM", "amber"],
+  ["issue", "Asset issue", "Handover started → assets issued", "IM", "amber"],
+  ["clear", "FO clear out", "Assets issued → FO cleared out", "IM", "amber"],
+] as const;
+
+export function StageTable({ data, all }: { data: Data; all: boolean }) {
+  return <table className={c.stages} aria-label="Average time by stage">
+    <thead><tr>
+      <th scope="col">Stage</th>
+      <th scope="col">Average time</th>
+      <th scope="col">Tickets</th>
+    </tr></thead>
+    <tbody>
+      {stages.map(([key, name, interval, team, tone]) => {
+        if (!all && (key === "lead" || key === "clear")) return null;
+        const {average, count} = data[key];
+        return <tr key={key}>
+          <th scope="row">
+            <div className={c.stageName}><span className={`${s.chip} ${s[tone]}`}>{team}</span>{name}</div>
+            <small>{interval}</small>
+          </th>
+          <td><strong>{duration(average)}</strong></td>
+          <td>{count.toLocaleString("en-IN")}</td>
+        </tr>;
+      })}
+    </tbody>
+  </table>;
+}
+
 export default function CycleTimes({ data }: { data: Data }) {
-  const [all, setAll] = useState(false);
-  const stage = (label: string, metric: Data["lead"]) => ({
-    label, value: metric.average, detail: `${metric.count} ticket${metric.count === 1 ? "" : "s"}`,
-  });
+  const [all, setAll] = useState(true);
   const main = (label: string, metric: Data["lead"]) => <div className={c.main}>
-    <span>{label}</span><strong>{minuteSeconds(metric.average)}</strong>
-    <small>{metric.count ? `${metric.count} ticket${metric.count === 1 ? "" : "s"}` : "No recorded times"}</small>
+    <strong>{duration(metric.average)}</strong>
+    <small>{metric.count ? `${metric.count.toLocaleString("en-IN")} ticket${metric.count === 1 ? "" : "s"}` : "No recorded times"}</small>
+    <span>{label}</span>
   </div>;
   const line = (label: string, metric: Data["lead"]) => <div className={c.line}>
-    <span>{label}</span><b>{minuteSeconds(metric.average)}</b>
+    <span>{label}</span><b>{duration(metric.average)}</b>
   </div>;
   return <section className={c.section} aria-labelledby="cycle-times">
-    <h2 id="cycle-times">Checkout time by stage</h2>
+    <header className={c.intro}>
+      <h2 id="cycle-times">Checkout time by stage</h2>
+      {!!data.total && <p>Averages use both recorded times and exclude cancelled tickets.</p>}
+    </header>
     {!data.total ? <p className={s.muted}>No non-cancelled tickets match these filters.</p> : <>
-      <p className={s.muted}>Average time across tickets with both timestamps. Cancelled tickets are excluded.</p>
       <div className={c.grid}>
         <article className={c.panel}>
-          <h3><span className={`${s.chip} ${s.blue}`}>Ops</span> Booking</h3>
+          <h3><Icon name="list" size={18} />Booking<span className={`${s.chip} ${s.blue}`}>Ops</span></h3>
           {main("Booking to scheduled FO report", data.lead)}
-          <div className={c.line}><span>Late bookings</span><b>{data.late} of {data.total}</b></div>
-          <small>Planning time is separate from the FO’s wait at the hub.</small>
+          <div className={c.line}><span>Late bookings</span><b>{data.late.toLocaleString("en-IN")} of {data.total.toLocaleString("en-IN")}</b></div>
+          <p className={c.note}>Booking lead time excludes the FO’s wait at the hub.</p>
         </article>
         <article className={c.panel}>
-          <h3><span className={`${s.chip} ${s.green}`}>QC / IM</span> Rig preparation</h3>
+          <h3><Icon name="wrench" size={18} />Rig preparation<span className={`${s.chip} ${s.green}`}>QC / IM</span></h3>
           {main("FO wait for rigs after arrival", data.wait)}
-          {line("Prep start to ready", data.prep)}
-          <div className={c.line}><span>Ready on arrival</span><b>{data.wait.count ? `${data.readyOnArrival} of ${data.wait.count}` : "—"}</b></div>
-          <small>Rig bookings only. Rigs ready before arrival count as zero wait.</small>
+          {line("Preparation time", data.prep)}
+          <div className={c.line}><span>Ready on arrival</span><b>{data.wait.count ? `${data.readyOnArrival.toLocaleString("en-IN")} of ${data.wait.count.toLocaleString("en-IN")}` : "—"}</b></div>
+          <p className={c.note}>Rigs ready on arrival count as zero wait.</p>
         </article>
         <article className={c.panel}>
-          <h3><span className={`${s.chip} ${s.amber}`}>IM</span> Asset handover</h3>
-          {main("FO report to assets issued", data.checkout)}
-          {line("Report to handover start", data.pickup)}
-          {line("Handover start to issue", data.issue)}
+          <h3><Icon name="send" size={18} />Asset handover<span className={`${s.chip} ${s.amber}`}>IM</span></h3>
+          {main("FO arrival to asset issue", data.checkout)}
+          {line("Wait for handover", data.pickup)}
+          {line("Handover to issue", data.issue)}
           {line("Issue to FO clear out", data.clear)}
         </article>
       </div>
       <div className={c.chartBox}>
         <div className={c.head}>
-          <h3>Stage comparison · Average</h3>
+          <h3>Stage comparison</h3>
           <div className={c.switcher} role="group" aria-label="Stages to compare">
             <button type="button" aria-pressed={!all} onClick={() => setAll(false)}>Checkout only</button>
             <button type="button" aria-pressed={all} onClick={() => setAll(true)}>All stages</button>
           </div>
         </div>
-        <TimeColumns title="Time by checkout stage" points={[
-          ...(all ? [stage("Booking lead", data.lead)] : []),
-          stage("Rig prep", data.prep), stage("FO rig wait", data.wait),
-          stage("IM pickup", data.pickup), stage("Asset issue", data.issue),
-          ...(all ? [stage("FO clear out", data.clear)] : []),
-        ]} />
-        <p className={s.muted}>Stages can overlap. Compare the times rather than adding them together.</p>
+        <StageTable data={data} all={all} />
+        <p className={s.muted}>Each row counts only tickets with both times recorded. Stages can overlap, so the averages don’t add up to the total checkout time.</p>
       </div>
     </>}
   </section>;

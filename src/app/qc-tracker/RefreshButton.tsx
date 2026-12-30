@@ -20,7 +20,7 @@ export default function RefreshButton({ manualOnly = false }: { manualOnly?: boo
       if (document.hidden) return;
       const el = document.activeElement;
       if (el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) return;
-      if (document.querySelector("main details[open]")) return;
+      if (document.querySelector("main details[open], main dialog[open]")) return;
       start(() => router.refresh());
     }, AUTO_MS);
     return () => window.clearInterval(id);

@@ -176,6 +176,26 @@ function visibleReport(user: Viewer, snapshot: Snapshot, filters: DailyFilters) 
 }
 
 type Report = ReturnType<typeof visibleReport>;
+
+// Roll up only the groups the viewer can see. Count-only demo rigs must not
+// reveal a location or status, even through a subtotal.
+export function dailyTotals(report: Report) {
+  function totals<K extends keyof Position>(key: K, label: (value: Position[K]) => string) {
+    const counts = new Map<Position[K], number>();
+    for (const group of report.groups) {
+      const value = group[key];
+      counts.set(value, (counts.get(value) ?? 0) + group.ids.length);
+    }
+    return Array.from(counts, ([value, count]) => ({value, label: label(value), count}))
+      .sort((a,b) => b.count - a.count || a.label.localeCompare(b.label));
+  }
+  return [
+    {key: 'city', title: 'City', rows: totals('city', city => city)},
+    {key: 'type', title: 'Asset type', rows: totals('type', type => REPORT_TYPE_LABEL[type])},
+    {key: 'status', title: 'Item status', rows: totals('status', statusLabel)},
+  ] as const;
+}
+
 function positions(report: Report) {
   const index = new Map<string, Position>();
   for (const {ids, ...position} of report.groups) {
@@ -233,9 +253,18 @@ export function snapshotGaps(dates: readonly string[], interval?: {from: string;
   return snapshotGapRanges(dates).map(gap => gap.range);
 }
 
+// The dashboard only needs saved dates, not the item IDs in every snapshot.
+async function readDates(db: Awaited<ReturnType<typeof database>>) {
+  return (await db.query<{day:string}>('select day from inventory_daily order by day desc')).rows.map(r => r.day);
+}
+
+export async function savedInventoryDates() {
+  return readDates(await database());
+}
+
 export async function dailyReport(user: Viewer, filters: DailyFilters, compare = '') {
   const db = await database();
-  const dates = (await db.query<{day:string}>('select day from inventory_daily order by day desc')).rows.map(r => r.day);
+  const dates = await readDates(db);
   const day = filters.day || dates[0];
   const missing = {dates, report:null, comparison:null};
   if (!dates.includes(day) || (compare && !dates.includes(compare))) return missing;
@@ -286,6 +315,75 @@ export function dailyWorkbook(report: Report) {
   }
   if (report.hidden) summary.push([...stamp, '', 'Demo rigs (count only)', '', report.hidden]);
   summary.push([...stamp, 'Total', '', '', report.total]);
+  const totals: Cell[][] = [];
+  for (const section of dailyTotals(report)) {
+    for (const row of section.rows) {
+      totals.push([...stamp, section.title, row.label, section.key === 'status' ? row.value : '', row.count]);
+    }
+  }
   return buildXlsxAsync([{name:'Summary', header:[...header,'Items'], rows:summary},
-    {name:'Item IDs', header:[...header,'Item ID'], rows:items}]);
+    {name:'Item IDs', header:[...header,'Item ID'], rows:items},
+    {name:'Totals', header:['Date (IST)', 'Captured (IST)', 'Grouped by', 'Name', 'Status ID', 'Items'], rows:totals}]);
+}
+
+/** Dashboard export: one saved date, all visible assets, counts only. */
+export function inventorySummaryWorkbook(report: Report) {
+  const [cities, assets, statuses] = dailyTotals(report);
+  const types = [...report.types].sort();
+  const columns = [...types.map(type => REPORT_TYPE_LABEL[type]), 'Items'];
+  const showRigs = types.includes('rig');
+  const byCity = new Map<string, Map<ItemType, number>>();
+  const byStatus = new Map<string, Map<ItemType, number>>();
+  const breakdown: Cell[][] = [];
+  for (const {city, type, status, ids} of report.groups) {
+    for (const [index, key] of [[byCity, city], [byStatus, status]] as const) {
+      const counts = index.get(key) ?? new Map<ItemType, number>();
+      counts.set(type, (counts.get(type) ?? 0) + ids.length);
+      index.set(key, counts);
+    }
+    breakdown.push([city, REPORT_TYPE_LABEL[type], statusLabel(status), status,
+      ...(showRigs ? [type === 'rig' ? ids.length : 0] : []), ids.length]);
+  }
+  const counts = (row?: Map<ItemType, number>) => types.map(type => row?.get(type) ?? 0);
+  // The dashboard includes the global demo count. Keep it outside actual
+  // cities and statuses, but include it once in every sheet's rig totals.
+  const assetCounts = new Map(assets.rows.map(r => [r.value, r.count]));
+  const demoLabel = 'Demo rigs (count only)';
+  const demoCounts = [...types.map(type => type === 'rig' ? report.hidden : 0), report.hidden];
+  if (report.hidden) {
+    assetCounts.set('rig', (assetCounts.get('rig') ?? 0) + report.hidden);
+    breakdown.push([demoLabel, REPORT_TYPE_LABEL.rig, '', '', report.hidden, report.hidden]);
+  }
+  const rigTotal = assetCounts.get('rig') ?? 0;
+  const totals = [...counts(assetCounts), report.total];
+  const date = new Date(report.at);
+  const label = (month: 'long' | 'short') => date.toLocaleDateString('en-GB', {
+    timeZone:'Asia/Kolkata', day:'numeric', month, year:'numeric',
+  });
+  const time = report.at.slice(11,19);
+  const overview: Cell[][] = [
+    ['All inventory', report.total, `Opening snapshot · ${label('short')}, ${time} IST`],
+  ];
+  if (showRigs) overview.push(['Total rigs', rigTotal, 'Includes demo rigs on every tab']);
+  if (report.hidden) overview.push(['Demo rigs', report.hidden, 'Already included in Total rigs · city and status hidden']);
+  return buildXlsxAsync([
+    {name:'Inventory', header:[`${label('long')} · ${time.slice(0,5)} IST`, 'Items', 'Scope'], rows:overview},
+    {name:'By city', header:['City', ...columns], rows:[
+      ...cities.rows.map(r => [r.label, ...counts(byCity.get(r.value)), r.count]),
+      ...(report.hidden ? [[demoLabel, ...demoCounts]] : []),
+      ['Total', ...totals],
+    ]},
+    {name:'By asset', header:['Asset type', 'Asset ID', 'Items'], rows:[
+      ...[...assetCounts].sort((a,b) => b[1] - a[1]).map(([type, count]) => [REPORT_TYPE_LABEL[type], type, count]),
+      ['Total', '', report.total],
+    ]},
+    {name:'By status ID', header:['Item status', 'Status ID', ...columns], rows:[
+      ...statuses.rows.map(r => [r.label, r.value, ...counts(byStatus.get(r.value)), r.count]),
+      ...(report.hidden ? [[demoLabel, '', ...demoCounts]] : []),
+      ['Total', '', ...totals],
+    ]},
+    {name:'City - asset - status',
+      header:['City','Asset type','Item status','Status ID', ...(showRigs ? ['Rigs'] : []), 'Items'],
+      rows:[...breakdown, ['Total', '', '', '', ...(showRigs ? [rigTotal] : []), report.total]]},
+  ]);
 }

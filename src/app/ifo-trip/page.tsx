@@ -1,5 +1,6 @@
-import { arrivals, itemText, routeLabel } from '@/lib/ifo-stops';
+import { arrivals, hubSteps, itemText, routeLabel } from '@/lib/ifo-stops';
 import LiveTripLocation from "./LiveTripLocation";
+import { durationMinutes } from "@/lib/duration";
 import { TripNote } from "../ifo-trips/TripNote";
 import { PhotoStatus } from "../ifo-trips/PhotoReview";
 import { requireRole } from "@/lib/authz";
@@ -60,7 +61,10 @@ function Done({ c, target, label }: { c: CheckIn; target?: string; label: string
       </div>
       <PhotoStatus photo={c} />
       {c.note && <p className={t.warnNote}>{c.note}</p>}
-      {c.eta_label && <span className={t.eta}>{c.eta_label}</span>}
+      {c.eta_label && <span className={t.eta}>{c.eta_label.replace(
+        /: about (?:(\d+) h ?)?(?:(\d+) min)?(?= →)/,
+        (_, h, m) => `: about ${durationMinutes(Number(h || 0) * 60 + Number(m || 0))}`,
+      )}</span>}
       {c.target && (
         <p style={{ marginTop: 6 }}>
           <a href={routeLink([c.lat, c.lng], c.target)} target="_blank" rel="noreferrer">
@@ -177,7 +181,8 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
   const now = nextStep(trip);
   const stops = arrivals(trip);
   const firstLeg = {...trip, to_city: stops[0].city};
-  const upcoming = stops.find(stop=>!stop.photo);
+  const visits = hubSteps(trip);
+  const upcoming = now === "arrived" ? visits.find(stop=>!stop.photo) : undefined;
   const w = whereNow(trip);
   const steps = stepsOf(trip);
   const cls = (s: Step) => (isDone(trip, s) ? t.stepDone : s === now ? t.stepNow : t.stepLater);
@@ -212,7 +217,11 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
       )}
       <div className={t.steps}>
         <span className={t.pillDone}>Items</span>
-        {steps.map((s, i) => (
+        {steps.map((s, i) => s === "arrived" && stops.length > 1 ? visits.map((visit, j) => (
+          <span key={visit.key} className={visit.photo ? t.pillDone : visit === upcoming ? t.pillNow : t.pill}>
+            {i + j + 1} {visit.departure ? "Left" : "Reach"} {visit.city}
+          </span>
+        )) : (
           <span key={s} className={isDone(trip, s) ? t.pillDone : s === now ? t.pillNow : t.pill}>
             {i + 1} {STEP_LABEL[s]}
           </span>
@@ -292,13 +301,16 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
       </div>
 
       {photoStepsOf(trip).map((s, i) => {
-        if (s === 'arrived' && stops.length > 1) return stops.map(stop => {
-          const current = now === 'arrived' && upcoming?.key === stop.key;
+        if (s === 'arrived' && stops.length > 1) return visits.map((stop, j) => {
+          const current = upcoming === stop;
+          const label = `${stop.departure ? "Left" : "Reached"} ${stop.city} hub`;
           return <div key={stop.key} className={`${styles.card} ${stop.photo ? t.stepDone : current ? t.stepNow : t.stepLater}`}>
-            <h3 className={t.stepTitle}>{i + 2 + stop.number}. Reach {stop.city} hub {stop.photo && <Chip tone="green">Done</Chip>}</h3>
-            <p>Deliver here: {itemText(stop.items)}</p>
-            {stop.photo ? <Done c={stop.photo} label={`Reached ${stop.city}`} /> : current ?
-              <PhotoCheckIn tripId={trip.trip_id} step={stop.key} button={`Reached ${stop.city} hub`} /> : <p>Complete the previous steps first.</p>}
+            <h3 className={t.stepTitle}>{i + 3 + j}. {stop.departure ? "Left" : "Reach"} {stop.city} hub {stop.photo && <Chip tone="green">Done</Chip>}</h3>
+            {stop.departure
+              ? !stop.photo && <p>Take a photo as you leave {stop.city} for {stops[stop.number].city}.</p>
+              : <p>Deliver here: {itemText(stop.items)}</p>}
+            {stop.photo ? <Done c={stop.photo} label={label} /> : current ?
+              <PhotoCheckIn tripId={trip.trip_id} step={stop.key} button={label} /> : <p>Complete the previous steps first.</p>}
           </div>;
         });
         const c = trip.checkins[s];

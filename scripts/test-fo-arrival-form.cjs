@@ -16,12 +16,33 @@ require.cache[require.resolve('../src/app/handover/actions')]={exports:{
  sendFromDesk:async data=>{requests.push(Object.fromEntries(data));if(!data.has('arrivalVersion'))return ticket;}
 }};
 const Form=require('../src/app/handover/send/SendForm').default;
+const SendToFields=require('../src/app/handover/send/SendToFields').default;
 (async()=>{
  const root=createRoot(document.querySelector('main'));
- const fields={scanned:'ic-369\nic-481',note:'Keep notes',recipientRole:'fo',recipient:'person',fromHub:'hub',hub:'hub',confirmReceipt:'IC-481'};
- await act(async()=>root.render(h(Form,{desk:true},...Object.entries(fields).map(([name,value])=>h('textarea',{key:name,name,defaultValue:value})),h('button',null,'Send'))));
+ const fixed={scanned:'ic-369\nic-481',note:'Keep notes',fromHub:'hub',confirmReceipt:'IC-481'};
+ const fields={...fixed,recipientRole:'fo',recipient:'person',hub:'hub',maskAndHeadcap:'yes'};
+ await act(async()=>root.render(h(Form,{desk:true},...Object.entries(fixed).map(([name,value])=>h('textarea',{key:name,name,defaultValue:value})),
+   h(SendToFields,{groups:[{role:'fo',label:'FO',people:[{id:'person',label:'Sample FO'},{id:'second',label:'Another FO'}]}],hubs:[{id:'hub',name:'Main'}]}),
+   h('button',null,'Send'))));
  const click=async el=>act(async()=>el.click());
  const dialog=document.querySelector('dialog');
+ const choose=async(selector,value)=>act(async()=>{
+   const select=document.querySelector(selector);
+   select.value=value;
+   select.dispatchEvent(new window.Event('change',{bubbles:true}));
+ });
+ assert(!document.querySelector('[name=maskAndHeadcap]'));
+ await choose('[aria-label=Category]','fo');
+ await choose('#recipient','second');
+ await choose('#hub','hub');
+ await click(document.querySelector('form button'));
+ assert(!dialog.open);assert.equal(requests.length,0);
+ const answer=value=>click(document.querySelector(`[name=maskAndHeadcap][value=${value}]`));
+ await answer('yes');await answer('no');
+ assert.deepEqual(new FormData(document.querySelector('form')).getAll('maskAndHeadcap'),['no']);
+ await choose('#recipient','person');
+ assert(!document.querySelector('form').checkValidity());
+ await answer('yes');
  await click(document.querySelector('form button'));
  assert(dialog.open);assert.match(dialog.textContent,/Sample FO/);assert.match(dialog.textContent,/IC-369, IC-481/);
  await click(dialog.querySelector('button:last-child'));

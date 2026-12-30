@@ -5,12 +5,18 @@ import { sendCards } from "../actions";
 import { recipientVersion, validProfile, type Profile, type TicketReview } from "./recipient";
 import styles from "../form.module.css";
 import s from "./arrival.module.css";
+import FoIssueFields from "./FoIssueFields";
 
 const Selection = createContext<{
   ticket: TicketReview;
   person?: Profile;
   select: (id: string) => void;
 } | null>(null);
+
+export function TicketIssueFields() {
+  const { person } = useContext(Selection)!;
+  return person?.role === "fo" ? <FoIssueFields key={person.id} /> : null;
+}
 
 export function TicketRecipient() {
   const { ticket, person, select } = useContext(Selection)!;

@@ -157,6 +157,7 @@ export class SwitchingBackend implements TableBackend {
 
   commitQcIssue(events: Row[], items: Row[], issue: Row) {
     return this.write(async (b) => {
+      if (issue.labels && b !== this.postgres) throw Error("Labels require PostgreSQL");
       if (!b.commitQcIssue) throw new Error("Storage does not support atomic QC checkout.");
       await b.commitQcIssue(events, items, issue);
     });

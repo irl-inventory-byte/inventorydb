@@ -5,7 +5,7 @@ import { requireRole } from "@/lib/authz";
 import { LATE_AFTER_HOURS } from "@/lib/dashboard";
 import { QC_LABELS, ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { STATUSES, type QcCheck } from "@/lib/schema";
-import { ADD_ROLES, MOBILE_ADD_ROLES, NOT_RSM, POWER_BANK_ADD_ROLES, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
+import { ADD_ROLES, ITEM_STATUS_ROLES, MOBILE_ADD_ROLES, NOT_RSM, POWER_BANK_ADD_ROLES, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
 import { formatIst, istDate, eventTime } from "@/lib/time";
 import styles from "../admin/admin.module.css";
 import { TypeBadge, rowTint } from "../ItemTypeBadge";
@@ -18,7 +18,8 @@ import MobileAddForm from "./MobileAddForm";
 import MobileBulkAddForm from "./MobileBulkAddForm";
 import PowerBankAddForm from "./PowerBankAddForm";
 import PowerBankBulkAddForm from "./PowerBankBulkAddForm";
-import { mobileHomeHub, rigHomeHub } from "@/lib/rig-hub";
+import { mobileHomeHub, rigHomeHub, rigTeamHubs } from "@/lib/rig-hub";
+import { belongsToTeam, teamCardColour } from "@/lib/rig-team-cards";
 import BulkAddForm from "./BulkAddForm";
 import { applyCorrection } from "./actions";
 import CorrectionPanel from "./CorrectionPanel";
@@ -208,6 +209,8 @@ export default async function InventoryPage({
   // SD card storage (256 GB / 512 GB), from the saved "capacity" attribute.
   const storages = many(sp.storage);
   const storage = storages.join(",");
+  const colour = one(sp.rigCards);
+  const rigCards = type === "sd_card" && (colour === "Black" || colour === "Green") ? colour : "";
 
   // Date range (YYYY-MM-DD, IST) on each item's last movement.
   const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -297,13 +300,21 @@ export default async function InventoryPage({
     return Number.isNaN(t) ? "" : istDate(new Date(t));
   };
 
+  const rigHubs = new Set(rigTeamHubs(hubs).map(h => h.hub_id));
+  const matchesCard = (item: (typeof items)[number]) => {
+    if (!rigCards && !storages.length) return true;
+    if (rigCards && !belongsToTeam(item, "rig", rigHubs)) return false;
+    const card = readCardDetails(item.attributes);
+    return (!rigCards || teamCardColour(card.cardType) === rigCards) &&
+      (!storages.length || storages.includes(card.storage));
+  };
   const filteredItems = items.filter(
     (item) =>
       (!from || (lastDay(item) !== "" && lastDay(item) >= from)) &&
       (!to || (lastDay(item) !== "" && lastDay(item) <= to)) &&
       (!lateOnly || isLate(item)) &&
       (!statuses.length || statuses.includes(item.status)) &&
-      (!storages.length || storages.includes(readCardDetails(item.attributes).storage)) &&
+      matchesCard(item) &&
       (!hubIds.length || hubIds.includes(item.current_hub)) &&
       (!cities.length || cities.includes(hubCity.get(item.current_hub) ?? "")) &&
       (!holder || item.current_holder === holder) &&
@@ -337,6 +348,7 @@ export default async function InventoryPage({
       ...(match && { match }),
       ...(status && { status }),
       ...(storage && { storage }),
+      ...(rigCards && { rigCards }),
       ...(hub && { hub }),
       ...(city && { city }),
       ...(from && { from }),
@@ -761,8 +773,11 @@ export default async function InventoryPage({
       </p>
 
       {/* No logo on Inventory. Keep the logo in the receipt page only. */}
-      <div className={styles.pageHead}>
+      <div className={styles.pageHead} style={{flexWrap: "wrap"}}>
         <h1>Inventory</h1>
+        {ITEM_STATUS_ROLES.includes(user.role) && (
+          <Link prefetch={false} href={type ? `/item-status/daily?type=${type}` : "/item-status/daily"}>Daily Summary</Link>
+        )}
       </div>
 
       <TypeSwitch
@@ -975,6 +990,12 @@ export default async function InventoryPage({
       <Form action="/inventory" className={styles.row} scroll={false} data-progress="1">
         {type && <input type="hidden" name="type" value={type} />}
         <SearchBox key={JSON.stringify([one(sp.q), match])} defaultValue={one(sp.q)} initialMode={match || undefined} />
+        {rigCards && (
+          <>
+            <input type="hidden" name="rigCards" value={rigCards} />
+            <strong>Rig team · {rigCards} cards</strong>
+          </>
+        )}
 
         <MultiSelect
           name="status"
@@ -1039,7 +1060,7 @@ export default async function InventoryPage({
 
         <button type="submit">Filter</button>
 
-        {(statuses.length > 0 || storages.length > 0 || cities.length > 0 || hubIds.length > 0 || from || to || q) && (
+        {(rigCards || statuses.length > 0 || storages.length > 0 || cities.length > 0 || hubIds.length > 0 || from || to || q) && (
           <Link href={type ? `/inventory?type=${type}` : "/inventory"}>Clear filters</Link>
         )}
       </Form>

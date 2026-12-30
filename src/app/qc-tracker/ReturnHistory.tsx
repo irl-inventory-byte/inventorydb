@@ -32,9 +32,11 @@ function HistoryList({ ticket }: { ticket: string }) {
   if (!cycles.length) return <span>No rig returns recorded.</span>;
   return <div style={{ minWidth: 210, maxWidth: 360, whiteSpace: "normal", overflowWrap: "anywhere" }}>
     {cycles.map(c => <div key={c.batch} className={s.tkLine} style={{ marginTop: 8 }}>
-      <b>Returned {stamp.format(new Date(c.returnedAt))} IST</b><br />
-      Checkout: {c.checkout}<br />
-      Received by {c.team ?? "QC"}: {c.receiver}<br />
+      <b>Pulled back by: {c.receiver || "Name unavailable"}</b><br />
+      {stamp.format(new Date(c.returnedAt))} IST<br />
+      {c.reservation ? <>Reservation released{c.team && ` · ${c.team}`}<br /></> : <>
+        Returned to {c.team ?? "QC"} · Checkout: {c.checkout}<br />
+      </>}
       Rigs: {c.rigs.join(", ")}<br />
       Reason: {c.reason}
     </div>)}

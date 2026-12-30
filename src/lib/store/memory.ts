@@ -22,17 +22,23 @@ export class MemoryBackend implements TableBackend {
     const at = tickets.findIndex(t => t.booking_id === issue.booking_id);
     const current = tickets[at];
     const inventory = new Map(this.tabs.get("items")?.map(r => [r.item_id, r]));
-    const {previousFoId, previousOwner, previousUpdate, returnBatch, returnIssuedAt, returnRigs, ...saved} = issue;
+    const {previousFoId, previousOwner, previousUpdate, returnBatch, returnIssuedAt, returnRigs, returnLog, returnBatches,
+      swapBatch, swapRigs, swapLog, swapOwner, ...saved} = issue;
     if (!current || current.cancel_at || current.exit_at || current.leave_at) throw new Error("QC ticket no longer available.");
     if (returnBatch) {
       if (current.issue_batch !== returnBatch || current.issued_at !== returnIssuedAt || current.rig_ids !== returnRigs ||
+          (current.release_log || "") !== returnLog ||
           current.fo_id !== issue.fo_id || current.hub !== issue.hub || current.rigs !== issue.rigs)
         throw new Error("Checkout changed before QC return.");
       const history = this.tabs.get("events") ?? [];
       for (const item of items) {
         const last = history.findLast(e => e.item_id === item.item_id);
-        if (!stillIssued(inventory.get(item.item_id),last,current.fo_id,returnBatch)) throw new Error("Rig custody changed.");
+        if (!stillIssued(inventory.get(item.item_id),last,current.fo_id,JSON.parse(returnBatches)[item.item_id])) throw new Error("Rig custody changed.");
       }
+    } else if (swapBatch) {
+      if (current.issue_batch !== swapBatch || current.rig_ids !== swapRigs || current.release_log !== swapLog ||
+          current.fo_id !== issue.fo_id || (current.handover_owner || "") !== swapOwner)
+        throw new Error("Replacement reservation changed.");
     } else if (current.issued_at || current.issue_batch || (previousFoId !== undefined &&
         (current.fo_id !== previousFoId || (current.handover_owner || '') !== previousOwner || (current.updated_at || '') !== previousUpdate))) {
       throw new Error('QC ticket changed. Reopen it before sending.');

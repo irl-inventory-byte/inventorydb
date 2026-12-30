@@ -16,6 +16,7 @@ export function PhotoStatus({photo, desk = false}: {photo: PhotoReviews; desk?: 
 export default function PhotoReview({id, slot, url, photo, role, canReject}: {
   id: string; slot: string; url: string; photo: PhotoReviews; role?: PhotoRole; canReject?: boolean;
 }) {
+  const approvalRole = role && !photo[role] ? role : undefined;
   return <span className={t.review}>
     <a href={url} download>Download photo</a>
     <PhotoStatus photo={photo} desk={role === 'finalOwner'} />
@@ -25,6 +26,7 @@ export default function PhotoReview({id, slot, url, photo, role, canReject}: {
       return approval && <small key={r}>{r === 'owner' ? 'Event owner' : 'Reviewer'}: {approval.name} · {formatIst(approval.at)}</small>;
     })}
     {photo.rejected && <small>Rejected by {photo.rejected.name} · {formatIst(photo.rejected.at)}</small>}
-    {role && !photo.rejected && !photoVerified(photo) && !photo[role] && <ApprovePhoto key={url} id={id} slot={slot} url={url} role={role} canReject={canReject && role === 'finalOwner'} />}
+    {!photo.rejected && !photoVerified(photo) && (approvalRole || canReject) &&
+      <ApprovePhoto key={url} id={id} slot={slot} url={url} role={approvalRole} canReject={canReject} />}
   </span>;
 }

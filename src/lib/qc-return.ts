@@ -4,6 +4,7 @@ import { isOpen, rigList } from "./qc-tracker";
 import type { Item, ItemEvent, QcBooking, QcCheck, Row } from "./schema";
 import type { Store } from "./store/store";
 import { istTimestamp } from "./time";
+import { issuedBatches, recoverPartialReturns, releasesOnly, slotLog, slotsOf, type RigSlot } from "./qc-swaps";
 
 // Each receipt invalidates the pre-checkout result. Derive one check per
 // movement so a retried transaction cannot generate extra inspection records.
@@ -91,18 +92,18 @@ export async function returnIssuedRigs(
   const items = await store.getItemsByIds(ids);
   const events = await store.getEventsByIds(ids.map((id) => items.get(id)?.last_event_id || ""));
   const checkouts = new Map(events.map((e) => [e.item_id, e]));
+  const batches = issuedBatches(b);
   const changed = ids.filter(
     (id) =>
-      items.get(id)?.item_id !== id || !stillIssued(items.get(id), checkouts.get(id), b.fo_id, b.issue_batch),
+      items.get(id)?.item_id !== id || !stillIssued(items.get(id), checkouts.get(id), b.fo_id, batches.get(id)!),
   );
   if (changed.length) return `No longer with this checkout: ${changed.join(", ")}. Nothing was returned.`;
 
   const now = istTimestamp();
-  const batch = newId("b");
-  const note = `QC pullback for ${b.booking_id}, checkout ${b.issue_batch}: ${reason}`;
+  const returnBatches = new Map([...new Set(ids.map(id => batches.get(id)!))].map(batch => [batch, newId("b")]));
   const returns: ItemEvent[] = ids.map((id) => ({
     event_id: newId("e"),
-    batch_id: batch,
+    batch_id: returnBatches.get(batches.get(id)!)!,
     item_id: id,
     action: "receive",
     status_after: destination === "im" ? "in_stock" : "with_qc",
@@ -115,7 +116,7 @@ export async function returnIssuedRigs(
     recorded_by: actor.email,
     occurred_at: now,
     recorded_at: now,
-    note,
+    note: `QC pullback for ${b.booking_id}, checkout ${batches.get(id)}: ${reason}`,
   }));
   const custody = returns.map((e) => ({
     ...items.get(e.item_id)!,
@@ -142,14 +143,20 @@ export async function returnIssuedRigs(
     confirmed_at: "",
     confirmed_by: "",
   };
+  const oldSlots = b.returned_at && rigList(b).length < Number(b.rigs) && !slotsOf(b).length
+    ? slotsOf(recoverPartialReturns([b],await store.list("qc_checks"))[0]) : slotsOf(b);
+  const current: RigSlot[] = oldSlots.length ? oldSlots : rigList(b).map(id => ({id, batch:b.issue_batch}));
+  const slots: RigSlot[] = current.map(slot => !slot.returned && selected.has(slot.id)
+    ? {...slot, team:destination === "im" ? "IM" : "QC", returned:returns.find(e => e.item_id === slot.id)!.event_id} : slot);
   const reopened = {
     ...b,
     ...(remaining.length ? {rig_ids: remaining.join(";")} : reset),
     returned_at: now,
+    release_log: slotLog(b, slots.length === Number(b.rigs) ? slots : []),
     updated_at: now,
     edit_at: now,
     edit_count: String((Number(b.edit_count) || 0) + 1),
-    edit_reason: `Returned to ${destination === "im" ? "IM stock" : "QC"} (${ids.join(", ")}) by ${actor.name}, checkout ${b.issue_batch}: ${reason}`,
+    edit_reason: `Returned to ${destination === "im" ? "IM stock" : "QC"} (${ids.join(", ")}) by ${actor.name}, checkout ${[...returnBatches.keys()].join(", ")}: ${reason}`,
   };
   await store.commitQcReturn(returns, custody, reopened, b);
 }
@@ -158,24 +165,38 @@ export type ReturnCycle = {
   batch: string;
   checkout: string;
   receiver: string;
-  team?: "IM";
+  team?: "IM" | "QC";
+  reservation?: true;
   returnedAt: string;
   reason: string;
   rigs: string[];
 };
 
+// Reservations have no custody event. Keep the history on the same row as the
+// allocation, without changing returned_at (which affects expiry and checkout).
+export function reservationHistory(b: QcBooking): ReturnCycle[] {
+  if (b.release_log) return releasesOnly(b) as ReturnCycle[];
+  // Older tickets only retained the most recent edit. Never guess a missing actor.
+  const last = /^Rigs pulled back \((IC-\d+(?:, IC-\d+)*)\) by ([^:\n]+): ([\s\S]+)$/.exec(b.edit_reason ?? '');
+  if (!last || !Number.isFinite(Date.parse(b.edit_at))) return [];
+  return [{batch:`legacy-${b.booking_id}`, reservation:true, checkout:'', rigs:last[1].split(', '),
+    receiver:last[2], reason:last[3], returnedAt:b.edit_at}];
+}
+
 // The tracker already caches QC checks. Each reset preserves the original note
 // even if a receipt note changes, and its key points directly to one event.
 export async function returnHistory(store: Store, ticket: string): Promise<ReturnCycle[]> {
   const prefix = `QC pullback for ${ticket}, checkout `;
+  const [tickets, checks] = await Promise.all([store.list("qc_tracker"),store.list("qc_checks")]);
+  const booking = tickets.find(b => b.booking_id === ticket);
+  const releases = booking ? reservationHistory(booking) : [];
   const notes = new Map<string, string>();
-  for (const check of await store.list("qc_checks")) {
+  for (const check of checks) {
     if (check.check_id?.startsWith("qc-return-") && check.comment?.startsWith(prefix)) {
       notes.set(check.check_id.slice("qc-return-".length), check.comment.slice(prefix.length));
     }
   }
-  if (!notes.size) return [];
-  const events = await store.getEventsByIds([...notes.keys()]);
+  const events = notes.size ? await store.getEventsByIds([...notes.keys()]) : [];
   const cycles = new Map<string, ReturnCycle>();
   for (const event of events) {
     const note = notes.get(event.event_id);
@@ -194,5 +215,5 @@ export async function returnHistory(store: Store, ticket: string): Promise<Retur
     cycle.rigs.push(event.item_id);
     cycles.set(event.batch_id, cycle);
   }
-  return [...cycles.values()].reverse().sort((a, b) => Date.parse(b.returnedAt) - Date.parse(a.returnedAt));
+  return [...cycles.values(), ...releases].reverse().sort((a, b) => Date.parse(b.returnedAt) - Date.parse(a.returnedAt));
 }

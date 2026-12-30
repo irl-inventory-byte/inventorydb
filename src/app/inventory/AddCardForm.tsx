@@ -510,14 +510,7 @@ export default function AddCardForm({
         </label>
       </div>
 
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 12,
-          alignItems: "center",
-        }}
-      >
+      <div className={styles.addItemActions}>
         <button
           type="button"
           disabled={lookingUp || !serial.trim()}

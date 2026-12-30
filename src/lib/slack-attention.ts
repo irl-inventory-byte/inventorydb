@@ -1,6 +1,6 @@
 import { ReplitConnectors } from "@replit/connectors-sdk";
 import { getStore } from "@/lib/store";
-import { buildAttentionReport, howLong, loadAttentionFacts, type AttentionReport } from "@/lib/attention";
+import { buildAttentionReport, loadAttentionFacts, type AttentionReport } from "@/lib/attention";
 import { istTimestamp } from "@/lib/time";
 import { formatMobile } from "@/lib/mobile";
 
@@ -20,6 +20,12 @@ type Delayed = AttentionReport["delayed"][number];
 /** Rows per Slack message: long cities are split over several messages. */
 const ROWS_PER_MESSAGE = 50;
 type CityMessage = { city: string; text: string; blocks: Record<string, unknown>[] };
+
+/** Slack reports whole hours until 48 hours, then completed days. */
+function slackDelay(hours: number): string {
+  if (!Number.isFinite(hours) || hours < 0) return "—";
+  return hours < 48 ? `${Math.floor(hours)} hours` : `${Math.floor(hours / 24)} days`;
+}
 
 /** Keep numbering city-wide, including when the table spans messages. */
 export function cityMessages(
@@ -44,7 +50,7 @@ export function cityMessages(
     const cells = rows.map((r, index) => [
       String(index + 1), r.person, r.role,
       mobileOfItem.get(r.id) ? formatMobile(mobileOfItem.get(r.id)!) : "-",
-      r.type, assetTagOf.get(r.id) || r.id, howLong(r.hours),
+      r.type, assetTagOf.get(r.id) || r.id, slackDelay(r.hours),
     ]);
     const head = ["S.No.", "FO/IFO Name", "Role", "Contact", "Item Type", "Asset Tag / ID", "Delay"];
     const parts = Math.ceil(cells.length / ROWS_PER_MESSAGE);

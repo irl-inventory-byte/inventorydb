@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { saveTicket } from "./actions";
 import s from "./tracker.module.css";
 
-type Feedback = { failed: boolean; message: string };
+type Feedback = { failed: boolean; message: string; reassignId?: string };
 
 const PrepContext = createContext<{
   ticket: string | null;
@@ -13,17 +13,18 @@ const PrepContext = createContext<{
   feedback?: Feedback;
 } | null>(null);
 
-export function QcPrepButtons() {
+export function QcPrepButtons({ started, reassign }: { started: boolean; reassign?: boolean }) {
   const queue = useContext(PrepContext);
   return <div className={s.prepActions}>
     <button type="button" className={s.tkGhost} disabled={queue?.pending} onClick={() => queue?.show(null)}>Cancel</button>
-    <button type="submit" className={s.tkBtn} disabled={queue?.pending}>Start preparation</button>
+    <button type="submit" className={s.tkBtn} disabled={queue?.pending}>{!started ? "Start preparing" : reassign ? "Update" : "Mark ready"}</button>
   </div>;
 }
 
-export function PrepDialog({ id, name, prepared, replacement, quick, children }: {
-  id: string; name: string; prepared: boolean; replacement?: boolean; quick?: boolean; children: ReactNode;
+export function PrepDialog({ id, name, prepared, replacement, quick, reassign, returnedRig, children }: {
+  id: string; name: string; prepared: boolean; replacement?: boolean; quick?: boolean; reassign?: boolean; returnedRig?: string; children: ReactNode;
 }) {
+  const title = returnedRig ? `${replacement ? "Edit reservation for" : "Reassign"} ${returnedRig}` : reassign ? "Reassign IC numbers" : "Prepare rigs";
   const queue = useContext(PrepContext);
   const dialog = useRef<HTMLDialogElement>(null);
   const open = queue?.ticket === id;
@@ -40,17 +41,19 @@ export function PrepDialog({ id, name, prepared, replacement, quick, children }:
     };
   }, [open]);
   return <>
-    {(quick || prepared) && <button type="button" className={s.tkBtn} aria-haspopup="dialog" onClick={() => queue?.show(id)}>{replacement ? "Assign replacement" : prepared ? "Continue preparation" : "Prepare rigs"}</button>}
-    <dialog ref={dialog} className={`${s.issuedDialog} ${s.prepDialog}`} aria-label={`Prepare rigs for ${name}`}
+    {returnedRig ? <button type="button" className={s.rigMove} aria-label={title} aria-haspopup="dialog"
+      onClick={() => queue?.show(id)}>{replacement ? "Edit" : "Reassign"}</button>
+      : (quick || prepared) && <button type="button" className={s.tkBtn} aria-haspopup="dialog" onClick={() => queue?.show(id)}>{reassign ? title : replacement ? "Assign replacement" : prepared ? "Continue preparation" : title}</button>}
+    <dialog ref={dialog} className={`${s.issuedDialog} ${s.prepDialog}`} aria-label={`${title} for ${name}`}
       onCancel={e => { e.preventDefault(); if (!queue?.pending) queue?.show(null); }}>
       <div className={s.prepHeading}>
-        <strong>Prepare rigs</strong>
+        <strong>{title}</strong>
         {!quick && <button type="button" aria-label="Close rig preparation" disabled={queue?.pending} onClick={() => queue?.show(null)}>×</button>}
       </div>
       <div className={s.ticketBody} key={quick && open ? "editing" : "idle"}>
         {open && (queue.pending || queue.feedback) && <div className={`${s.prepFeedback} ${queue.feedback?.failed ? s.alert : s.bandOk}`}
           role={queue.feedback?.failed ? 'alert' : 'status'}>{queue.pending ? 'Saving…' : queue.feedback?.message}</div>}
-        {children}
+        {(!returnedRig || open) && children}
         {!quick && <button type="button" disabled={queue?.pending} className={s.tkGhost} onClick={() => queue?.show(null)}>Back to ticket</button>}
       </div>
     </dialog>
@@ -69,10 +72,23 @@ export default function TicketQueue({ children }: { children: ReactNode }) {
   const active = useRef<{details: HTMLElement; top: number; y: number} | null>(null);
 
   useEffect(() => {
-    if (!feedback || feedback.failed) return;
+    if (!feedback || feedback.failed || feedback.reassignId) return;
     const timer = window.setTimeout(() => setFeedback(undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [feedback]);
+
+  // The last physical return moves the ticket to To prepare. A search for
+  // the old IC may hide it, so keep a direct link if it isn't on this page.
+  useLayoutEffect(() => {
+    const id = feedback?.reassignId;
+    if (pending || !id) return;
+    const card = document.getElementById(`reassign-${id}`);
+    if (card) {
+      card.scrollIntoView({block: "center"});
+      setFeedback(undefined);
+      if (!card.hasAttribute("data-individual")) setTicket(id);
+    }
+  }, [pending, feedback]);
 
   useLayoutEffect(() => {
     const saved = active.current;
@@ -103,6 +119,7 @@ export default function TicketQueue({ children }: { children: ReactNode }) {
       start(() => {
         if (action === 'startPrep' && result.failed) setTicket(null);
         if (action === 'prepareBooking' && !result.failed && data.get('ready') === '1') setTicket(null);
+        if (action === 'assignReturnedRig' && !result.failed) setTicket(null);
         setFeedback(action === 'startPrep' && !result.failed ? undefined : result);
       });
     });
@@ -113,6 +130,7 @@ export default function TicketQueue({ children }: { children: ReactNode }) {
     {!ticket && (pending || feedback) && <div className={s.ticketNotice}>
       <div className={feedback?.failed ? s.alert : s.bandOk} role={feedback?.failed ? "alert" : "status"}>
         {pending ? "Saving…" : feedback?.message}
+        {!pending && feedback?.reassignId && <a href={`/qc-tracker?view=qc&from=&to=#reassign-${encodeURIComponent(feedback.reassignId)}`}>Reassign IC numbers</a>}
         {!pending && <button type="button" aria-label="Dismiss message" onClick={() => setFeedback(undefined)}>×</button>}
       </div>
     </div>}

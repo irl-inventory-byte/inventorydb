@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { durationSeconds } from '@/lib/duration';
+import { istDay } from '@/lib/time';
 import { reportingUpdate } from './reporting-update';
 import type { reportingList } from './reporting-list';
 import s from './tracker.module.css';
@@ -56,7 +58,9 @@ export default function ReportingAlert({team, initial, account, filtered}: {
   const notices = sample.replacements.length ? <div aria-live="polite" style={{flexBasis:"100%",minWidth:0}}>
     {sample.replacements.map(m => {
       const anchor = `#replacement-${encodeURIComponent(m.id)}`;
-      const href = filtered || sample !== initial ? `/qc-tracker?view=${team}${anchor}` : anchor;
+      const otherDay = team === 'qc' && m.day && m.day !== istDay(initial.now);
+      const href = otherDay ? `/qc-tracker?view=qc&from=${m.day}&to=${m.day}${anchor}`
+        : filtered || sample !== initial ? `/qc-tracker?view=${team}${anchor}` : anchor;
       return <div key={m.id} className={`${s.priorityNotice} ${s.replacement}`}>
         <div>
           <strong>Replacement needed · {m.name} has reported</strong>
@@ -82,7 +86,7 @@ export default function ReportingAlert({team, initial, account, filtered}: {
         <button type="button" onClick={toggle} aria-label="Dismiss reporting reminder">×</button>
       </div>
       <ul>{due.map(v => <li key={v.key}>
-        <div><strong>{v.name}</strong><b>{v.at - now < 60000 ? 'Under 1 min' : `${Math.ceil((v.at-now)/60000)} min`}</b></div>
+        <div><strong>{v.name}</strong><b>{durationSeconds(Math.ceil((v.at - Math.max(now, sample.now)) / 1000))}</b></div>
         <span>Email: {v.email || 'Not provided'}</span>
         <span>Mobile: {v.phone || 'Not provided'}</span>
         <span>{clock.format(v.at)} IST · {v.hub}{v.business && ` · ${v.business}`}</span>

@@ -54,12 +54,17 @@ function quickRange(q: Quick, first: string, latest: string): [string, string] {
 interface Col {
   x: string;
   title: string;
+  date?: string;
+  range?: string;
+  partial?: boolean;
+  trips?: number;
+  unavailable?: boolean;
   f: number;
   c: number;
   o: number;
 }
 
-function cols(rows: MmtRow[]): Omit<Col, "x" | "title"> {
+function cols(rows: MmtRow[]): Pick<Col, "f" | "c" | "o"> {
   let f = 0, c = 0, o = 0;
   for (const r of rows) {
     const k = kindOf(r);
@@ -70,10 +75,62 @@ function cols(rows: MmtRow[]): Omit<Col, "x" | "title"> {
   return { f, c, o };
 }
 
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function rangeLabel(start: string, end: string) {
+  const startLabel = start.slice(0,4) === end.slice(0,4) ? short(start) : `${short(start)} ${start.slice(0,4)}`;
+  return `${startLabel} – ${short(end)} ${end.slice(0,4)}`;
+}
+
+function weeklyTotals(reference: string, rows: MmtRow[], first: string, latest: string): Col[] {
+  const start = addDays(reference, -28);
+  return Array.from({length: 4}, (_, i) => {
+    const date = addDays(start, i * 7);
+    const end = addDays(date, 6);
+    const entries = rows.filter(r => r.date >= date && r.date <= end);
+    const x = `Week ${i + 1}`;
+    const unavailable = end < first || date > latest;
+    const partial = !unavailable && (date < first || end > latest);
+    const title = `${x}, ${rangeLabel(date, end)}`;
+    const trips = entries.length;
+    return {
+      x, date, range: `${short(date)} – ${short(end)}`, trips, unavailable, partial, ...cols(entries),
+      title: unavailable ? title : `${title}, ${trips} trip${trips === 1 ? "" : "s"}${partial ? " (partial)" : ""}`,
+    };
+  });
+}
+
+function weekTrend(reference: string, offset: 7 | 14, rows: MmtRow[], first: string, latest: string) {
+  const data = Array.from({length:7}, (_, i) => {
+    const date = addDays(reference, i - offset);
+    const x = `D-${offset - i}`;
+    const trips = rows.filter(r => r.date === date);
+    const unavailable = date < first || date > latest;
+    const title = `${x}, ${short(date)}`;
+    return {
+      x, date, unavailable, trips: trips.length, ...cols(trips),
+      title: unavailable ? title : `${title}, ${trips.length} trip${trips.length === 1 ? "" : "s"}`,
+    };
+  });
+  const range = rangeLabel(data[0].date, data[6].date);
+  const total = data.reduce((sum, d) => sum + d.f + d.c + d.o, 0);
+  const trips = data.reduce((sum, d) => sum + d.trips, 0);
+  const summary = data.every(d => d.unavailable)
+    ? "No data available"
+    : `${rs(total)} · ${trips} trip${trips === 1 ? "" : "s"}${data.some(d => d.unavailable) ? " · Partial week" : ""}`;
+  return { data, range, summary };
+}
+
+const SPEND_PARTS = [
+  ["f", "Flight", COLOR.flight],
+  ["c", "Cab", COLOR.cab],
+  ["o", "Stay / Other", COLOR.stay],
+] as const;
+
 function Keys() {
   return (
     <div className={s.keys}>
-      {([["Flight", COLOR.flight], ["Cab", COLOR.cab], ["Stay / Other", COLOR.stay]] as const).map(([l, c]) => (
+      {SPEND_PARTS.map(([, l, c]) => (
         <span key={l} className={s.key}>
           <i className={s.swatch} style={{ background: c }} />
           {l}
@@ -83,12 +140,61 @@ function Keys() {
   );
 }
 
+const describe = (d: Col) => d.unavailable ? `${d.title}: No data available`
+  : `${d.title}: ${rs(d.f + d.c + d.o)} (Flight ${rs(d.f)} · Cab ${rs(d.c)} · Stay / Other ${rs(d.o)})`;
+
+function WeeklySpend({ data }: { data: Col[] }) {
+  // Use one rupee scale across all weeks, not a separate 100% scale per row.
+  const credits = (d: Col) => SPEND_PARTS.reduce((n, [key]) => n + Math.max(0, -d[key]), 0);
+  const left = Math.max(0, ...data.map(credits));
+  const right = Math.max(0, ...data.map(d => d.f + d.c + d.o + credits(d)));
+  const width = (n: number) => `${100 * n / (left + right || 1)}%`;
+  return (
+    <div className={s.weeklyPlot} role="img" aria-label={data.map(describe).join("; ")}>
+      {data.map(d => {
+        const total = d.f + d.c + d.o;
+        return (
+          <div key={d.date} className={s.weekRow}>
+            <div className={s.weekInfo}>
+              <strong>{d.x}</strong>
+              <span>{d.range}</span>
+            </div>
+            <div className={s.weekBreakdown}>
+              {d.unavailable ? <span className={s.small}>No data available</span> : <>
+                <div className={s.weekTrack}>
+                  {left > 0 && <span style={{width:width(left - credits(d))}} />}
+                  {SPEND_PARTS.map(([key, , color]) => d[key] !== 0 && (
+                    <span key={key} style={{width:width(Math.abs(d[key])), background:color, order:d[key] < 0 ? 1 : 2}} />
+                  ))}
+                  {left > 0 && <i style={{left:width(left)}} />}
+                </div>
+                <div className={s.weekAmounts}>
+                  {SPEND_PARTS.map(([key, label, color]) => (
+                    <div key={key}>
+                      <span><i style={{background:color}} />{label}</span>
+                      <b>{rs(d[key])}</b>
+                    </div>
+                  ))}
+                </div>
+              </>}
+            </div>
+            <div className={s.weekTotal}>
+              <strong>{d.unavailable ? "—" : rs(total)}</strong>
+              {!d.unavailable && <span>{d.trips} {d.trips === 1 ? "trip" : "trips"}{d.partial && " · Partial"}</span>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Bar area height in px (chart 240px less the total label above the bar). */
 const PLOT_PX = 222;
 
-function Stacked({ data }: { data: Col[] }) {
+function Stacked({ data, sharedMax }: { data: Col[]; sharedMax?: number }) {
   if (!data.length) return <p className={s.empty}>No bookings in this range.</p>;
-  const max = Math.max(1, ...data.map((d) => d.f + d.c + d.o));
+  const max = Math.max(1, sharedMax ?? 0, ...data.map((d) => d.f + d.c + d.o));
   // Smallest tidy step that fits the tallest bar, so the chart has no big empty band above the bars.
   const step = [1e3, 1e4, 1e5, 1e6, 1e7].flatMap((m) => [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8].map((k) => k * m)).find((v) => v * 5 >= max * 1.1) ?? 1e8;
   const top = step * 5;
@@ -96,7 +202,7 @@ function Stacked({ data }: { data: Col[] }) {
   const every = data.length > 20 ? 2 : 1;
   return (
     <>
-      <div className={s.chart} role="img" aria-label="Spend chart">
+      <div className={s.chart} role="img" aria-label={data[0].date ? data.map(describe).join("; ") : "Spend chart"}>
         <div className={s.yaxis}>
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <span key={i}>{i === 0 ? "₹0k" : axis(i * step)}</span>
@@ -109,12 +215,12 @@ function Stacked({ data }: { data: Col[] }) {
               <div
                 key={i}
                 className={s.col}
-                title={`${d.title}: ${rs(t)} (Flight ${rs(d.f)} · Cab ${rs(d.c)} · Stay / Other ${rs(d.o)})`}
+                title={describe(d)}
               >
-                <span className={s.barLabel}>{t > 0 && i % every === 0 ? tag(t) : ""}</span>
+                <span className={s.barLabel}>{d.unavailable ? "—" : (t > 0 || d.date) && i % every === 0 ? tag(t) : ""}</span>
                 <div className={s.stack}>
                   {/* Each part carries its own amount (user 2026-12-21), when the part is tall enough to hold it. */}
-                  {([["f", COLOR.flight], ["c", COLOR.cab], ["o", COLOR.stay]] as const).map(([k, bg]) => {
+                  {SPEND_PARTS.map(([k, , bg]) => {
                     const v = d[k];
                     // Every part shows its amount (user 2026-12-21): a part too thin for text is drawn 13px tall.
                     return (
@@ -133,6 +239,10 @@ function Stacked({ data }: { data: Col[] }) {
         {data.map((d, i) => (
           <span key={i} className={s.xlabel}>
             {i % every === 0 ? d.x : ""}
+            {d.date && <>
+              <span className={s.weekDate}>{d.range ?? short(d.date)}</span>
+              <span className={s.weekTrips}>{d.unavailable ? "—" : `${d.trips} trip${d.trips === 1 ? "" : "s"}${d.partial ? " · Partial" : ""}`}</span>
+            </>}
           </span>
         ))}
       </div>
@@ -172,6 +282,7 @@ function SectorRow({ line, zebra, total }: { line: SectorLine; zebra?: boolean; 
 }
 
 export default function TravelDashboard({
+  today,
   rows,
   readAt,
   undated,
@@ -186,6 +297,7 @@ export default function TravelDashboard({
   initialPay,
   initialCity,
 }: {
+  today: string;
   rows: MmtRow[];
   readAt: number;
   undated: string[];
@@ -216,8 +328,8 @@ export default function TravelDashboard({
   const [mode, setMode] = useState(isKind(initialMode) ? initialMode : "");
   const [pay, setPay] = useState(isPay(initialPay) ? initialPay : "");
   const [city, setCity] = useState(initialCity);
-  const [view1, setView1] = useState<"daily" | "weekly">("daily");
-  const [view2, setView2] = useState<"week" | "month">("week");
+  const [view1, setView1] = useState<"trend" | "daily" | "weekly">("trend");
+  const [view2, setView2] = useState<"weeks" | "previous" | "week" | "month">("weeks");
 
   // New sheet rows show up on their own: the page asks the server again every minute.
   useEffect(() => {
@@ -285,8 +397,19 @@ export default function TravelDashboard({
     return stop;
   });
 
+  // D is today in India on the latest view, even when the sheet is a day behind.
+  // Historical reports include the selected To date as the last completed day (D-1).
+  const reference = t >= latest || t >= today ? today : addDays(t, 1);
+  const trendRows = filterMmt(rows, addDays(reference, -28), addDays(reference, -1), by, role, mode, pay, city);
+  const selectedWeek = weekTrend(reference, 7, trendRows, first, latest);
+  const previousWeek = weekTrend(reference, 14, trendRows, first, latest);
+  const sharedMax = view1 === "trend" && view2 === "previous"
+    ? Math.max(...[...selectedWeek.data, ...previousWeek.data].map(d => d.f + d.c + d.o))
+    : undefined;
   let chart1: Col[];
-  if (view1 === "daily") {
+  if (view1 === "trend") {
+    chart1 = selectedWeek.data;
+  } else if (view1 === "daily") {
     const n = Math.min(days, 62);
     const start = addDays(t, -(n - 1));
     const every = n > 14 ? Math.ceil(n / 10) : 1;
@@ -306,15 +429,36 @@ export default function TravelDashboard({
       .map((k) => ({ x: `Wk ${short(k)}`, title: `Week of ${short(k)}`, ...cols(weeks.get(k)!) }));
   }
 
+  // These chart windows never change the report, table or download dates.
+  const todayOnly = f === today && t === today;
+  const comparisonStart = !todayOnly ? f
+    : view2 === "month" ? `${today.slice(0, 8)}01`
+    : view2 === "week" ? addDays(today, -6) : f;
+  // A month can exceed the 28-day trend window, so start from the full sheet.
+  const comparisonRows = comparisonStart !== f
+    ? filterMmt(rows, comparisonStart, t, by, role, mode, pay, city)
+    : list;
   const chart2: Col[] =
-    view2 === "week"
-      ? ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((x, i) => {
-          const l = list.filter((r) => weekday(r.date) === i);
+    view2 === "weeks" ? weeklyTotals(reference, trendRows, first, latest) :
+    view2 === "previous" ? previousWeek.data : view2 === "week"
+      ? WEEKDAYS.map((x, i) => {
+          const l = comparisonRows.filter((r) => weekday(r.date) === i);
+          if (todayOnly) {
+            const date = addDays(today, -((weekday(today) - i + 7) % 7));
+            const unavailable = date < first || date > latest;
+            const title = `${x}, ${short(date)}`;
+            return { x, date, trips:l.length, unavailable, ...cols(l),
+              title: unavailable ? title : `${title}, ${l.length} trip${l.length === 1 ? "" : "s"}` };
+          }
           return { x: `${x} (${l.length})`, title: `${x}, ${l.length} trips`, ...cols(l) };
         })
-      : Array.from({ length: 31 }, (_, i) => {
-          const l = list.filter((r) => Number(r.date.slice(8)) === i + 1);
-          return { x: String(i + 1), title: `Day ${i + 1}, ${l.length} trips`, ...cols(l) };
+      : Array.from({ length: todayOnly ? daysIn(comparisonStart, t) : 31 }, (_, i) => {
+          const l = comparisonRows.filter((r) => Number(r.date.slice(8)) === i + 1);
+          const date = todayOnly ? addDays(comparisonStart, i) : undefined;
+          const unavailable = !!date && (date < first || date > latest);
+          const label = date ? short(date) : `Day ${i + 1}`;
+          return { x: String(i + 1), unavailable,
+            title: unavailable ? label : `${label}, ${l.length} trip${l.length === 1 ? "" : "s"}`, ...cols(l) };
         });
 
   const payTot = table.total.byPay;
@@ -560,27 +704,37 @@ export default function TravelDashboard({
 
         <div className={`${s.card} ${s.full}`}>
           <div className={s.head}>
-            <h2 className={s.h3}>Selected range — day-by-day spend</h2>
-            <Toggle value={view1} options={[["daily", "Daily Trend"], ["weekly", "Weekly Comparison"]]} onChange={setView1} />
+            <div>
+              <h2 className={s.h3}>{view1 === "trend" ? `Weekly trend · ${selectedWeek.range}` :
+                view1 === "daily" ? "Selected range — day-by-day spend" : "Selected range — weekly spend"}</h2>
+              {view1 === "trend" && <p className={s.sub}>{selectedWeek.summary} · D = {short(reference)} IST</p>}
+            </div>
+            <Toggle value={view1} options={[["trend", "Weekly Trend"], ["daily", "Daily Trend"], ["weekly", "Weekly Comparison"]]} onChange={setView1} />
           </div>
           <Keys />
-          <Stacked data={chart1} />
+          <Stacked data={chart1} sharedMax={sharedMax} />
         </div>
 
         <div className={`${s.card} ${s.full}`}>
           <div className={s.head}>
             <div>
-              <h2 className={s.h3}>{view2 === "week" ? "Weekly day-wise spend comparison (Mon – Sun)" : "Monthly day-wise spend comparison (Day 1 – 31)"}</h2>
+              <h2 className={s.h3}>{view2 === "weeks" ? `Weekly spend · ${rangeLabel(addDays(reference, -28), addDays(reference, -1))}` :
+                view2 === "previous" ? `Previous week trend · ${previousWeek.range}` :
+                  view2 === "week" ? `Spend by weekday · ${rangeLabel(comparisonStart, t)}` :
+                  `Spend by day of month · ${rangeLabel(comparisonStart, t)}`}</h2>
               <p className={s.sub}>
-                {view2 === "week"
-                  ? "Compares cumulative spend & trip count across days of the week in selected range"
-                  : "Compares cumulative spend & trip count for each day of the month in selected range"}
+                {view2 === "weeks" ? "Week 4 is the most recent week." :
+                  view2 === "previous" ? `${previousWeek.summary} · D = ${short(reference)} IST` : view2 === "week"
+                  ? todayOnly ? "Today and the previous six days (IST), shown Monday to Sunday." : "Spend and trip count by weekday in the selected range."
+                  : todayOnly ? "Daily spend from the 1st through today (IST)." : "Spend and trip count by day of month in the selected range."}
               </p>
             </div>
-            <Toggle value={view2} options={[["week", "Weekly Day-Wise (Mon–Sun)"], ["month", "Monthly Day-Wise (Day 1–31)"]]} onChange={setView2} />
+            <Toggle value={view2} options={[["weeks", "Weekly Trend"], ["previous", "Previous Week"], ["week", "By Weekday"], ["month", "By Day of Month"]]} onChange={setView2} />
           </div>
-          <Keys />
-          <Stacked data={chart2} />
+          {view2 === "weeks" ? <WeeklySpend data={chart2} /> : <>
+            <Keys />
+            <Stacked data={chart2} sharedMax={sharedMax} />
+          </>}
         </div>
 
         <div className={`${s.card} ${s.full} ${s.tableBox}`}>

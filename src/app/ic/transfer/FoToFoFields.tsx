@@ -10,7 +10,7 @@ export interface OverdueItem {
   tag: string; // Asset Tag, or the item ID when there is none
   city: string;
   since: string; // formatted, e.g. "17 Nov 2026, 6:40 pm"
-  held: string; // "5 hours", "3 days"
+  held: string; // Formatted time held
   hoursAgo: number;
   overdue: boolean; // held 48h+ (shown in red)
   receipt: string; // batch the FO received it on ("" when unknown)

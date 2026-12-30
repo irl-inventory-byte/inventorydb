@@ -1,6 +1,6 @@
 import type { Hub, Person, QcBooking } from '@/lib/schema';
 import { replacementNeeded } from '@/lib/rig-replacement';
-import { formatIst } from '@/lib/time';
+import { formatIst, istDay } from '@/lib/time';
 import { businessOf, preparationOrder, imPreparesFor, isOpen, needsQc } from '@/lib/qc-tracker';
 
 export function reportingList(team: 'qc' | 'im', rows: QcBooking[], hubs: Hub[], now: number, people: Person[]) {
@@ -20,7 +20,7 @@ export function reportingList(team: 'qc' | 'im', rows: QcBooking[], hubs: Hub[],
   // Keep alerts live even when an open form pauses full queue refreshes.
   const replacements = rows.filter(replacementNeeded).sort(preparationOrder).map(b => {
     const move = replacementNeeded(b)!;
-    return {id:b.booking_id, name:b.fo_name, reported:formatIst(b.reported_at),
+    return {id:b.booking_id, name:b.fo_name, reported:formatIst(b.reported_at), day:istDay(Date.parse(b.report_at)),
       owner:byIm(b) ? 'IM' : 'QC', hub:names.get(b.hub) || b.hub, business:businessOf(b),
       rig:move.rig, recipient:move.name, missing:move.missing};
   });

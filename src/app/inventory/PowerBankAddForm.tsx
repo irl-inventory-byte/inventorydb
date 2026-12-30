@@ -227,7 +227,7 @@ export default function PowerBankAddForm({ hubs = [] }: { hubs?: Hubs }) {
         )}
       </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+      <div className={styles.addItemActions}>
         <button type="button" disabled={busy || !find.trim()} onClick={() => void lookup(find)}>
           {busy ? "Fetching…" : "Fetch details"}
         </button>

@@ -5,7 +5,7 @@ import { requireRole } from "@/lib/authz";
 import { HARDWARE_ROLES, QC_ROLES, itemType, storeForAll } from "@/lib/access";
 import { ITEM_TYPE_LABELS, QC_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import type { HardwareUpdate, QcCheck } from "@/lib/schema";
-import { formatIst } from "@/lib/time";
+import ItemHistory, { type HistoryRow } from "./ItemHistory";
 import styles from "../../admin/admin.module.css";
 import { applyCorrection } from "../actions";
 import CorrectionPanel from "../CorrectionPanel";
@@ -87,17 +87,6 @@ export default async function ItemPage({ params, searchParams }: InventoryItemPa
   const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
   const personName = new Map(people.map((p) => [p.person_id, p.name]));
   // City/Hub Audit confirmations merged into History as their own kind of row (no status change).
-  type HistoryRow = {
-    key: string;
-    when: string;
-    action: string;
-    from: string;
-    to: string;
-    hub: string;
-    status: string;
-    by: string;
-    note: string;
-  };
   // A receive right after a send to an IFO (Traveling) came from that IFO. Older receives named the original
   // sender instead, so show the IFO for those too (user, 2026-12-17).
   const byTime = [...history].sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
@@ -132,21 +121,6 @@ export default async function ItemPage({ params, searchParams }: InventoryItemPa
   ].sort((a, b) => Date.parse(a.when || "0") - Date.parse(b.when || "0"));
   const latestQc = qcChecks.at(-1);
   const attrs = parseAttributes(item.attributes);
-  // History sort order: newest first by default; ?sort=asc switches to oldest first.
-  const sortAsc = one(sp.sort) === "asc";
-  const sortedHistory = sortAsc ? historyRows : [...historyRows].reverse();
-  const sortHref = (asc: boolean) => `?${new URLSearchParams({ ...(asc && { sort: "asc" }) })}`;
-  const sortChip = (on: boolean) => ({
-    padding: "5px 12px",
-    borderRadius: 999,
-    border: "1px solid var(--edge)",
-    background: on ? "var(--btn-bg)" : "var(--background)",
-    color: on ? "var(--btn-text)" : "var(--secondary)",
-    textDecoration: "none",
-    fontWeight: on ? 700 : 500,
-    fontSize: "0.82rem",
-  });
-
   return (
     <main className={styles.pageWide}>
       <p className={styles.back}>
@@ -241,51 +215,7 @@ export default async function ItemPage({ params, searchParams }: InventoryItemPa
         />
       )}
 
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-        <h2 style={{ margin: 0 }}>History</h2>
-        {historyRows.length > 1 && (
-          <nav aria-label="Sort history" style={{ display: "flex", gap: 6 }}>
-            <Link href={sortHref(false)} aria-current={!sortAsc ? "true" : undefined} style={sortChip(!sortAsc)}>
-              Newest first
-            </Link>
-            <Link href={sortHref(true)} aria-current={sortAsc ? "true" : undefined} style={sortChip(sortAsc)}>
-              Oldest first
-            </Link>
-          </nav>
-        )}
-      </div>
-      {historyRows.length === 0 ? (
-        <p className={styles.muted}>No events yet. History starts with the first handover, correction or audit.</p>
-      ) : (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>When</th>
-              <th>Action</th>
-              <th>From → To</th>
-              <th>Hub</th>
-              <th>Status</th>
-              <th>By</th>
-              <th>Note</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sortedHistory.map((r) => (
-              <tr key={r.key}>
-                <td>{formatIst(r.when)} IST</td>
-                <td>{r.action}</td>
-                <td>
-                  {r.from} → {r.to}
-                </td>
-                <td>{r.hub}</td>
-                <td>{r.status}</td>
-                <td>{r.by}</td>
-                <td>{r.note}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <ItemHistory rows={historyRows} type={itemType(item)} />
     </main>
   );
 }

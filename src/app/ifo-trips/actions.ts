@@ -1,6 +1,6 @@
 "use server";
 
-import { readStops, arrivals, deliveries } from '@/lib/ifo-stops';
+import { readStops, hubSteps, deliveries } from '@/lib/ifo-stops';
 import { photoArea } from "@/lib/ifo-area";
 import { stampTripImage } from "@/lib/ifo-stamp-image";
 import { revalidatePath } from "next/cache";
@@ -354,12 +354,12 @@ export async function addReceipts(fd: FormData) {
   go("/ifo-trip", ok ? { ok: saved.length > 1 ? `${saved.length} more receipts added.` : "Receipt added." } : { error: "Receipts can be added only until you leave the hub." });
 }
 
-/** IFO, steps 2–5: a photo with the phone's location; works out how far off the place is and the next ETA. */
+/** IFO: verify the next photo step and measure distance from its expected location. */
 export async function checkIn(fd: FormData) {
   const { user, trip } = await ownTrip(field(fd, "id"));
   const step = field(fd, "step");
   const next = nextStep(trip);
-  const stops = arrivals(trip);
+  const stops = hubSteps(trip);
   const pending = stops.find(stop=>!stop.photo);
   const expected = next === 'arrived' ? pending?.key : next;
   if (!next || !photoStepsOf(trip).includes(next as PhotoStep) || step !== expected)

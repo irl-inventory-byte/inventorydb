@@ -1,6 +1,7 @@
 import type { Hub, QcBooking, Role } from "./schema";
 import { buildXlsx, type Cell } from "./xlsx";
 import { formatIst } from "./time";
+import { durationMinutes } from "./duration";
 
 /**
  * QC CHECKER TRACKER: one booking per FO and business visit.
@@ -14,10 +15,9 @@ import { formatIst } from "./time";
 /** Who opens the tile, and who does each part. Admin can do everything. */
 /** Who can open the tracker and its reports (every role, user 2026-12-16). Team tabs and saves stay team-only. */
 export const QC_TRACKER_ROLES: Role[] = ["admin", "im", "ifo", "fo", "rig", "hardware", "qc", "internal", "ic"];
-/** Only Ops, IM and Admin can close a confirmed handover. */
-export const QC_TRACKER_CLEAR_OUT_ROLES: Role[] = ["admin", "ic", "im"];
 export const QC_TRACKER_BOOK_ROLES: Role[] = ["admin", "ic"];
 export const QC_TRACKER_QC_ROLES: Role[] = ["admin", "qc"];
+/** Includes FO clear out after physical handover confirmation. */
 export const QC_TRACKER_IM_ROLES: Role[] = ["admin", "im"];
 
 /**
@@ -141,13 +141,18 @@ export function stageOf(b: QcBooking, now = Date.now()): Stage {
   if (b.reported_at) return "waiting";
   if (now - t(b.report_at) > NO_SHOW_AFTER_H * 3_600_000) return "no_show";
   if (b.ready_at) return needsQc(b) ? "ready" : "with_im";
-  if (b.rig_ids) return "preparing";
+  if (b.prep_at || b.rig_ids) return "preparing";
   return "booked";
+}
+
+/** Issued tickets remain active until clear out. No role can cancel a finished ticket. */
+export function activeBooking(b: QcBooking): boolean {
+  return !b.cancel_at && !b.exit_at && !b.leave_at;
 }
 
 /** Still in progress (rigs not yet with the FO, nothing closed it). */
 export function isOpen(b: QcBooking): boolean {
-  return !b.cancel_at && !b.exit_at && !b.leave_at && !b.issued_at;
+  return activeBooking(b) && !b.issued_at;
 }
 
 /** Item-only bookings are automatically Ready without preparation. */
@@ -237,6 +242,54 @@ export function matchesBookedOfficer(b: QcBooking, p?: FieldPerson): boolean {
   return !!p && activeFieldPerson(p) && p.person_id === b.fo_id && normalize(p.name) === normalize(b.fo_name);
 }
 
+/** Count people, not visits. Never merge two linked officers by display name.
+ * Older unlinked bookings can share a phone with a linked booking. Only use
+ * that link when the number identifies a single officer in this selection. */
+export function foAttendance(population: QcBooking[]) {
+  const byPhone = new Map<string, string | null>();
+  const phoneOf = (b: QcBooking) => (b.fo_phone || "").replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
+  // Resolve legacy identities against the same population for every status.
+  for (const b of population) {
+    const id = b.fo_id?.trim();
+    if (!id) continue;
+    const phone = phoneOf(b);
+    if (phone) byPhone.set(phone, byPhone.has(phone) && byPhone.get(phone) !== id ? null : id);
+  }
+  const identity = (b: QcBooking) => {
+    const id = b.fo_id?.trim();
+    const phone = phoneOf(b);
+    const linked = id || byPhone.get(phone);
+    if (linked) return `id:${linked}`;
+    if (phone && !byPhone.has(phone)) return `phone:${phone}`;
+    const name = b.fo_name?.trim().replace(/\s+/g, " ").toLowerCase();
+    return name ? `name:${b.hub}:${name}` : "";
+  };
+  const people = new Set<string>();
+  const reported = new Set<string>();
+  const repeat = new Set<string>();
+  for (const b of population) {
+    const key = identity(b);
+    if (!key) continue;
+    if (people.has(key)) repeat.add(key);
+    people.add(key);
+    if (b.reported_at) reported.add(key);
+  }
+  return {
+    total:people.size, reported:reported.size, repeated:repeat.size,
+    // An FO who reported on any visit cannot also count as an absent person.
+    neverReported: (b: QcBooking) => {
+      const key = identity(b);
+      return people.has(key) && !reported.has(key);
+    },
+    hasMultipleVisits: (b: QcBooking) => repeat.has(identity(b)),
+    count: (visits: QcBooking[]) => new Set(visits.map(identity).filter(Boolean)).size,
+  };
+}
+
+export function uniqueFoCount(visits: QcBooking[], population = visits) {
+  return foAttendance(population).count(visits);
+}
+
 /** How many times each FO (by fo_id) reported late, across all bookings. */
 export function lateCounts(rows: QcBooking[]): Map<string, number> {
   const m = new Map<string, number>();
@@ -252,7 +305,7 @@ export const LATE_CLEARED_KEY = "qc_late_cleared";
 export const CANCEL_REASONS = ["FO did not come", "FO on leave", "Wrong booking", "Plan changed", "Other"];
 
 export function trackerStats(rows: QcBooking[], now = Date.now(), precision: "minutes" | "seconds" = "minutes") {
-  // Analytics formats fractional minutes at display time. Other views and Excel use whole minutes.
+  // Use fractional minutes for duration labels; keep whole minutes for legacy numeric consumers.
   const avg = (xs: number[]) => {
     const v = xs.filter((x) => Number.isFinite(x) && x >= 0);
     if (!v.length) return null;
@@ -324,9 +377,15 @@ export function roadOf(b: Pick<QcBooking, "note">): { roadMin: number; km?: numb
   const roadMin = Number(m[1]);
   return { roadMin, km: m[2] ? Number(m[2]) : undefined, totalMin: roadMin + Number(m[3]) };
 }
-export function minutesText(min: number): string {
-  const h = Math.floor(min / 60), m = min % 60;
-  return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
+export { durationMinutes as minutesText };
+
+/** The stored road segment also supplies numeric data for reports. Only change its display. */
+export function bookingNoteText(note: string) {
+  return note.replace(/ · road (\d+) min( \([\d.]+ km\))? \+ (\d+) min = ((?:\d+ h )?\d+ (?:min|m)|(?:\d+h )?\d+m \d+s)(?= · |$)/,
+    (_, road, km, buffer) => {
+      const travel = Number(road), extra = Number(buffer);
+      return ` · road ${durationMinutes(travel)}${km ?? ""} + ${durationMinutes(extra)} = ${durationMinutes(travel + extra)}`;
+    });
 }
 
 export const RECORD_TEXT_FILTERS = ["fo", "ops", "ic", "qc", "im"] as const;
@@ -334,7 +393,7 @@ export type RecordTextFilters = Partial<Record<(typeof RECORD_TEXT_FILTERS)[numb
 
 export function filterBookings(rows: QcBooking[], f: { from: string; to: string; hub?: string; q?: string } & RecordTextFilters) {
   const lo = f.from ? Date.parse(`${f.from}T00:00:00+05:30`) : -Infinity;
-  const hi = f.to ? Date.parse(`${f.to}T23:59:59+05:30`) : Infinity;
+  const hi = f.to ? Date.parse(`${f.to}T23:59:59.999+05:30`) : Infinity;
   const q = (f.q ?? "").trim().toLowerCase();
   const low = (v?: string) => (v ?? "").trim().toLowerCase();
   const [fo, ops, ic, qc, im] = [low(f.fo), low(f.ops), low(f.ic), low(f.qc), low(f.im)];
@@ -358,11 +417,10 @@ const mins = (a: string, b: string): Cell => {
   const m = minutesBetween(a, b);
   return Number.isFinite(m) && a && b ? Math.round(m) : "";
 };
+const intervalLabel = (a: string, b: string) => a && b ? durationMinutes(minutesBetween(a, b)) : "—";
 
-export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string): Buffer {
+export function bookingSheet(sorted: QcBooking[], hubs: Hub[], now: number) {
   const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
-  const now = Date.now();
-  const sorted = [...rows].sort((a, b) => t(a.report_at) - t(b.report_at));
   const header = [
     "Booking", "Status", "Business", "Road (min)", "Road (km)", "Total time (min)", "FO", "FO phone", "Location", "Rigs", "Rig IDs", "Reporting time", "Business start",
     "Booked at", "Booked by (Ops)", "Late booking", "QC prepared at", "Prepared by", "Ready at", "Ready by",
@@ -372,6 +430,7 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     "Edits", "Last edit reason", "Note",
     ...KIT_PER_RIG.map((k) => k.name),
     "Booked → ready (min)", "FO wait: reported → issued (min)", "Handover → issued (min)",
+    "Road duration", "Total duration", "Booked → ready", "FO wait: reported → issued", "Handover → issued",
   ];
   const data: Cell[][] = sorted.map((b) => [
     b.booking_id, STAGE_LABEL[stageOf(b, now)], businessOf(b), roadOf(b)?.roadMin ?? "", roadOf(b)?.km ?? "", roadOf(b)?.totalMin ?? "", b.fo_name, b.fo_phone, hubName.get(b.hub) ?? b.hub, Number(b.rigs) || 0,
@@ -383,8 +442,20 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     Number(b.edit_count) || 0, b.edit_reason, b.note,
     ...kitCounts(b),
     mins(b.created_at, b.ready_at), mins(b.reported_at, b.issued_at), mins(measuredStart(b), b.issued_at),
+    durationMinutes(roadOf(b)?.roadMin ?? null), durationMinutes(roadOf(b)?.totalMin ?? null),
+    intervalLabel(b.created_at, b.ready_at), intervalLabel(b.reported_at, b.issued_at), intervalLabel(measuredStart(b), b.issued_at),
   ]);
-  const s = trackerStats(rows, now);
+  return { name: "Bookings", header, rows: data };
+}
+
+export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string): Buffer {
+  const hubName = new Map(hubs.map((h) => [h.hub_id, h.name]));
+  const now = Date.now();
+  const sorted = [...rows].sort((a, b) => t(a.report_at) - t(b.report_at));
+  const s = trackerStats(rows, now, "seconds");
+  // Retain the original numeric columns for existing spreadsheets that use them in formulas.
+  const averageRow = (label: string, value: number | null): Cell[] =>
+    [label, value === null ? "" : Math.round(value), durationMinutes(value)];
   const summary: Cell[][] = [
     [label, ""],
     ["Bookings", s.bookings],
@@ -394,18 +465,18 @@ export function buildTrackerXlsx(rows: QcBooking[], hubs: Hub[], label: string):
     ["Not reported (no-shows)", s.noShows],
     ["Late FOs", s.lateFos],
     ["Late bookings (after deadline)", s.lateBookings],
-    ["Avg booked → ready (min)", s.avgPrep ?? ""],
-    ["Avg FO wait, reported → issued (min)", s.avgWait ?? ""],
-    ["Avg handover → issued (min)", s.avgHand ?? ""],
+    averageRow("Avg booked → ready (min)", s.avgPrep),
+    averageRow("Avg FO wait, reported → issued (min)", s.avgWait),
+    averageRow("Avg handover → issued (min)", s.avgHand),
   ];
   const late = sorted.filter((b) => !b.cancel_at && isLateFo(b));
   return buildXlsx([
-    { name: "Summary", header: ["What", "Value"], rows: summary },
-    { name: "Bookings", header, rows: data },
+    { name: "Summary", header: ["What", "Value", "Duration"], rows: summary },
+    bookingSheet(sorted,hubs,now),
     {
       name: "Late FOs",
-      header: ["Business", "FO", "FO phone", "Location", "Reporting time", "Reported at", "Minutes late", "Booked by (Ops)"],
-      rows: late.map((b) => [businessOf(b), b.fo_name, b.fo_phone, hubName.get(b.hub) ?? b.hub, when(b.report_at), when(b.reported_at), mins(b.report_at, b.reported_at), b.created_by_name]),
+      header: ["Business", "FO", "FO phone", "Location", "Reporting time", "Reported at", "Minutes late", "Booked by (Ops)", "Late by"],
+      rows: late.map((b) => [businessOf(b), b.fo_name, b.fo_phone, hubName.get(b.hub) ?? b.hub, when(b.report_at), when(b.reported_at), mins(b.report_at, b.reported_at), b.created_by_name, intervalLabel(b.report_at, b.reported_at)]),
     },
   ]);
 }

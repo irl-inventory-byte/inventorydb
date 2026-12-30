@@ -112,6 +112,8 @@ module.exports = async function checkReturn(store, now, saveTicket, setRole) {
   store.commitQcReturn = commit;
   const attempts = await Promise.all([pull(), pull()]);
   assert.equal(attempts.filter((r) => !r.failed).length, 1, JSON.stringify(attempts));
+  assert.equal(attempts.find(r=>!r.failed).reassignId, issued.booking_id);
+  assert(!attempts.find(r=>r.failed).reassignId);
   const reopened = await ticket();
   assert.equal(reopened.reported_at, now);
   assert(reopened.returned_at);
@@ -274,7 +276,9 @@ module.exports = async function checkReturn(store, now, saveTicket, setRole) {
   fd.append("returnRig", "IC-999");
   assert((await pull()).failed);
   fd.set("returnRig",ids[0]);
-  assert.match((await pull()).message,/Still with Officer: IC-702/);
+  const partialReturn=await pull();
+  assert.match(partialReturn.message,/Still with Officer: IC-702/);
+  assert(!partialReturn.reassignId);
   const part = await ticket();
   assert.equal(part.rig_ids,ids[1]);
   assert.equal(part.issue_batch,"split");
@@ -288,10 +292,14 @@ module.exports = async function checkReturn(store, now, saveTicket, setRole) {
   assert((await pull()).failed, "stale selection must not return another rig");
   fd.set("returnVersion",returnVersion(part));
   setRole("qc"); fd.delete("from");
-  assert.match((await pull()).message,/Preparation reopened/);
+  const finalReturn=await pull();
+  assert.match(finalReturn.message,/Preparation reopened/);
+  assert.equal(finalReturn.reassignId,issued.booking_id);
   assert.equal((await store.getItem(ids[1])).status,"with_qc");
   assert.equal((await ticket()).issue_batch,"");
   assert.equal((await ticket()).rigs,"2");
+  assert.deepEqual(require('../src/lib/qc-swaps').returnedSlots(await ticket()).map(s=>[s.id,s.team]),
+    [[ids[0],"IM"],[ids[1],"QC"]]);
   assert.equal((await read("return")).filter(c=>c.checkout==="split").length,2);
   console.log("One-by-one rig returns to IM and QC passed");
   console.log("IM Receive screen, confirmation, role checks, stock and duplicate guard passed");

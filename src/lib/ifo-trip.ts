@@ -17,7 +17,7 @@
 
 export const IFO_TRAVEL_VIEWER = "pprajwal@ailabs.instawork.com";
 
-const PHOTO_REJECTORS = [
+export const IFO_DESK_EMAILS = [
   "vd@ailabs.instawork.com",
   "as@ailabs.instawork.com",
   "ahonnappakudarikotagi@ailabs.instawork.com",
@@ -25,11 +25,12 @@ const PHOTO_REJECTORS = [
   "mjoshi@ailabs.instawork.com",
 ];
 
+// Rejecting a pending photo does not grant trip management or final approval.
+const PHOTO_REJECTORS = [...IFO_DESK_EMAILS, "ayadav@instawork.com"];
+
 export function canRejectIfoPhoto(user: { email?: string | null; viewOnly?: boolean }) {
   return !user.viewOnly && PHOTO_REJECTORS.includes(user.email?.trim().toLowerCase() ?? "");
 }
-
-export const IFO_DESK_EMAILS = [...PHOTO_REJECTORS];
 
 export function canManageIfoTrips(user: { email?: string | null }): boolean {
   return IFO_DESK_EMAILS.includes(String(user.email ?? "").trim().toLowerCase());
@@ -159,7 +160,7 @@ export interface IfoTrip {
   receipt_at: string;
   /** Receipts after the first (user 2026-12-23: an IFO may have more than one). */
   more_receipts: ItemPhoto[];
-  checkins: Partial<Record<PhotoStep | `stop_${number}`, CheckIn>>;
+  checkins: Partial<Record<PhotoStep | `stop_${number}` | `depart_${number}`, CheckIn>>;
   received: ItemCounts;
   received_at: string;
   received_by: string;
@@ -223,7 +224,10 @@ export function whereNow(t: IfoTrip): { text: string; tone: "grey" | "amber" | "
   if (t.checkins.arrived) return { text: `Reached ${t.to_city} hub, to check`, tone: "green" };
   if (t.stops?.length) {
     const next = t.stops.findIndex((_,i) => !t.checkins[`stop_${i+1}`]);
-    if (next > 0) return {text:`Reached ${t.stops[next-1].city} · Next: ${t.stops[next].city}`, tone:"amber"};
+    if (next > 0) {
+      const action = t.checkins[`depart_${next}`] ? "Left" : "Reached";
+      return {text:`${action} ${t.stops[next-1].city} hub · Next: ${t.stops[next].city}`, tone:"amber"};
+    }
   }
   if (t.checkins.landed) return { text: `Landed in ${t.stops?.[0]?.city ?? t.to_city}`, tone: "amber" };
   if (t.checkins.airport) return { text: `At airport (${t.from_city})`, tone: "amber" };
@@ -374,16 +378,7 @@ export function ifoTurns(ifos: { person_id: string; name: string }[], trips: Ifo
   );
 }
 
-/** "98 h (4 days)" / "5 h". */
-export function hoursText(h: number): string {
-  return h >= 24 ? `${h} h (${Math.floor(h / 24)} day${h >= 48 ? "s" : ""})` : `${h} h`;
-}
-
-/** "1 h 10 min" / "35 min". */
-export function minutesText(m: number): string {
-  const r = Math.max(1, Math.round(m));
-  return r >= 60 ? `${Math.floor(r / 60)} h${r % 60 ? ` ${r % 60} min` : ""}` : `${r} min`;
-}
+export { durationHours as hoursText, durationMinutes as minutesText } from "./duration";
 
 /** Stop desk edits before they could invalidate evidence supplied by an IFO or IM. */
 export function canEditTrip(t: IfoTrip) {

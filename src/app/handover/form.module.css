@@ -86,6 +86,71 @@
   background: var(--soft-bg);
 }
 
+.issueGroup {
+  min-width: 0;
+  max-width: 480px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.issueGroup legend {
+  padding: 8px 0 0;
+  line-height: 1.4;
+}
+.issueOptions {
+  display: flex;
+  gap: 10px;
+  margin: 10px 0 7px;
+}
+.issueOptions label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  flex: 1;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.issueOptions input {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+  color: var(--muted-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.issueOptions input:checked {
+  background: var(--btn-bg);
+  border-color: var(--btn-bg);
+}
+.issueOptions input:checked::after {
+  content: "";
+  width: 5px;
+  height: 9px;
+  border: solid var(--btn-text);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.issueOptions label:has(:checked) {
+  border-color: var(--btn-bg);
+  background: color-mix(in srgb, var(--btn-bg) 10%, transparent);
+}
+.issueOptions label:has(:focus-visible) {
+  outline: 2px solid var(--btn-bg);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .issueOptions input { appearance: auto; }
+  .issueOptions input:checked::after { content: none; }
+}
+
 .hint {
   margin: 0;
   color: var(--muted-text);

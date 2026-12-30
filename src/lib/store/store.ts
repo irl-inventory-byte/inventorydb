@@ -1,3 +1,4 @@
+import { issuedBatches } from "../qc-swaps";
 import {
   findInconsistencies,
   type Inconsistency,
@@ -469,12 +470,18 @@ export class Store {
     }
     if (!this.backend.commitQcIssue) throw new Error("Storage does not support atomic QC return.");
     await this.backend.commitQcIssue(events, items, {...reopened, returnBatch:original.issue_batch,
+      returnBatches:JSON.stringify(Object.fromEntries(issuedBatches(original))), returnLog:original.release_log || "",
       returnRigs:original.rig_ids, returnIssuedAt:original.issued_at});
   }
 
   /**
    * Save events first, then the derived item records.
    */
+  async commitLabelBatch(events:ItemEvent[], items:Item[], labels:string, checks:string, expected:string) {
+    if (!this.backend.commitQcIssue || !events.length || items.length !== events.length) throw Error('Invalid label checkout');
+    await this.backend.commitQcIssue(events,items,{labels,checks,expected});
+  }
+
   async commitBatch(
     events: ItemEvent[],
     items: Item[],

@@ -54,7 +54,7 @@ const ADMIN_GROUPS: TileGroup[] = [
     title: "Quality check",
     desc: "Rig checks, QC Fail to Hardware, QC checkout tracker, QC dashboard, QC Station, Hardware Maintenance and Lifecycle & RCA.",
     icon: "check",
-    members: ["Rig checks", "QC Fail to Hardware", "QC checkout tracker", "QC dashboard", "QC Station", "Hardware Maintenance", "Shared Lifecycle & RCA"],
+    members: ["QC Handoff and Labelling Process", "Rig checks", "QC Fail to Hardware", "QC checkout tracker", "QC dashboard", "QC Station", "Hardware Maintenance", "Shared Lifecycle & RCA"],
   },
   {
     key: "hardware",
@@ -154,6 +154,13 @@ const WORK: Tile[] = [
     desc: "Every rig with its QC result and latest hardware update.",
     icon: "check",
     roles: ["admin", "im", "hardware", "qc"],
+  },
+  {
+    href: "/qc/labels",
+    title: "QC Handoff and Labelling Process",
+    desc: "Hand over rigs, print labels and review each IC’s history.",
+    icon: "truck",
+    roles: ["admin", "im", "qc", "hardware"],
   },
   {
     href: "/qc/handover",

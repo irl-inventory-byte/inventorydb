@@ -368,7 +368,7 @@ export class PostgresBackend implements TableBackend {
   private async write(tab: TabName, rows: Row[], onConflict: "error" | "update", qc?: { items: Row[]; issue: Row }) {
     if (tab === "events") {
       const ids = [...new Set(rows.map((r) => String(r.event_id ?? "")))];
-      const checks = qc?.issue.returnBatch ? returnChecks(rows) : [];
+      const checks: Row[] = qc?.issue.labels ? JSON.parse(qc.issue.checks) : qc?.issue.returnBatch ? returnChecks(rows) : [];
       const checkIds = checks.map(c => c.check_id);
       await this.tx(async (client) => {
         // Match the QC writer's check-before-item lock order. The movement,
@@ -443,12 +443,33 @@ export class PostgresBackend implements TableBackend {
         } else if (qc) {
           // Existing items only, under the event save's item locks. Never overwrite
           // item types or metadata: changing those needs itemWrite's recount.
+          if (qc.issue.labels) {
+            // Check the exact custody version under the same locks as the movement.
+            const held = await client.query(`select i.item_id from items i join jsonb_to_recordset($1)
+              x(item_id text, last_event_id text, status text, current_holder text, current_hub text)
+              on i.item_id=x.item_id and i.status=x.status and i.current_holder=x.current_holder
+              and i.current_hub=x.current_hub and i.last_event_id=x.last_event_id where i.item_type='rig' for update of i`, [qc.issue.expected]);
+            if (held.rowCount !== qc.items.length) throw Error('Stale label handoff');
+            await client.query(`insert into qc_handoff_labels(id,ic,cycle,name,city,remark,at_ms,copies,recipient)
+              select id,ic,cycle,name,city,remark,at,copies,recipient from jsonb_to_recordset($1)
+              x(id text,ic text,cycle text,name text,city text,remark text,at bigint,copies int,recipient text)`, [qc.issue.labels]);
+          }
           const custody = await client.query(`update items i set status=x.status, current_holder=x.current_holder,
             current_hub=x.current_hub, sub_team=x.sub_team, last_event_id=x.last_event_id, updated_at=x.updated_at
             from jsonb_to_recordset($1) x(item_id text,status text,current_holder text,current_hub text,
               sub_team text,last_event_id text,updated_at text) where i.item_id=x.item_id`, [JSON.stringify(qc.items)]);
           if (custody.rowCount !== qc.items.length) throw new Error("QC checkout item missing.");
           const t = qc.issue;
+          if (t.labels) { /* no FO booking to update */ } else if (t.swapBatch) {
+            const updated = await client.query(`update qc_tracker set rig_ids=$2, release_log=$3,
+              issued_at=$4, issued_by=$5, issue_batch=$6, updated_at=$4, confirmed_at='', confirmed_by='',
+              handover_owner='', handover_name=''
+              where booking_id=$1 and issue_batch=$7 and rig_ids=$8 and release_log=$9 and fo_id=$10
+                and handover_owner=$11 and cancel_at='' and leave_at='' and exit_at=''`,
+              [t.booking_id,t.rig_ids,t.release_log,t.issued_at,t.issued_by,t.issue_batch,
+                t.swapBatch,t.swapRigs,t.swapLog,t.fo_id,t.swapOwner]);
+            if (updated.rowCount !== 1) throw new Error("Replacement reservation changed.");
+          } else {
           // Compare against the original assignment, then correct it in the same custody transaction.
           const ticket = await client.query(`update qc_tracker set handover_owner='', handover_name='',
             fo_id=coalesce($11,fo_id), fo_name=coalesce($12,fo_name), fo_phone=coalesce($13,fo_phone),
@@ -464,6 +485,7 @@ export class PostgresBackend implements TableBackend {
               ...(t.previousFoId !== undefined ? [t.fo_id,t.fo_name,t.fo_phone,t.edit_reason,t.edit_count,t.edit_at,t.previousOwner,t.previousUpdate]
                 : [null,null,null,null,null,null,null,null]), t.hand_at || t.issued_at, t.hand_by || t.issued_by]);
           if (ticket.rowCount !== 1) throw new Error("QC ticket changed. Reopen it before sending.");
+          }
         }
         const totalsBefore = edited.length ? await totalsOf(client, "e.event_id = any($1)", [edited]) : [];
         if (kept.length) await this.insert(client, tab, kept, onConflict);
@@ -1467,18 +1489,18 @@ async function returnToQc(client: PoolClient, items: Row[], t: Row) {
     from jsonb_to_recordset($1) x(item_id text,status text,current_holder text,last_event_id text), events e
     where x.status in ('in_stock','with_qc') and i.item_id=x.item_id and i.item_type='rig' and i.current_holder=$2 and i.status in ('with_fo','traveling')
       and e.event_id=i.last_event_id and e.item_id=i.item_id and e.status_after=i.status and e.hub=i.current_hub
-      and e.action='check_out' and e.to_id=$2 and e.batch_id=$3
+      and e.action='check_out' and e.to_id=$2 and e.batch_id=($3::jsonb ->> x.item_id)
       and not exists (select 1 from events later where later.item_id=i.item_id and later._seq>e._seq
                       and later.event_id<>x.last_event_id)`,
-    [JSON.stringify(items), t.fo_id, t.returnBatch, t.hub, t.returned_at]);
+    [JSON.stringify(items), t.fo_id, t.returnBatches, t.hub, t.returned_at]);
   if (result.rowCount !== items.length) throw new Error('Rig custody changed before QC return.');
   // Preserve issue and handover details while any rig remains with the FO.
   const reset = t.rig_ids ? '' : `prep_at='', prep_by='', ready_at='', ready_by='',
       handover_owner='', handover_name='', hand_at='', hand_by='', issued_at='', issued_by='', issue_batch='',
       confirmed_at='', confirmed_by='',`;
-  const ticket = await client.query(`update qc_tracker set rig_ids=$11, ${reset} returned_at=$7, updated_at=$7, edit_at=$7, edit_reason=$8, edit_count=$9
-    where booking_id=$1 and issue_batch=$2 and issued_at=$3 and rig_ids=$4 and fo_id=$5 and hub=$6
+  const ticket = await client.query(`update qc_tracker set rig_ids=$11, release_log=$12, ${reset} returned_at=$7, updated_at=$7, edit_at=$7, edit_reason=$8, edit_count=$9
+    where booking_id=$1 and issue_batch=$2 and issued_at=$3 and rig_ids=$4 and fo_id=$5 and hub=$6 and release_log=$13
       and exit_at='' and cancel_at='' and leave_at='' and rigs=$10`,
-    [t.booking_id,t.returnBatch,t.returnIssuedAt,t.returnRigs,t.fo_id,t.hub,t.returned_at,t.edit_reason,t.edit_count,t.rigs,t.rig_ids]);
+    [t.booking_id,t.returnBatch,t.returnIssuedAt,t.returnRigs,t.fo_id,t.hub,t.returned_at,t.edit_reason,t.edit_count,t.rigs,t.rig_ids,t.release_log,t.returnLog]);
   if (ticket.rowCount !== 1) throw new Error('Checkout changed before QC return.');
 }

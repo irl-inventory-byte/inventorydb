@@ -4,7 +4,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { revalidatePath } from "next/cache";
 import { MAX_BULK_ROWS } from "./bulk-booking-limit";
 import { outgoingMove } from "@/lib/rig-replacement";
-import { returnIssuedRigs } from "@/lib/qc-return";
+import { latestQcMap } from "@/lib/rig-state";
+import { allocationSlots, invalidReservation, needsReassignment, pendingSwaps, recoverPartialReturns, replacementSend, reservations, reservedIds, slotLog, slotsOf, swapVersion, withSlots, type RigSlot } from "@/lib/qc-swaps";
+import { reservationHistory, returnIssuedRigs } from "@/lib/qc-return";
 import { canReturnIssued, returnVersion, allocationVersion, canReassign } from "@/lib/qc-cycle";
 import { currentAllocations, currentTicket, handoverOwner, handoverConflict, withBooking, withBookings, expired } from "@/lib/qc-cycle";
 import { redirect } from "next/navigation";
@@ -18,12 +20,11 @@ import {
   MAX_KIT_COUNT,
   QC_TRACKER_BOOK_ROLES,
   preparationStarted,
-  QC_TRACKER_CLEAR_OUT_ROLES,
   QC_TRACKER_IM_ROLES,
   QC_TRACKER_QC_ROLES,
   fromLocalInput,
   isLateBooking,
-  isOpen,
+  activeBooking, isOpen,
   kitCounts,
   LATE_CLEARED_KEY,
   lateCounts,
@@ -73,11 +74,11 @@ const field = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
 // still navigate normally, and concurrent requests retain their own response mode.
 const inQueue = new AsyncLocalStorage<boolean>();
 class TicketFeedback extends Error {
-  constructor(readonly message: string, readonly failed: boolean) { super(message); }
+  constructor(readonly message: string, readonly failed: boolean, readonly reassignId?: string) { super(message); }
 }
 function back(view: string, q: Record<string, string>): never {
   if (inQueue.getStore() && !q.ticket && (q.error || q.ok)) {
-    throw new TicketFeedback(q.error || q.ok, !!q.error);
+    throw new TicketFeedback(q.error || q.ok, !!q.error, q.reassignId);
   }
   redirect(`${PAGE}?${new URLSearchParams({ view, ...q })}`);
 }
@@ -85,6 +86,8 @@ function back(view: string, q: Record<string, string>): never {
 export async function saveTicket(action: string, fd: FormData) {
   const handlers = new Map<string, (data: FormData) => Promise<void>>([
     ["startPrep", startPrep], ["prepareBooking", prepareBooking], ["pullBack", pullBack],
+    ["replaceReservedRig", replaceReservedRig],
+    ["assignReturnedRig", assignReturnedRig],
     ["imStep", imStep], ["imCancel", imCancel], ["cancelBooking", cancelBooking],
   ]);
   const handler = handlers.get(action);
@@ -94,7 +97,7 @@ export async function saveTicket(action: string, fd: FormData) {
     return { failed: false, message: "Saved." };
   } catch (err) {
     if (!(err instanceof TicketFeedback)) throw err;
-    return { failed: err.failed, message: err.message };
+    return { failed: err.failed, message: err.message, reassignId: err.reassignId };
   }
 }
 
@@ -209,7 +212,7 @@ function newRow(f: Fields, by: { email: string; name: string }): QcBooking {
   const now = istTimestamp();
   const empty = Object.fromEntries(
     ["rig_ids", "prep_at", "prep_by", "ready_at", "ready_by", "reported_at", "reported_by", "hand_at", "hand_by", "handover_owner", "handover_name", "issued_at",
-      "issued_by", "issue_batch", "returned_at", "confirmed_at", "confirmed_by", "exit_at", "exit_by", "leave_at", "leave_by", "cancel_at", "cancel_by", "cancel_reason",
+      "issued_by", "issue_batch", "returned_at", "release_log", "confirmed_at", "confirmed_by", "exit_at", "exit_by", "leave_at", "leave_by", "cancel_at", "cancel_by", "cancel_reason",
       "edit_reason", "edit_at", "late_comment", "late_comment_at", "late_comment_by"].map((k) => [k, ""]),
   );
   return {
@@ -374,17 +377,17 @@ export async function imCancel(fd: FormData) {
   return updateOne(fd, async data => cancelTicket(data, await requireRole(...QC_TRACKER_IM_ROLES), "im"));
 }
 
-// Cancelling the ticket never reverses an issue, receipt or recorded clear-out.
+// Cancelling an active ticket never reverses an issue or receipt.
 async function cancelTicket(fd: FormData, user: User, view: "ops" | "im" | "qc") {
   const admin = user.role === "admin" && !user.viewOnly;
   if (user.viewOnly || (!admin && view === "qc")) back(view, { error: "You cannot cancel this ticket." });
   const { b } = await loadBooking(view, field(fd, "id"));
   if (b.cancel_at) back(view, { error: "This ticket was already cancelled." });
+  if (!activeBooking(b)) back(view, { error: "This ticket is complete and cannot be cancelled." });
   if (!admin && view === "ops" && (!isOpen(b) || b.reported_at)) {
     back(view, { error: "This booking can't be cancelled: the FO has reported, or it was already closed." });
   }
   if (!admin && view === "im") {
-    if (b.exit_at) back(view, { error: "This booking is already closed." });
     if (!b.ready_at) back(view, { error: "The rigs are not marked ready yet. Set them aside and mark ready first." });
   }
   const reason = cancelReason(fd, view);
@@ -414,7 +417,7 @@ export async function cancelSelected(fd: FormData) {
     for (const id of selected) {
       const b = all.get(id);
       if (!b) failed.push(`${id}: not found`);
-      else if (b.cancel_at || expired(b, at)) failed.push(`${b.fo_name}: already closed`);
+      else if (!activeBooking(b) || expired(b, at)) failed.push(`${b.fo_name}: already closed`);
       else done.push({ ...currentTicket(b, at), handover_owner: "", handover_name: "", cancel_at: now, cancel_by: name, cancel_reason: reason, updated_at: now });
     }
     if (done.length) {
@@ -501,9 +504,12 @@ export async function startPrep(fd: FormData) {
 
 async function startPrepLocked(fd: FormData) {
   const { user, b, v } = await preparer(fd);
-  if (!isOpen(b) || b.hand_at) back(v, { error: "This booking is closed or the handover has started." });
+  if (user.viewOnly || !isOpen(b) || b.hand_at || b.handover_owner || b.issue_batch)
+    back(v, { error: "This booking is closed or unavailable for preparation." });
   if (!needsQc(b)) back(v, { error: "This booking has no rigs, so it doesn't need preparing." });
-  if (b.prep_at) back(v, { error: "Already being prepared." });
+  if (b.prep_at || b.ready_at) back(v, { error: "Preparation already started. Refresh the ticket." });
+  if (fd.has("qcVersion") && field(fd, "qcVersion") !== allocationVersion(b))
+    back(v, { error: "The ticket changed. Refresh it before starting preparation." });
   await save(b, v, { prep_at: istTimestamp(), prep_by: await whoIs(user) });
   back(v, { ok: `Preparing ${b.fo_name}'s rigs. Enter the rig IDs, then mark ready.` });
 }
@@ -518,11 +524,13 @@ async function prepareBookingLocked(fd: FormData) {
   const { user, b, all, v } = await preparer(fd);
   const replace = field(fd, "replace") === "1";
   const reason = field(fd, "reason").slice(0, 300);
-  const quick = v === "qc" && !replace && fd.has("qcVersion");
-  if (quick && (user.viewOnly || b.handover_owner || field(fd,"qcVersion") !== allocationVersion(b)))
+  if (user.viewOnly || b.handover_owner || (fd.has("qcVersion") && field(fd,"qcVersion") !== allocationVersion(b)))
     return back(v, {error:"The ticket changed. Close and reopen it before preparing the rigs."});
-  const markReady = quick || replace || field(fd, "ready") === "1";
+  const markReady = replace || field(fd, "ready") === "1";
   if (b.issue_batch) return back(v, {error: "This ticket already has an issue receipt."});
+  // Preserve the existing full physical reinspection path. A reservation
+  // release, in contrast, must never overwrite the other reserved positions.
+  if (needsReassignment(b) && !slotsOf(b).length) return back(v, {error:"Use Reassign beside each pulled-back rig first."});
   if (replace) {
     if (!b.ready_at || field(fd, "previous") !== b.rig_ids || field(fd, "foId") !== b.fo_id || field(fd, "readyAt") !== b.ready_at)
       return back(v, {error: "The allocation changed. Refresh the ticket before replacing rigs."});
@@ -531,8 +539,8 @@ async function prepareBookingLocked(fd: FormData) {
   }
   if (!isOpen(b) || b.hand_at) back(v, { error: "This booking is closed or the handover has started." });
   if (!needsQc(b)) back(v, { error: "This booking has no rigs, so it doesn't need preparing." });
-  if (!b.prep_at && !quick) back(v, { error: `Click "Prepare rigs" for ${b.fo_name} first.` });
-  if (b.ready_at && !replace) back(v, { error: `${b.fo_name}'s rigs are already ready. To change them, pull them back first.` });
+  if (!b.prep_at) back(v, { error: `Click "${v === "qc" ? "Start preparing" : "Prepare rigs"}" for ${b.fo_name} first.` });
+  if (b.ready_at && !replace) back(v, { error: `${b.fo_name}'s rigs are already ready. Use Change rig allocation to replace them.` });
 
   const entered = fd.getAll("rig").map((value) => String(value).trim()).filter(Boolean);
   // The QC form supplies the numeric part. Older open forms may send a full ID.
@@ -555,7 +563,8 @@ async function prepareBookingLocked(fd: FormData) {
   const ids: string[] = [];
   const problems: string[] = [];
   const takenBy = new Map<string, string>();
-  for (const o of all) if (o.booking_id !== b.booking_id && isOpen(o) && !o.issue_batch) for (const r of rigList(o)) takenBy.set(r, o.fo_name);
+  for (const o of all) if (o.booking_id !== b.booking_id) for (const r of reservations(o)) takenBy.set(r, o.fo_name);
+  if (pendingSwaps(b).length) return back(v, {error:"Use Reassign on each returned rig to finish this ticket."});
   for (const t of typed) {
     const item = found.get(t);
     if (!item || item.item_type !== "rig") { problems.push(`${t}: not a rig in the inventory`); continue; }
@@ -579,12 +588,126 @@ async function prepareBookingLocked(fd: FormData) {
       edit_reason: `Allocation ${b.rig_ids} → ${ids.join(";")} by ${name}: ${reason}`,
     }),
     rig_ids: ids.join(";"),
-    prep_at: b.prep_at || now,
-    prep_by: b.prep_by || name,
+    ...(allocationSlots(b).length && ids.join(";") !== b.rig_ids ? {release_log:slotLog(b,[])} : {}),
     ready_at: markReady ? now : "",
     ready_by: markReady ? name : "",
   });
   back(v, { ok: markReady ? v === "qc" ? `${b.fo_name}'s rigs are ready. The IM can see them.` : `${b.fo_name}'s rigs are ready. Continue below when the FO reports.` : `Rig IDs saved for ${b.fo_name}.` });
+}
+
+/** A physical return event or reservation release identifies exactly one position. */
+export async function assignReturnedRig(fd: FormData) {
+  const id = field(fd, "id");
+  const event = field(fd, "returned");
+  const digits = field(fd, "rig").replace(/^IC-/i, "");
+  if (!id || id.length > 128 || !event || event.length > 128 || fd.getAll("rig").length !== 1 || !/^\d{1,32}$/.test(digits))
+    return back("qc", {error:"Enter one replacement IC number, digits only."});
+  return withBooking("", () => updateOne(fd, async () => {
+    const {user,b:stored,all,v} = await preparer(fd);
+    const fail = (error: string): never => back(v, {error});
+    if (user.viewOnly || !(v === "qc" ? QC_TRACKER_QC_ROLES : QC_TRACKER_IM_ROLES).includes(user.role))
+      return fail("Only the team preparing this booking can assign a replacement.");
+    const store = getStore();
+    const checks = await store.list("qc_checks");
+    const [b] = recoverPartialReturns([stored],checks);
+    const slots = allocationSlots(b);
+    const released = !b.issued_at && !slotsOf(b).length;
+    const slot = slots.find(s => s.returned === event);
+    if (!slot || !activeBooking(b) || b.handover_owner || field(fd,"version") !== swapVersion(b) ||
+        (b.issued_at ? !canReturnIssued(b) : !!(b.ready_at || b.issue_batch || b.hand_at)) ||
+        (!released && slots.length !== Number(b.rigs)))
+      return fail("This return changed or handover started. Refresh the ticket before reassigning.");
+    const next = `IC-${digits}`;
+    if (next === slot.id || next === slot.next) return fail("Enter a different IC number.");
+    if (rigList(b).includes(next) || all.some(other => reservations(other).includes(next)))
+      return fail(`${next} is already assigned. Choose another rig.`);
+    // allocationSlots returns a fresh copy. Keep the remaining positions in their original order.
+    slot.next = next;
+    const ids = reservedIds(slots);
+    const ready = !b.issued_at && ids.length === Number(b.rigs);
+    const validate = ready ? ids : [next];
+    const [items, actor] = await Promise.all([store.getItemsByIds(validate),whoIs(user)]);
+    if (!actor) return fail("Sign in again to assign a replacement.");
+    const qc = latestQcMap(checks);
+    for (const rig of validate) {
+      const item = items.get(rig);
+      if (!item || item.item_id !== rig || item.item_type !== "rig" || item.current_hub !== b.hub ||
+          !["in_stock","pending"].includes(item.status) || !["pass","repaired"].includes(qc.get(rig) ?? ""))
+        return fail(`${rig} must be QC passed or RTD and in stock or pending receipt at this hub.`);
+    }
+    const at = istTimestamp();
+    slot.reservedAt = at;
+    slot.reservedBy = actor;
+    const invalid = ready && invalidReservation(slots,checks);
+    if (invalid) return fail(`QC changed for ${invalid}. Replace that reservation first.`);
+    const changes = {
+      release_log:slotLog(b,slots,released || ready ? "reservation-slots" : "rig-slots"),
+      edit_count:String((Number(b.edit_count)||0)+1),edit_at:at,
+      edit_reason:`Replacement for ${slot.id}: ${next} reserved by ${actor}`,
+      ...(!b.issued_at && !b.prep_at && {prep_at:at,prep_by:actor}),
+      ...((released || ready) && {rig_ids:ids.join(";")}),
+      ...(ready && {ready_at:at,ready_by:actor}),
+    };
+    try {
+      await save(b,v,changes);
+    } catch (error) {
+      if (error instanceof TicketFeedback || expired(b)) throw error;
+      console.error(JSON.stringify({event:"qc_replacement_save_failed",ticket:id}));
+      return fail("Could not confirm this replacement. Refresh the ticket before retrying.");
+    }
+    console.info(JSON.stringify({event:"qc_replacement_reserved",ticket:id}));
+    return back(v,{ok:`${slot.id} → ${next} reserved. ${ready || b.issued_at ? "Ready for IM handover." : "Assign the remaining rigs."}`});
+  }));
+}
+
+/** Swap one reservation on this ticket. Moving a rig to a different FO is a separate Send flow. */
+export async function replaceReservedRig(fd: FormData) {
+  const user = await requireRole("im", "qc", "admin");
+  const view = field(fd, "from") === "im" ? "im" : "qc";
+  const fail = (error: string): never => back(view, { error });
+  if (user.viewOnly || (user.role !== "admin" && user.role !== view)) return fail("You cannot update this reservation.");
+  const id = field(fd, "id");
+  const previous = field(fd, "previousRig");
+  const digits = field(fd, "rig").replace(/^IC-/i, "");
+  if (!id || id.length > 128 || !/^IC-\d{1,32}$/.test(previous) ||
+      fd.getAll("rig").length !== 1 || !/^\d{1,32}$/.test(digits))
+    return fail("Enter one IC number, digits only.");
+  const next = `IC-${digits}`;
+  if (next === previous) return fail("Enter a different IC number.");
+  const actor = await whoIs(user);
+  if (!actor) return fail("Sign in again to update this reservation.");
+
+  // Serialize with preparation and cross-ticket reassignment before taking the ticket lock.
+  return withBooking("", () => withBooking(id, async () => {
+    const store = getStore();
+    const [rows, checks, items] = await Promise.all([
+      store.list("qc_tracker"), store.list("qc_checks"), store.getItemsByIds([next]),
+    ]);
+    const all = currentAllocations(rows, checks);
+    const ticket = all.find(b => b.booking_id === id);
+    if (!ticket || !canReassign(ticket) || allocationVersion(ticket) !== field(fd, "allocationVersion"))
+      return fail("The ticket changed or handover has started. Refresh before reassigning.");
+    const rigs = rigList(ticket);
+    const index = rigs.indexOf(previous);
+    if (index < 0) return fail("This rig is no longer reserved on this ticket.");
+    if (rigs.includes(next) || all.some(b => b !== ticket && reservations(b).includes(next)))
+      return fail(`${next} is already reserved. Enter a different IC number.`);
+    const item = items.get(next);
+    if (!item || item.item_type !== "rig" || item.item_id !== next) return fail(`${next} is not a rig in inventory.`);
+    if (item.current_hub !== ticket.hub || !["in_stock", "pending"].includes(item.status) ||
+        !["pass", "repaired"].includes(latestQcMap(checks).get(next) ?? ""))
+      return fail(`${next} must be QC passed or RTD and in stock or pending receipt at this hub.`);
+
+    rigs[index] = next;
+    const outstanding = rigs.length < Number(ticket.rigs) && outgoingMove(ticket);
+    const audit = `Replaced ${previous} with ${next} by ${actor}`;
+    await save(ticket, view, {
+      rig_ids: rigs.join(";"), edit_at: istTimestamp(),
+      edit_count: String((Number(ticket.edit_count) || 0) + 1),
+      edit_reason: outstanding ? `${audit}\n${outstanding.audit}` : audit,
+    });
+    back(view, { ok: `${previous} replaced with ${next} for ${ticket.fo_name}.` });
+  }));
 }
 
 export async function reassignRig(fd: FormData) {
@@ -610,7 +733,7 @@ export async function reassignRig(fd: FormData) {
     const previous = rigList(a), target = rigList(b);
     if (!previous.includes(rig) || target.includes(rig) ||
         (target.length === Number(b.rigs) ? !target.includes(remove) : !!remove) ||
-        all.some(o=>o !== a && isOpen(o) && !o.issue_batch && rigList(o).includes(rig)))
+        all.some(o=>o !== a && reservations(o).includes(rig)))
       return fail("Check the rig and replacement selection. Nothing was changed.");
     const next = [...target.filter(id=>id !== remove),rig];
     const items = await store.getItemsByIds(next);
@@ -669,6 +792,7 @@ async function pullBackLocked(fd: FormData) {
     return back(v, {error:"Select one or more rigs from this ticket. Refresh if the allocation changed."});
   const remaining = allRigs.filter(id => !selected.has(id));
   if (b.issued_at || b.issue_batch || fd.has("returnVersion") || fd.has("physicalReturn")) {
+    if (b.handover_owner && pendingSwaps(b).length) return back(v,{error:"Release the replacement handover before pulling back another rig."});
     const im = field(fd, "from") === "im";
     const roles = im ? QC_TRACKER_IM_ROLES : QC_TRACKER_QC_ROLES;
     if (v !== (im ? "im" : "qc") || !roles.includes(user.role) || !canReturnIssued(b) ||
@@ -691,16 +815,32 @@ async function pullBackLocked(fd: FormData) {
     revalidatePath("/handover/receive");
     const destination = im ? "received into hub stock. QC required" : "returned to QC for reinspection";
     const next = remaining.length ? `Still with ${b.fo_name}: ${remaining.join(", ")}.` : `Preparation reopened for ${b.fo_name}.`;
-    return back(v, {ok:`${ids.join(", ")} ${destination}. ${next}`});
+    return back(v, {ok:`${ids.join(", ")} ${destination}. ${next}`,
+      ...(!im && !remaining.length ? {reassignId:b.booking_id} : {})});
   }
   if (!isOpen(b) || !b.rig_ids) return back(v, {error:"No prepared rigs to pull back."});
+  if (v === "qc" && b.returned_at) return back(v, {error:"These rigs are replacements, not issued rigs. Update their IC numbers instead."});
   if (field(fd,"allocationVersion") !== allocationVersion(b)) return back(v,{error:"Allocation changed. Refresh before pulling back."});
-  await save(b, v, {
-    rig_ids: remaining.join(";"), prep_at: remaining.length ? b.prep_at : "", prep_by: remaining.length ? b.prep_by : "", ready_at: "", ready_by: "", hand_at: "", hand_by: "", handover_owner: "", handover_name: "",
-    edit_reason: `Rigs pulled back (${ids.join(", ")}) by ${await whoIs(user)}: ${reason}`,
-    edit_at: istTimestamp(),
+  const name = await whoIs(user);
+  const at = istTimestamp();
+  const batch = newId("release");
+  const team = v === "im" ? "IM" : "QC";
+  const prior = allocationSlots(b);
+  const positions: RigSlot[] = prior.length ? prior : allRigs.map(id => ({id,batch:"",reservedAt:b.ready_at}));
+  const slots: RigSlot[] = positions.map((slot,index) => {
+    const id = slot.returned ? slot.next : slot.id;
+    return id && selected.has(id) ? {id,batch:"",returned:`${batch}-${index}`,team} : slot;
   });
-  back(v, { ok: `${ids.join(', ')} released from ${b.fo_name}'s booking. ${remaining.length ? `Still reserved: ${remaining.join(', ')}.` : 'Prepare it again.'}` });
+  const history = [...reservationHistory(b), {
+    batch, reservation:true, checkout:"", receiver:name, team, returnedAt:at, reason, rigs:ids,
+  }];
+  await save(b, v, {
+    release_log: withSlots(history,slots,"reservation-slots"),
+    rig_ids: remaining.join(";"), prep_at: remaining.length ? b.prep_at : "", prep_by: remaining.length ? b.prep_by : "", ready_at: "", ready_by: "", hand_at: "", hand_by: "", handover_owner: "", handover_name: "",
+    edit_reason: `Rigs pulled back (${ids.join(", ")}) by ${name}: ${reason}`,
+    edit_at: at,
+  });
+  back(v, { ok: `${ids.join(', ')} released from ${b.fo_name}'s booking. ${remaining.length ? `Still reserved: ${remaining.join(', ')}.` : 'Reassign each pulled-back rig.'}` });
 }
 
 /* ---------------- IM: reported, handover, issued, clear out, leave ---------------- */
@@ -711,15 +851,31 @@ export async function imStep(fd: FormData) {
 
 async function imStepLocked(fd: FormData) {
   const step = field(fd, "step");
-  // Clear out is restricted independently of the tab that submitted the form.
-  const user = await requireRole(...(step === "exit" ? QC_TRACKER_CLEAR_OUT_ROLES : QC_TRACKER_IM_ROLES));
-  const from = field(fd, "from");
-  const view = step === "exit" && from === "ops" ? "ops" : "im";
+  // All IM actions, including clear out, require the active IM or admin role.
+  const user = await requireRole(...QC_TRACKER_IM_ROLES);
+  const view = "im";
+  if (step === "exit" && user.viewOnly) return back(view, { error: "View-only accounts cannot clear out an FO." });
   const { b } = await loadBooking(view, field(fd, "id"));
   if (b.cancel_at) back(view, { error: "This booking was cancelled." });
   if (step !== "reported" && !b.ready_at) back(view, { error: "The rigs are not marked ready yet. Set them aside and mark ready first." });
   const now = istTimestamp();
   const name = await whoIs(user);
+
+  if (step === "replacement" || step === "releaseReplacement") {
+    const owner = handoverOwner(user);
+    if (!owner || !QC_TRACKER_IM_ROLES.includes(user.role) || !replacementSend(b) ||
+        field(fd,"version") !== swapVersion(b) || (handoverConflict(b,owner) && user.role !== "admin"))
+      return back(view,{error:"The replacement changed or is being handled by another IM. Refresh the ticket."});
+    if (step === "releaseReplacement") {
+      await save(b,view,{handover_owner:"",handover_name:""});
+      return back(view,{ok:"Replacement handover released. No rigs issued."});
+    }
+    if (handoverConflict(b,owner)) return back(view,{error:handoverConflict(b,owner)});
+    if (!b.handover_owner) await save(b,view,{handover_owner:owner,handover_name:name});
+    redirect(`/handover/send?${new URLSearchParams({qcBooking:b.booking_id})}`);
+  }
+  if ((step === "exit" || step === "confirm_handover") && pendingSwaps(b).length)
+    return back(view,{error:"Issue the reserved replacement before completing handover."});
 
   if (step === "reported") {
     if (!isOpen(b) || b.hand_at || b.reported_at) back("im", { error: `Already recorded by ${b.reported_by || b.leave_by || "someone else"}.` });

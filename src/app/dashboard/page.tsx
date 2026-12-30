@@ -1,6 +1,7 @@
+import { attentionDuration as howLong } from "@/lib/duration";
 import FilterForm from "@/app/FilterForm";
 import Link from "next/link";
-import type { CSSProperties } from "react";
+import { Suspense, type CSSProperties } from "react";
 import { displayName } from "@/lib/actors";
 import { requireRole } from "@/lib/authz";
 import { LATE_AFTER_HOURS, computeDashboard, lastMoveTimes, loadEventFacts } from "@/lib/dashboard";
@@ -8,7 +9,9 @@ import { buildHubTree, type HubNode } from "@/lib/hub-tree";
 import { ROLE_LABELS, STATUS_LABELS, one } from "@/lib/labels";
 import { STATUSES } from "@/lib/schema";
 import type { Acknowledgment, AppUser, DelayNote, HardwareUpdate, QcCheck, Status } from "@/lib/schema";
-import { HANDLER_ROLES, INVENTORY_ROLES, NOT_RSM, allowedTypes, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
+import { HANDLER_ROLES, INVENTORY_ROLES, ITEM_STATUS_ROLES, NOT_RSM, allowedTypes, canSeeType, storeFor, storeForAll, typeParam } from "@/lib/access";
+import { savedInventoryDates } from "@/lib/inventory-daily";
+import InventorySummaryDownload from "./InventorySummaryDownload";
 import TypeSwitch from "../TypeSwitch";
 import RoleSwitch from "../RoleSwitch";
 import { BarList, n, type BarRow } from "./charts";
@@ -38,41 +41,12 @@ import { MonthlyReportCard } from "./monthly-report";
 import { buildMonthlyReport, loadMonthlyFacts, pickFilter } from "@/lib/monthly-report";
 import type { Item } from "@/lib/schema";
 import { rigTeamHubs, productivityTeamHubs } from "@/lib/rig-hub";
+import { belongsToTeam, cardStorage, teamCardSplit } from "@/lib/rig-team-cards";
+import TeamCards from "./TeamCards";
 import { LONG_HELD_DAYS } from "@/lib/rsm";
 
 const inventory = (params: Record<string, string>) => `/inventory?${new URLSearchParams(params)}`;
 
-/** SD card capacity ("256 GB" / "512 GB" / "Unknown") from the saved "capacity" attribute, same normalization as the Inventory page. */
-function cardStorage(raw: string): string {
-  let attributes: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(raw || "{}");
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) attributes = parsed as Record<string, unknown>;
-  } catch {
-    // Missing or invalid details count as "Unknown".
-  }
-  const rawCapacity = attributes.capacity;
-  const capacityText = typeof rawCapacity === "string" || typeof rawCapacity === "number" ? String(rawCapacity).trim() : "";
-  const normalized = capacityText.replace(/\s+/g, "").toUpperCase();
-  if (normalized === "512GB" || normalized === "512") return "512 GB";
-  if (normalized === "256GB" || normalized === "256") return "256 GB";
-  return capacityText || "Unknown";
-}
-/** SD card colour ("Black" / "Green" / "Unknown") from the saved "card_type" attribute — only ever set on SD cards, not rigs. */
-function cardColorOf(raw: string): string {
-  let attributes: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(raw || "{}");
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) attributes = parsed as Record<string, unknown>;
-  } catch {
-    // Missing or invalid details count as "Unknown".
-  }
-  const rawColor = attributes.card_type;
-  const lower = (typeof rawColor === "string" ? rawColor.trim() : "").toLowerCase();
-  if (lower === "black") return "Black";
-  if (lower === "green") return "Green";
-  return "Unknown";
-}
 const days = (d: number | null) => (d === null ? "—" : d === 0 ? "today" : `${d}d`);
 
 /** A time as an IST date, e.g. "8 Oct 2026". */
@@ -88,7 +62,7 @@ interface Attention {
   sentBy: string; // who handed these items over, e.g. "Ravi Kumar" or "Ravi Kumar (20), Anita (6)"
   items: number;
   hours: number | null; // how long the oldest item has been out, for sorting longest first; null for lost / damaged
-  outFor: string; // "14 hours", "3 days", "—"
+  outFor: string; // Elapsed time or “—”
   issue: string;
   href: string;
   tone: "critical" | "warning" | "info";
@@ -274,12 +248,20 @@ const DASHBOARD_STALE_MS = 10 * 60_000;
 const NOTES_PAGE_SIZE = 50;
 const USAGE_PAGE_SIZE = 100;
 
+async function DailySummaryExport() {
+  const dates = await savedInventoryDates().catch(() => {
+    console.error({event: "dashboard_inventory_dates_failed"});
+    return null;
+  });
+  return <InventorySummaryDownload dates={dates} />;
+}
+
 export default async function DashboardPage({ searchParams }: { searchParams: DashboardSearchParams | Promise<DashboardSearchParams> }) {
   const user = await requireRole(...NOT_RSM);
   const sp = await searchParams;
   // Everything the page depends on: who is looking (and in which role) and every filter in the URL.
   const key = JSON.stringify([
-    "dashboard",
+    "dashboard:team-card-split",
     user.email ?? "",
     user.name ?? "",
     user.role,
@@ -492,8 +474,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
       pct: number;
       href: string;
       cities: { city: string; count: number; pct: number; href: string }[]; // this team's items, by city of current_hub
-      cardColor: { color: string; count: number; pct: number; href: string }[]; // this team's SD cards, by Green/Black
-      cardStorage: { storage: string; count: number; pct: number; href: string }[]; // this team's SD cards, by 256/512 GB
+      cards: ReturnType<typeof teamCardSplit>;
     }[]; // Rig team / Productivity team breakdown, each split by city and by SD card colour, opened from the tile
     defn?: string; // one-line definition shown under the tile (e.g. what "Lost" vs "Broken" means)
     storageOverrideKey?: string; // settings key for an admin-editable manual override of `storage` (see dashboard/actions.ts)
@@ -796,18 +777,8 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
   const prodHubObjs = productivityTeamHubs(hubs);
   const rigHubIds = new Set(rigHubObjs.map((h) => h.hub_id));
   const prodHubIds = new Set(prodHubObjs.map((h) => h.hub_id));
-  const teamItemsFor = (which: "rig" | "productivity") =>
-    allItems.filter((i) => {
-      if (i.status === "with_rig") return (i.sub_team || "rig") === which;
-      // In-stock items: which team they belong to now follows which hub they're physically sitting at —
-      // any Rig team hub (any hub/name starting "Rig team") or any Productivity team hub (any hub/name
-      // starting "Productivity team"), not a saved sub_team. An item in stock at a Rig team hub counts
-      // under Rig team; at a Productivity team hub, under Productivity team.
-      const hubIds = which === "rig" ? rigHubIds : prodHubIds;
-      return i.status === "in_stock" && hubIds.has(i.current_hub);
-    });
-  const rigTeamItemsList = teamItemsFor("rig");
-  const prodTeamItemsList = teamItemsFor("productivity");
+  const rigTeamItemsList = allItems.filter(item => belongsToTeam(item, "rig", rigHubIds));
+  const prodTeamItemsList = allItems.filter(item => belongsToTeam(item, "productivity", prodHubIds));
   const rigTeamCount = rigTeamItemsList.length;
   const prodTeamCount = prodTeamItemsList.length;
   const teamTotal = rigTeamCount + prodTeamCount;
@@ -839,28 +810,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
     hubIdList
       ? inventory({ status: "with_rig,in_stock", hub: hubIdList, city: city.toLowerCase() })
       : inventory({ status: "with_rig", city: city.toLowerCase() });
-  // Green / Black breakdown of one team's SD cards (rigs have no card colour at all — see
-  // cardColorOf above — so only that team's SD-card share counts here). No per-colour filter on
-  // Inventory yet, so this opens the same list as that team's own row.
-  // Declared before teamBreakdown below, which calls it on every item — a `const` used before its
-  // own declaration throws "Cannot access before initialization" even though the call happens
-  // inside a .map() that runs immediately, which is exactly what was crashing this page.
-  const cardColorFor = (list: Item[], href: string) => {
-    const count = new Map<string, number>();
-    for (const i of list) {
-      if (i.item_type !== "sd_card") continue;
-      // Cards with no saved colour ("Unknown") are counted as Black here, so this breakdown only
-      // ever shows Black and Green.
-      const raw = cardColorOf(i.attributes);
-      const c = raw === "Unknown" ? "Black" : raw;
-      count.set(c, (count.get(c) ?? 0) + 1);
-    }
-    const all = [...count.entries()];
-    const total = all.reduce((t, [, v]) => t + v, 0);
-    return all
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([color, c]) => ({ color, count: c, pct: total ? Math.round((c / total) * 100) : 0, href }));
-  };
 
   const teamBreakdown = (
     [
@@ -884,24 +833,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
       // When every item in this team is in the same one city, the city row would just repeat the
       // team's own total (100%) — drop it rather than show the same number twice.
       cities: cities.length === 1 && cities[0].pct === 100 ? [] : cities,
-      cardColor: cardColorFor(list, href),
-      // 256 / 512 GB split of the same SD cards (user, 2026-12-20).
-      cardStorage: (() => {
-        const count = new Map<string, number>();
-        for (const i of list) if (i.item_type === "sd_card") count.set(cardStorage(i.attributes), (count.get(cardStorage(i.attributes)) ?? 0) + 1);
-        const total = [...count.values()].reduce((t, v) => t + v, 0);
-        const rank = (x: string) => (x === "256 GB" ? 0 : x === "512 GB" ? 1 : 2);
-        return [...count.entries()]
-          .sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]))
-          .map(([storage, c]) => ({
-            storage,
-            count: c,
-            pct: total ? Math.round((c / total) * 100) : 0,
-            href: hubIdList
-              ? inventory({ status: "with_rig,in_stock", hub: hubIdList, type: "sd_card", ...(storage !== "Unknown" && { storage }) })
-              : inventory({ status: "with_rig", type: "sd_card", ...(storage !== "Unknown" && { storage }) }),
-          }));
-      })(),
+      cards: teamCardSplit(list),
     };
   });
 
@@ -1167,7 +1099,6 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
 
   // Needs attention: one row per person (FO, IFO, rig team, IM) or hub holding items for more than
   // LATE_AFTER_HOURS, oldest first, then lost / damaged items. Every name is listed.
-  const howLong = (hours: number) => (hours < 48 ? `${Math.floor(hours)} hours` : `${Math.floor(hours / 24)} days`);
   const attention: Attention[] = [];
   const seen = new Set<string>();
 
@@ -1625,6 +1556,12 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
           </Link>
         </nav>
 
+        {ITEM_STATUS_ROLES.includes(user.role) && (
+          <Suspense fallback={<p className={styles.muted}>Loading daily inventory dates…</p>}>
+            <DailySummaryExport />
+          </Suspense>
+        )}
+
         <FilterForm action="/inventory" role="search" className={styles.search}>
           <Icon name="search" size={18} />
           <input name="q" placeholder="Find an item by serial, prism no., brand or model" aria-label="Find an item" />
@@ -1981,28 +1918,7 @@ async function renderDashboard(user: Awaited<ReturnType<typeof requireRole>>, sp
                                 <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.8rem" }}>{t.pct}%</span>
                               </span>
                             </Link>
-                            {t.cardColor.map((cc) => (
-                              <Link key={cc.color} href={cc.href} style={{ paddingLeft: 24, color: "var(--muted-text)" }}>
-                                <span>{cc.color}</span>
-                                <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
-                                  <b style={{ fontWeight: 500 }}>{n(cc.count)}</b>
-                                  <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.78rem" }}>{cc.pct}%</span>
-                                </span>
-                              </Link>
-                            ))}
-                            {t.cardStorage.map((cs, idx) => (
-                              <Link
-                                key={cs.storage}
-                                href={cs.href}
-                                style={{ paddingLeft: 24, color: "var(--muted-text)", ...(idx === 0 && { borderTop: "1px solid var(--rule)", marginTop: 4, paddingTop: 6 }) }}
-                              >
-                                <span>{cs.storage === "Unknown" ? "Size not set" : cs.storage}</span>
-                                <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
-                                  <b style={{ fontWeight: 500 }}>{n(cs.count)}</b>
-                                  <span style={{ minWidth: 38, textAlign: "right", color: "var(--muted-text)", fontSize: "0.78rem" }}>{cs.pct}%</span>
-                                </span>
-                              </Link>
-                            ))}
+                            <TeamCards groups={t.cards} />
                           </div>
                         ))}
                       </div>

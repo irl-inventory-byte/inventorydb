@@ -443,6 +443,38 @@
 .tabOn:hover {
   color: var(--btn-text);
 }
+.inventoryExport, .exportControls, .exportControls label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.inventoryExport {
+  justify-content: space-between;
+  padding: 14px 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.inventoryExport h2 { margin: 0; font-size: 1rem; }
+.exportControls { font-size: .9rem; align-items: flex-start; }
+.exportControls label { font-weight: 600; }
+.exportControls select {
+  min-height: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  font-weight: 400;
+  color: var(--text-primary);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.exportControls button:hover { box-shadow: 0 0 0 1px var(--series-1); }
+@media (max-width: 580px) {
+  .exportControls, .exportControls label, .exportControls > span { width: 100%; }
+  .exportControls select { flex: 1; min-width: 0; }
+}
 .search {
   display: flex;
   align-items: center;
@@ -543,6 +575,44 @@
 .kpiHint {
   color: var(--text-muted);
   font-size: 0.75rem;
+}
+.teamColour { border-top: 1px solid var(--rule); padding-block: 3px; }
+.teamColourLabel { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.teamColourLabel::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: #16181d;
+  border: 1px solid var(--muted-text);
+}
+.teamColourLabel[data-colour="Green"]::before { background: #16a36a; border-color: #148055; }
+.teamAmounts { display: inline-flex; gap: 10px; align-items: baseline; font-variant-numeric: tabular-nums; }
+.teamAmounts small { min-width: 38px; text-align: right; font-size: .78rem; color: var(--muted-text); }
+.teamSizes {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 2px 3px 5px;
+}
+.teamSizes a.teamCapacity {
+  background: var(--soft-bg);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 8px;
+  align-items: center;
+  gap: 5px;
+}
+.teamSizes a.teamCapacity:is(:hover, :focus-visible) { border-color: var(--link-text); background: var(--selected-bg); }
+.teamSizes a.teamCapacity:not(:only-child) { flex-direction: column; align-items: stretch; }
+.teamSizes .teamCapacity > span:first-child { font-size: .8rem; color: var(--link-text); font-weight: 600; }
+.teamCapacity .teamAmounts { justify-content: space-between; gap: 4px; }
+.teamCapacity .teamAmounts small { min-width: 0; }
+.teamCapacity b { font-size: .95rem; }
+.sizeCheck { margin: 4px 8px; color: var(--warn-text); font-size: .78rem; }
+@media (pointer: coarse) {
+  .teamColour a { min-height: 44px; align-items: center; }
 }
 
 /* Home: account chip and the launcher cards. */

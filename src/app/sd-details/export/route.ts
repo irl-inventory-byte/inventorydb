@@ -1,4 +1,5 @@
 import { requireRole } from "@/lib/authz";
+import { displayHms } from "@/lib/duration";
 import { getStore } from "@/lib/store";
 import { formatIst, istDate } from "@/lib/time";
 
@@ -72,6 +73,8 @@ export async function GET(request: Request) {
     "Raw clips",
     "Recorded by",
     "Submitted (IST)",
+    "Duration (h m s)",
+    "Failed time (h m s)",
   ];
   const csvRows = [
     header,
@@ -89,6 +92,8 @@ export async function GET(request: Request) {
       r.raw_clips,
       r.recorded_by_name || r.recorded_by,
       r.recorded_at ? formatIst(r.recorded_at) : "",
+      displayHms(r.duration),
+      displayHms(r.failed_hours),
     ]),
   ];
   const csv = csvRows.map((row) => row.map(csvCell).join(",")).join("\r\n");

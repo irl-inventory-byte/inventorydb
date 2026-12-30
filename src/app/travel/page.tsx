@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/authz";
 import { one } from "@/lib/labels";
+import { istDate } from "@/lib/time";
 import { withRoles } from "@/lib/mmt";
 import { readMmtSheet } from "@/lib/mmt-sheet";
 import { getStore } from "@/lib/store";
@@ -22,6 +23,7 @@ export default async function TravelDeskPage({ searchParams }: PageProps<"/trave
   const activeCities = [...new Set(hubs.filter((h) => h.active !== "false").map((h) => (h.city || h.name).trim()).filter(Boolean))];
   return (
     <TravelDashboard
+      today={istDate(new Date())}
       rows={withRoles(sheet.rows, people)}
       readAt={sheet.readAt}
       undated={sheet.undated}

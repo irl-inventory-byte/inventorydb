@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {Client} = require('pg');
 const db = new Client({connectionString: process.env.DATABASE_URL});
 const stub = (path, exports) => { require.cache[require.resolve(path)] = {exports}; };
-const {IFO_DESK_EMAILS, photoVerified} = require('../src/lib/ifo-trip');
+const {IFO_DESK_EMAILS, photoVerified, canManageIfoTrips} = require('../src/lib/ifo-trip');
 const owner = {email:IFO_DESK_EMAILS[0], role:'admin', name:'Creator'};
 const admin = {email:'admin@example.test',role:'admin',name:'Reviewer'};
 let user = owner;
@@ -87,7 +87,13 @@ async function test() {
     assert(await rejectPhoto(id,'unknown','/new','Wrong slot'));
     assert(!(await read()).photos.rigs.rejected);
     assert(IFO_DESK_EMAILS.includes('mjoshi@ailabs.instawork.com'));
-    for(const email of IFO_DESK_EMAILS) {
+    const extraRejector='ayadav@instawork.com';
+    user={...admin,email:extraRejector,viewOnly:true};
+    assert(await rejectPhoto(id,'rigs','/new','Not allowed'));
+    user={...admin,email:extraRejector};
+    assert(!canManageIfoTrips(user));
+    assert(await verifyPhoto(id,'rigs','/new','owner'));
+    for(const email of [...IFO_DESK_EMAILS, extraRejector]) {
       await reset();user={...owner,email:email.toUpperCase()};
       assert(await rejectPhoto(id,'rigs','/new','   '));
       assert.equal(await rejectPhoto(id,'rigs','/new','  Blurry <photo>  '),'');
@@ -98,8 +104,11 @@ async function test() {
       assert(await rejectPhoto(id,'rigs','/new','Duplicate'));
       assert(await review(owner,'owner','rigs','/new'));
     }
+    user={...admin,email:extraRejector};
     assert.equal(await rejectPhoto(id,'airport','/check','Wrong place'),'');
     assert.equal((await read()).checkins.airport.rejected.reason,'Wrong place');
+    assert.equal((await read()).checkins.airport.rejected.email,extraRejector);
+    user=owner;
     assert(await setItemPhoto(await read(),'rigs',{url:'/retake'}));
     assert.deepEqual((await read()).photos.rigs,{url:'/retake'});
     const race=await Promise.all([verifyPhoto(id,'rigs','/retake','owner'),rejectPhoto(id,'rigs','/retake','Blur')]);

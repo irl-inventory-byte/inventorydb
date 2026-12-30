@@ -35,6 +35,8 @@ function screen(time){
 }
 const popup=screen(now);
 assert.match(render(popup),/Reporting in under 30 min \(2\)/);
+assert.match(render(popup),/>20m 00s</);
+assert.match(render(screen(now+19*60000+45*1000)),/>15s</);
 assert.match(render(popup),/12:05 am IST/i);
 assert.match(render(popup),/Email: ready@example.test<\/span><span>Mobile: 555001/);
 assert.match(render(popup),/Email: Not provided<\/span><span>Mobile: 555002/);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useBookingReview } from "./BookingReview";
+import { durationMinutes as dur } from "@/lib/duration";
 import type { BookingFo } from "./booking-roster";
 import { useState, useTransition } from "react";
 import { splitRigs, validRigTotal, MAX_RIGS_PER_BOOKING, uploadFoCount, uploadStatus, type BookResult, type PreviewResult, type PreviewRow } from "@/lib/booking-sheet";
@@ -20,7 +21,6 @@ const dayLabel = (local: string) => {
   const d = new Date(`${local.slice(0, 10)}T00:00:00Z`);
   return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 };
-const dur = (m: number) => `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} m`;
 const maxRigs = (row: PreviewRow) => MAX_RIGS_PER_BOOKING * Math.max(1, uploadFoCount(row));
 const invalidRigs = (row: PreviewRow) => row.rigInput !== undefined || !validRigTotal(row.rigs, uploadFoCount(row));
 
@@ -349,7 +349,7 @@ export default function UploadBooking({
                         </>}
                       </td>
                       <td className={u.nowrap} style={{ fontWeight: 600 }}>{r.businessLocal ? hm(r.businessLocal) : "—"}</td>
-                      <td className={u.nowrap}>{r.roadMin !== undefined ? <>{r.roadMin} min<div className={u.sub}>{r.km} km</div></> : "—"}</td>
+                      <td className={u.nowrap}>{r.roadMin !== undefined ? <>{dur(r.roadMin)}<div className={u.sub}>{r.km} km</div></> : "—"}</td>
                       <td className={u.nowrap} style={{ fontWeight: 600 }}>{r.totalMin !== undefined ? dur(r.totalMin) : "—"}</td>
                       <td>
                         {r.reportLocal ? (

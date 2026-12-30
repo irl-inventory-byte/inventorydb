@@ -788,6 +788,7 @@ alter table qc_tracker add column if not exists handover_owner text not null def
   add column if not exists handover_name text not null default '';
 -- Physical handover is confirmed separately from the inventory Send.
 alter table qc_tracker add column if not exists returned_at text not null default '';
+alter table qc_tracker add column if not exists release_log text not null default '';
 alter table qc_tracker add column if not exists confirmed_at text not null default '',
   add column if not exists confirmed_by text not null default '';
 create index if not exists qc_tracker_seq_idx on "qc_tracker" (_seq);
@@ -902,3 +903,6 @@ create table if not exists inventory_daily (
   captured_at timestamptz not null,
   groups_json jsonb not null
 );
+
+create table if not exists qc_handoff_labels (id text primary key, ic text not null, cycle text not null, name text not null, city text not null, remark text not null, at_ms bigint not null, copies integer not null, recipient text not null);
+create index if not exists qc_label_time on qc_handoff_labels(at_ms desc, id);

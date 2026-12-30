@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { ITEM_STATUS_ROLES } from '@/lib/access';
 import { requireRole } from '@/lib/authz';
-import { changeKinds, dailyFilters, dailyReport, snapshotGapRanges, snapshotGaps, statusLabel } from '@/lib/inventory-daily';
+import { changeKinds, dailyFilters, dailyReport, dailyTotals, snapshotGapRanges, snapshotGaps, statusLabel } from '@/lib/inventory-daily';
 import { one } from '@/lib/labels';
 import { REPORT_TYPE_LABEL } from '@/lib/monthly-report';
 import { formatIst, istDate } from '@/lib/time';
@@ -137,7 +137,30 @@ export default async function DailySummary({searchParams}: {searchParams: Promis
           <span className={styles.muted}>Saved {formatIst(report.at)} IST</span>
         </div>
         {report.hidden > 0 && <p className={styles.muted}>Includes {num(report.hidden)} demo rigs in the total only. City, status and ID filters exclude these rigs.</p>}
-        {report.groups.length ? <div className={s.results}>
+        {report.groups.length ? <>
+        <div className={s.totals}>
+          {dailyTotals(report).map(section => (
+            <section key={section.key} aria-label={`Totals by ${section.title}`}>
+              <h3>{section.title}{section.key === 'status' && ' / Status ID'}</h3>
+              <ul>
+                {section.rows.map(row => {
+                  const params = new URLSearchParams(query);
+                  params.set(section.key, row.value);
+                  return <li key={row.value}>
+                    <Link prefetch={false} href={`${path}?${params}#inventory-details`}>
+                      <span>{row.label}
+                        {section.key === 'status' && row.label !== row.value && <code>{row.value}</code>}
+                      </span>
+                      <strong>{num(row.count)}</strong>
+                    </Link>
+                  </li>;
+                })}
+              </ul>
+            </section>
+          ))}
+        </div>
+        <h2 id="inventory-details" className={s.detailHeading}>Inventory by city, asset and status</h2>
+        <div className={s.results}>
           <table className={styles.table}>
             <thead><tr><th>City</th><th>Asset type</th><th>Item status</th><th>Count</th><th>Item IDs</th></tr></thead>
             <tbody>{report.groups.map(g => <tr key={JSON.stringify([g.city,g.type,g.status])}>
@@ -146,7 +169,7 @@ export default async function DailySummary({searchParams}: {searchParams: Promis
               <td><details><summary>View IDs</summary><div className={s.ids} tabIndex={0}>{g.ids.join(', ')}</div></details></td>
             </tr>)}</tbody>
           </table>
-        </div> : <p>{report.hidden ? 'No individual items to display.' : 'No items match these filters.'}</p>}
+        </div></> : <p>{report.hidden ? 'No individual items to display.' : 'No items match these filters.'}</p>}
         </>}
       </>}
   </main>;

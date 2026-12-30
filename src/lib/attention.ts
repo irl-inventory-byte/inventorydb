@@ -1,3 +1,4 @@
+import { attentionDuration as howLong } from "./duration";
 import { LATE_AFTER_HOURS, computeDashboard, lastMoveTimes, loadEventFacts, type EventFacts } from "./dashboard";
 import type { Store } from "./store";
 import { ROLE_LABELS, STATUS_LABELS } from "./labels";
@@ -60,9 +61,7 @@ export interface AttentionReport {
   byType: Map<string, number>;
 }
 
-export function howLong(hours: number): string {
-  return hours < 48 ? `${Math.floor(hours)} hours` : `${Math.floor(hours / 24)} days`;
-}
+export { howLong };
 
 export interface AttentionFilters {
   minDays?: number; // out for more than this many days; 0/undefined = no cutoff beyond LATE_AFTER_HOURS

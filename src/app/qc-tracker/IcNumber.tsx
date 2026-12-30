@@ -2,11 +2,12 @@
 
 import s from "./tracker.module.css";
 
-export default function IcNumber({ id, number, required }: { id: string; number: number; required?: boolean }) {
+export default function IcNumber({ id, number, required, autoFocus }: { id: string; number: number; required?: boolean; autoFocus?: boolean }) {
   return (
     <label className={s.icField}>
       <span aria-hidden="true">IC-</span>
       <input
+        autoFocus={autoFocus}
         required={required}
         name="rig"
         defaultValue={id.replace(/^IC-/i, "")}

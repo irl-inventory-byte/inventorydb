@@ -1,4 +1,4 @@
-import { TicketRecipient } from "./TicketForm";
+import { TicketIssueFields, TicketRecipient } from "./TicketForm";
 import HeldAccessories from "@/app/qc-tracker/HeldAccessories";
 import { heldAccessories } from "@/lib/qc-return";
 import { canCorrectRecipient, recipientProfile } from "./recipient";
@@ -12,6 +12,7 @@ import styles from "../form.module.css";
 import SendForm from "./SendForm";
 import SendScanFields from "./SendScanFields";
 import { ticketCutoff, allocationVersion, currentAllocations, canIssue, handoverConflict, handoverOwner } from "@/lib/qc-cycle";
+import { replacementSend } from "@/lib/qc-swaps";
 import { redirect } from "next/navigation";
 import { rigCondition, latestQcMap } from "@/lib/rig-state";
 import { rigHomeHub, rigTeamHub, productivityTeamHub } from "@/lib/rig-hub";
@@ -167,16 +168,17 @@ export default async function SendPage({
 
   // Opened from the QC checkout tracker ("Assets handover"): the booking's rigs, its FO and the FO's hub are
   // filled in; the send then marks the booking "Assets issued" (sendCards).
-  const qcBooking = !held && one(sp.qcBooking)
-    ? currentAllocations(await getStore().list("qc_tracker"), qcChecks).find((r) => r.booking_id === one(sp.qcBooking) && !r.cancel_at && !r.issued_at)
+  const booked = !held && one(sp.qcBooking)
+    ? currentAllocations(await getStore().list("qc_tracker"), qcChecks).find((r) => r.booking_id === one(sp.qcBooking) && !r.cancel_at)
     : undefined;
+  const qcBooking = booked?.issued_at ? booked.handover_owner ? replacementSend(booked) : undefined : booked;
   if (one(sp.qcBooking) && (!qcBooking || !canIssue(qcBooking))) redirect("/qc-tracker?view=im&error=Booking+is+no+longer+ready+to+issue");
   const conflict = qcBooking && handoverConflict(qcBooking, handoverOwner(user));
   if (conflict && user.role !== "admin") redirect(`/qc-tracker?${new URLSearchParams({ view: "im", error: conflict })}`);
   const qcRigs = qcBooking ? rigList(qcBooking) : [];
   const qcFromHub = items.find((i) => i.item_id === qcRigs[0])?.current_hub;
   const qcFo = qcBooking ? recipients.find(p => matchesBookedOfficer(qcBooking, p)) : undefined;
-  const editable = !!qcBooking && canCorrectRecipient(qcBooking,user);
+  const editable = !!qcBooking && !booked?.issued_at && canCorrectRecipient(qcBooking,user);
   if (qcBooking && !["im", "admin"].includes(user.role)) redirect("/?denied=1");
   if (qcBooking && !qcFo && !editable) {
     redirect(`/qc-tracker?${new URLSearchParams({view:"im", error:"The booked FO does not match an active field officer. Check the ticket and Manage people before sending."})}`);
@@ -195,7 +197,7 @@ export default async function SendPage({
 
       {qcBooking && (
         <p className={styles.hint} style={{ fontWeight: 600 }}>
-          Ticket {qcBooking.booking_id} · {qcBooking.fo_name} · {qcRigs.join(", ")}.
+          {booked?.issued_at ? "Replacement only · " : ""}Ticket {qcBooking.booking_id} · {qcBooking.fo_name} · {qcRigs.join(", ")}.
           Only these rigs can be issued on this ticket. If QC changed the allocation, update the ticket first.
         </p>
       )}
@@ -267,6 +269,7 @@ export default async function SendPage({
                 </select>
               </div>
             </div>
+            <TicketIssueFields />
           </>
         ) : user.role === "qc" ? (
           <QcSendFields groups={personGroups} hubs={activeHubs.map((h) => ({ id: h.hub_id, name: h.name }))} bangalore={bangalore} />

@@ -70,9 +70,9 @@ assert.ok(flightMinutes(km) > 80 && flightMinutes(km) < 100);
   assert.equal(divya.trips, 0);
   assert.equal(divya.last, "");
   assert.equal(r.find((x) => x.ifo_id === "e")!.hours, undefined);
-  assert.equal(hoursText(98), "98 h (4 days)");
-  assert.equal(hoursText(30), "30 h (1 day)");
-  assert.equal(hoursText(5), "5 h");
+  assert.equal(hoursText(98), "98h 00m 00s");
+  assert.equal(hoursText(30), "30h 00m 00s");
+  assert.equal(hoursText(5), "5h 00m 00s");
 }
 console.log("ifo-trip: checks passed");
 

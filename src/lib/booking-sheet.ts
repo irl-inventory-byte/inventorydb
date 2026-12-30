@@ -238,12 +238,7 @@ export function latLngIn(text: string): [number, number] | undefined {
   return undefined;
 }
 
-/** "1 h 40 m" / "45 m". */
-export function durationText(min: number): string {
-  const h = Math.floor(min / 60);
-  const m = Math.round(min % 60);
-  return h ? `${h} h ${String(m).padStart(2, "0")} m` : `${m} m`;
-}
+export { durationMinutes as durationText } from "./duration";
 
 /** One row of the upload preview, as sent to the browser (and back when booking). */
 export interface PreviewRow {

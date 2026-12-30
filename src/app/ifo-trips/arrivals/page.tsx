@@ -1,4 +1,4 @@
-import { deliveries } from '@/lib/ifo-stops';
+import { deliveries, hubPhotos } from '@/lib/ifo-stops';
 import PhotoReview from "../PhotoReview";
 import { canRejectIfoPhoto } from "@/lib/ifo-trip";
 import { reviewRole } from "@/lib/ifo-review";
@@ -177,12 +177,15 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                   at: p.at,
                   location: p.location,
                 })),
-                ...PHOTO_STEPS.filter((s) => tr.checkins[s]?.photo).map((s) => ({
-                  key: s === "arrived" ? tr.stop_key ?? s : s, photo: tr.checkins[s]!,
+                ...PHOTO_STEPS.filter((s) => s !== "arrived" && tr.checkins[s]?.photo).map((s) => ({
+                  key: s, photo: tr.checkins[s]!,
                   label: STEP_LABEL[s],
                   url: tr.checkins[s]!.photo,
                   at: tr.checkins[s]!.at,
                   location: tr.checkins[s]!,
+                })),
+                ...hubPhotos(tr).map(({slot, photo, label, url}) => ({
+                  key:slot, photo, label, url, at:photo.at, location:photo,
                 })),
               ];
               return (

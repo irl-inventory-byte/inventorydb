@@ -129,14 +129,4 @@ export function ackAvgResponseMinutes(acks: Acknowledgment[], people: Person[], 
   return count > 0 ? totalMs / count / 60000 : null;
 }
 
-/** "2h 15m", "48m" or "3d 4h" — a response-time average formatted for the screen. */
-export function formatResponseMinutes(minutes: number): string {
-  const mins = Math.round(minutes);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  const rem = mins % 60;
-  if (hours < 24) return rem ? `${hours}h ${rem}m` : `${hours}h`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours ? `${days}d ${remHours}h` : `${days}d`;
-}
+export { durationMinutes as formatResponseMinutes } from "./duration";

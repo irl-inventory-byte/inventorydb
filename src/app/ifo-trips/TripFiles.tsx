@@ -1,4 +1,4 @@
-import { arrivals } from '@/lib/ifo-stops';
+import { hubPhotos } from '@/lib/ifo-stops';
 import { PHOTO_STEPS, STEP_LABEL, photoVerified, type PhotoRole } from "@/lib/ifo-trip";
 import PhotoReview from "./PhotoReview";
 import t from "./trip.module.css";
@@ -12,7 +12,7 @@ export default function TripFiles({ tr, role, canReject }: { tr: IfoTrip; role?:
   const shots = [
     ...photos.map(([slot, photo]) => ({slot, photo, url: photo.url, label: isOtherKey(slot) ? `Other items ${slot.slice(-1)}` : labelOf(slot as TripItem)})),
     ...PHOTO_STEPS.filter(slot => slot !== 'arrived' && tr.checkins[slot]?.photo).map(slot => ({slot, photo: tr.checkins[slot]!, url: tr.checkins[slot]!.photo, label: STEP_LABEL[slot]})),
-    ...arrivals(tr).flatMap(({photo,city,key})=>photo?.photo ? [{slot:tr.stop_key ?? key,photo,url:photo.photo,label:`Reached ${city} hub`}] : []),
+    ...hubPhotos(tr),
   ];
   const rejected = shots.filter(x => x.photo.rejected).length;
   if (!shots.length && !tr.receipt) return null;

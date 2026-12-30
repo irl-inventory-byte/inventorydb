@@ -1,6 +1,7 @@
 import type { QcBooking } from './schema';
 import { isOpen, reportingCutoff, rigList } from './qc-tracker';
 import { istTimestamp } from './time';
+import { needsReassignment, returnedSlots } from './qc-swaps';
 
 const LEGACY_EXPIRY_REASON = 'Auto-cancelled: unissued 24 hours after scheduled reporting';
 export const EXPIRY_REASON = 'Auto-cancelled: not issued by midnight IST at the end of the scheduled reporting day';
@@ -101,5 +102,5 @@ export function allocationVersion(b: QcBooking) {
 
 export function canReassign(b: QcBooking) {
   return isOpen(b) && !expired(b) && !b.issue_batch && !b.handover_owner && !b.hand_at &&
-    !!b.fo_id && !!b.hub && Number(b.rigs) > 0 && rigList(b).length <= Number(b.rigs);
+    !!b.fo_id && !!b.hub && Number(b.rigs) > 0 && !returnedSlots(b).length && !needsReassignment(b) && rigList(b).length <= Number(b.rigs);
 }

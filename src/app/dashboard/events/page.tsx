@@ -1,3 +1,4 @@
+import { durationHours as howLong } from "@/lib/duration";
 import Link from "next/link";
 import { requireRole } from "@/lib/authz";
 import { allowedTypes, storeForAll, type ItemType } from "@/lib/access";
@@ -52,11 +53,6 @@ interface PersonItemRow {
   hoursOut: number | null;
   outFor: string;
   status: string;
-}
-
-/** "3 hours" / "2 days", same wording as the main dashboard's "Needs attention" table. */
-function howLong(hours: number): string {
-  return hours < 48 ? `${Math.floor(hours)} hour${Math.floor(hours) === 1 ? "" : "s"}` : `${Math.floor(hours / 24)} days`;
 }
 
 /**

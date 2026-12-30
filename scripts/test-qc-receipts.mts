@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {tracking,elapsed,csvCell,type ReceiptRow} from '../src/app/qc/labels/receipts';
+const send:ReceiptRow={id:'a',ic:'001',name:'Sender',city:'Hub',cycle:'im-qc',recipient:'Receiver',at:0,copies:3,remark:''};
+const rows:ReceiptRow[]=[{...send,receipt:'received',receivedBy:'Other',receivedAt:new Date(10000).toISOString()},{...send,id:'b',at:1},{...send,id:'c',receipt:'review'},{...send,id:'d'}];
+const groups=tracking(rows,7200001,'','');
+assert.deepEqual(groups.map(g=>g.length),[4,2,1,1,1]);
+assert.equal(groups[0][0].id,'d');
+assert.equal(tracking(rows,7200001,'IM → QC','other')[3].length,1);
+assert.equal(tracking(rows,7200001,'QC → IM','')[0].length,0);
+assert.equal(elapsed(3665000),'1h 01m 05s');assert.equal(elapsed(15000),'15s');
+assert.equal(csvCell('=A1'),'"\'=A1"');console.log('Receipt counts, ordering, search, timing and CSV passed');

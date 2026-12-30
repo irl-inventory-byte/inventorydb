@@ -126,13 +126,20 @@ function testOpenTab(suspended) {
   }
 }
 const {sendCards,sendFromDesk}=require('../src/app/handover/actions');
+const {summarizeBatch}=require('../src/lib/receipt');
+function checkoutReceipt(batch) {
+ const id=batch.events.find(e=>e.action==='check_out').batch_id;
+ return summarizeBatch(batch.events,batch.items,data.hubs,id);
+}
 async function pendingArrival(){
  const ticket={...booking,handover_owner:'',reported_at:'',reported_by:''};
  const other={...ticket,booking_id:'later',rig_ids:'IC-205'};
  data.qc_tracker=[other,ticket];
  const request=()=>{const fd=new FormData();for(const [key,val] of Object.entries({
-   scanned:'ic-104',fromHub:'blr',hub:'blr',recipientRole:'fo',recipient:'fo',confirmReceipt:'IC-104',note:'Keep the scan'
+   scanned:'ic-104',fromHub:'blr',hub:'blr',recipientRole:'fo',recipient:'fo',confirmReceipt:'IC-104',note:'Keep the scan',maskAndHeadcap:'yes'
  }))fd.set(key,val);return fd;};
+ const unanswered=request();unanswered.delete('maskAndHeadcap');
+ await assert.rejects(sendFromDesk(unanswered),/Choose Yes or No for Face Mask and Headcap/);
  const prompt=await sendFromDesk(request());
  assert.equal(prompt.id,'visit');
  assert.equal(prompt.fo,'Officer');
@@ -147,6 +154,8 @@ async function pendingArrival(){
  assert.equal(batches.length,0);assert.equal(ticket.reported_at,'');
  await assert.rejects(sendFromDesk(confirmed()),/Assets issued.*ticket=visit/);
  assert.equal(batches.length,1);
+ assert.equal(checkoutReceipt(batches[0]).note,'Face Mask and Headcap issued to the FO. Keep the scan');
+ assert.equal(batches[0].events.find(e=>e.action==='receive').note,'Received before field checkout');
  const issued=data.qc_tracker[0];assert.equal(issued.booking_id,'visit');
  assert(issued.reported_at && issued.issued_at);assert.equal(issued.reported_by,'Manager');
  assert.equal(other.reported_at,'');
@@ -158,7 +167,7 @@ async function pendingArrival(){
 const {allocationVersion}=require('../src/lib/qc-cycle');
 const {recipientProfile,recipientVersion}=require('../src/app/handover/send/recipient');
 async function send(extra={}) {
- const form=new FormData();for(const [k,v] of Object.entries({qcBooking:'visit',scanned:'IC-104',fromHub:'blr',hub:'blr',recipientRole:'fo',recipient:'fo',...extra})) {
+ const form=new FormData();for(const [k,v] of Object.entries({qcBooking:'visit',scanned:'IC-104',fromHub:'blr',hub:'blr',recipientRole:'fo',recipient:'fo',maskAndHeadcap:extra.recipientRole==='ifo'?[]:'no',...extra})) {
    for(const value of [v].flat()) form.append(k,value);
  }
  const row=(await active.list('qc_tracker')).find(t=>t.booking_id===form.get('qcBooking'));
@@ -221,7 +230,7 @@ async function trackerFailure(scratch) {
    assert.equal((await active.getItem(item.item_id)).last_event_id,'incoming');
    assert.equal((await active.events({itemIds:[item.item_id]})).length,0);
    const second={qcBooking:'retry',scanned:'IC-105',confirmReceipt:'IC-105'};
-   const deskForm=()=>{const fd=new FormData();for(const [k,v] of Object.entries({scanned:'IC-105',confirmReceipt:'IC-105',recipientRole:'fo',recipient:'fo',hub:'blr',fromHub:'blr'}))fd.set(k,v);return fd};
+   const deskForm=()=>{const fd=new FormData();for(const [k,v] of Object.entries({scanned:'IC-105',confirmReceipt:'IC-105',recipientRole:'fo',recipient:'fo',hub:'blr',fromHub:'blr',maskAndHeadcap:'no'}))fd.set(k,v);return fd};
    const preview=await sendFromDesk(deskForm());
    assert.equal(preview.id,'retry');
    assert(!(await ticket('retry')).reported_at);
@@ -258,6 +267,8 @@ async function trackerFailure(scratch) {
    role='qc';
    try { await require('./qc-return-checks.cjs')(active,now,require('../src/app/qc-tracker/actions').saveTicket, next => {role=next}); }
    finally { role='im'; }
+   try { await require('./qc-swap-checks.cjs')(active,send,next => {role=next}); }
+   finally { role='im'; }
    if(pool) {
      // Exercise the separate Supabase RPC body without Supabase-specific grants.
      // Roll back the entire probe so direct PostgreSQL summaries stay intact.
@@ -278,10 +289,11 @@ async function trackerFailure(scratch) {
        client.release();
      }
      const backend=new PostgresBackend(pool);
-     for(const id of ['IC-104','IC-105','IC-106','IC-701','IC-702']) await backend.deleteItemAndHistory(id);
-     for(const id of ['visit','retry','correct','return','prior']) await backend.deleteRow('qc_tracker',id);
+     const testRigs=['IC-104','IC-105','IC-106','IC-701','IC-702','IC-133','IC-134','IC-135','IC-321','IC-322'];
+     for(const id of testRigs) await backend.deleteItemAndHistory(id);
+     for(const id of ['visit','retry','correct','return','prior','swap']) await backend.deleteRow('qc_tracker',id);
      for(const row of await active.list('qc_checks')) {
-       if(['IC-104','IC-105','IC-106','IC-701','IC-702'].includes(row.item_id)) await backend.deleteRow('qc_checks',row.check_id);
+       if(testRigs.includes(row.item_id)) await backend.deleteRow('qc_checks',row.check_id);
      }
      for(const person of data.people) await backend.deleteRow('people',person.person_id);
      for(const hub of data.hubs) await backend.deleteRow('hubs',hub.hub_id);
@@ -364,13 +376,19 @@ async function pendingIfoPair(){
  await assert.rejects(send({qcBooking:'',confirmReceipt:'IC-104'}),/qc-tracker\?view=im&ok=Assets issued.*ticket=visit/);
  assert.equal(data.qc_tracker[0].handover_owner,'');
  assert.deepEqual(batches[0].events.map(e=>e.action),['receive','check_out']);
+ assert.equal(checkoutReceipt(batches[0]).note,'');
  assert.equal(batches[0].items[0].status,'with_fo');
  assert.equal(data.qc_tracker[0].issue_batch,batches[0].events[1].batch_id);
  assert(data.qc_tracker[0].hand_at && data.qc_tracker[0].issued_at);
  await assert.rejects(send(),/already issued/);assert.equal(batches.length,1);
  data.qc_tracker=[booking];item.status='in_stock';
- await assert.rejects(send(),/qc-tracker\?view=im&ok=Assets issued.*ticket=visit/);
+ for(const answer of [[], 'invalid', ['yes','no']]){
+   await assert.rejects(send({maskAndHeadcap:answer}),/Choose Yes or No for Face Mask and Headcap/);
+ }
+ assert.equal(batches.length,1);assert(!data.qc_tracker[0].issued_at);
+ await assert.rejects(send({note:'Original note'}),/qc-tracker\?view=im&ok=Assets issued.*ticket=visit/);
  assert.deepEqual(batches[1].events.map(e=>e.action),['check_out']);
+ assert.equal(checkoutReceipt(batches[1]).note,'Original note');
  // After reconciliation the old ticket is historical, even before FO clear out.
  const old={...booking,booking_id:'old',fo_id:'previous',fo_name:'Previous',issued_at:now,issue_batch:'old-batch'};
  const fresh={...booking,booking_id:'new',rig_ids:'IC-104;IC-105',rigs:'2'};
@@ -384,13 +402,16 @@ async function pendingIfoPair(){
 
  assert.match(markup,/Review recipient/);
  assert.match(markup,/name="recipient" value="fo"/);
+ assert.equal(markup.match(/name="maskAndHeadcap"/g).length,2);
  assert.doesNotMatch(markup,/value="previous"|aria-label="Person"/);
  assert.match(markup,/<summary><strong>Officer<\/strong>/);
  data.qc_checks.push({item_id:other.item_id,qc_status:'pass',recorded_at:now});
  await assert.rejects(send({qcBooking:'old'}),/one booking|already issued/);
  await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105',recipient:'previous'}),/different FO/);
  assert.equal(batches.length,2);
- await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105'}),/ticket=new/);
+ await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105',maskAndHeadcap:'yes'}),/ticket=new/);
+ assert.equal(checkoutReceipt(batches.at(-1)).note,'Face Mask and Headcap issued to the FO.');
+ assert(batches.at(-1).events.every(e=>e.note==='Face Mask and Headcap issued to the FO.'));
  assert.deepEqual(batches[2].items.map(i=>i.current_holder),['fo','fo']);
  assert.deepEqual(batches[2].events.map(e=>e.to_id),['fo','fo']);
  assert.equal(data.qc_tracker[0].booking_id,'new');
@@ -476,6 +497,7 @@ async function pendingIfoPair(){
  item.status='in_stock';
  const ifoPage=await SendPage({searchParams:Promise.resolve({qcBooking:'visit'})});
  assert.match(renderToStaticMarkup(ifoPage),/name="recipientRole" value="ifo"/);
+ assert.doesNotMatch(renderToStaticMarkup(ifoPage),/maskAndHeadcap/);
  const count=batches.length;
  await assert.rejects(send({recipientRole:'fo'}),/no longer matches/);
  data.people[0].active='false';

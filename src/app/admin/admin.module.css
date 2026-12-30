@@ -142,6 +142,37 @@
   cursor: pointer;
 }
 
+.addItemActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.addItemActions button {
+  --action-color: var(--btn-bg);
+  min-height: 44px;
+  padding: 9px 16px;
+  border: 1px solid var(--action-color);
+  border-radius: 9px;
+  background: var(--action-color);
+  color: var(--btn-text);
+  font: inherit;
+  font-weight: 600;
+}
+.addItemActions button[type="submit"] {
+  --action-color: var(--series-3);
+}
+.addItemActions button:disabled {
+  /* Tint the shared disabled style without making inactive buttons look clickable. */
+  --soft-bg: color-mix(in srgb, var(--action-color) 10%, var(--background));
+  --muted-text: color-mix(in srgb, var(--action-color) 60%, var(--foreground));
+  --edge: color-mix(in srgb, var(--action-color) 45%, var(--background));
+  border-style: dashed;
+  background: var(--soft-bg);
+  color: var(--muted-text);
+  border-color: var(--edge);
+}
+
 /* People: the role / city filter box. Colours follow the page, so it reads in light and dark mode. */
 .filterBox {
   border: 1px solid var(--rule);

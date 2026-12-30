@@ -18,7 +18,7 @@ stub('../src/lib/authz', {isViewOnlyRequest:async()=>false, requireRole:async(..
   if (!roles.includes(user.role)) throw Error('denied');
   return user;
 }});
-const {captureDaily, dailyReport, dailyFilters} = require('../src/lib/inventory-daily');
+const {captureDaily, dailyReport, dailyFilters, savedInventoryDates} = require('../src/lib/inventory-daily');
 const {DEMO_RIG_VIEWER_EMAILS} = require('../src/lib/rsm');
 const {readXlsx} = require('../src/lib/xlsx-read');
 const {GET} = require('../src/app/api/inventory-status/daily/route');
@@ -171,6 +171,45 @@ async function test() {
     assert.equal(latest.total,6);
     assert.equal(latest.groups.find(g=>g.city==='New city' && g.type==='rig').status,'with_fo');
     const day=dates[1];
+    assert.deepEqual(await savedInventoryDates(),dates);
+    const dashboardRequest={day,format:'summary'};
+    const file=await download(dashboardRequest);
+    assert.equal(file.status,200);
+    assert.equal(file.headers.get('content-disposition'),`attachment; filename="Inventory-Daily-Summary-${day}.xlsx"`);
+    const book=readXlsx(Buffer.from(await file.arrayBuffer()));
+    assert.deepEqual(book.map(s=>s.name),['Inventory','By city','By asset','By status ID','City - asset - status']);
+    const [cover,cities,assets,statuses,groups]=book.map(s=>s.values);
+    assert.equal(cover[0][0],'28 December 2026 · 23:59 IST');
+    assert.match(cover[1][2],/28 Dec 2026, 23:59:59 IST/);
+    assert.deepEqual(cover.slice(1).map(r=>r.slice(0,2)),[['All inventory','7'],['Total rigs','4'],['Demo rigs','1']]);
+    assert.doesNotMatch(JSON.stringify(cover),/excluded from breakdowns|Grouped inventory/);
+    assert.deepEqual(cities[0],['City','Mobiles','Power Banks','Rigs','SD cards','Items']);
+    assert.deepEqual(cities[1],['Pune','1','1','2','0','4']);
+    assert.deepEqual(assets[1],['Rigs','rig','4']);
+    assert.deepEqual(statuses[1],['In stock','in_stock','1','0','2','1','4']);
+    assert.deepEqual(cities.at(-2),['Demo rigs (count only)','0','0','1','0','1']);
+    assert.deepEqual(statuses.at(-2),['Demo rigs (count only)','','0','0','1','0','1']);
+    assert.deepEqual(cities.at(-1),['Total','1','1','4','1','7']);
+    assert.deepEqual(statuses.at(-1),['Total','','1','1','4','1','7']);
+    for (const sheet of [cities,assets,statuses,groups]) {
+      assert.equal(sheet.at(-1).at(-1),'7');
+      assert.equal(sheet.slice(1,-1).reduce((sum,r)=>sum+Number(r.at(-1)),0),7);
+    }
+    assert.deepEqual(groups.find(r=>r[0]==='Pune' && r[1]==='Rigs'),['Pune','Rigs','In stock','in_stock','2','2']);
+    assert.deepEqual(groups.at(-2),['Demo rigs (count only)','Rigs','','','1','1']);
+    assert.deepEqual(groups.at(-1),['Total','','','','4','7']);
+    for (const sheet of [cities,statuses,groups]) {
+      const rigs = sheet[0].indexOf('Rigs');
+      assert.equal(sheet.at(-1)[rigs],cover[2][1]);
+      assert.equal(sheet.slice(1,-1).reduce((sum,r)=>sum+Number(r[rigs]),0),Number(cover[2][1]));
+    }
+    assert.doesNotMatch(JSON.stringify(book),/Item ID|ic-D123|IC-1|Private city|with_rsm|New city/);
+    assert.equal((await download({...dashboardRequest,day:'2026-12-01'})).status,404);
+    assert.equal((await download({...dashboardRequest,city:'Pune'})).status,400);
+    const mostRecent=await sheets({format:'summary'});
+    assert.doesNotMatch(JSON.stringify(mostRecent),/Demo rigs/);
+    assert.match(mostRecent[0][0][0],/29 December 2026/);
+    assert.match(JSON.stringify(mostRecent[1]),/New city/);
     const pair={day:dates[0],compare:day};
     const {comparison}=await read(pair);
     assert.equal(comparison.from,day);
@@ -292,6 +331,18 @@ async function test() {
     const group=(await read(filters)).report.groups;
     assert.equal(group.length,1);assert.deepEqual(group[0].ids,['IC-1','IC-2']);
     const shown=await html(filters);
+    assert.match(shown,/In stock<code>in_stock<\/code><\/span><strong>2<\/strong>/);
+    const overview=await html({day});
+    assert.match(overview,/Pune<\/span><strong>4<\/strong>/);
+    assert.match(overview,/Rigs<\/span><strong>3<\/strong>/);
+    assert.match(overview,/In stock<code>in_stock<\/code><\/span><strong>4<\/strong>/);
+    assert.doesNotMatch(overview,/ic-D123|Private city|with_rsm/);
+    const drill = overview.match(/href="([^"]+)"[^>]*><span>Pune<\/span>/);
+    assert(drill);
+    const drillUrl = new URL(drill[1].replaceAll('&amp;','&'),'https://example.test');
+    assert.equal(drillUrl.searchParams.get('day'),day);
+    assert.equal(drillUrl.searchParams.get('city'),'Pune');
+    assert.match(await html(Object.fromEntries(drillUrl.searchParams)),/<h2>4 items<\/h2>/);
     assert.match(shown,/View IDs/);assert.match(shown,/IC-1, IC-2/);assert.match(shown,/Download Excel/);
     assert.doesNotMatch(shown,/Private city|ic-D123|IC-3|PB-1|with_rsm/);
     assert.equal((await read({day,id:'IC-D'})).report.total,0);
@@ -302,15 +353,28 @@ async function test() {
     user={...user,role:'admin'};
     const all=await sheets({day});
     assert.equal(all[0].at(-1)[5],'7');assert.equal(all[1].length,7);
+    for (const category of ['City','Asset type','Item status']) {
+      assert.equal(all[2].slice(1).filter(r=>r[2]===category).reduce((n,r)=>n+Number(r[5]),0),6);
+    }
+    assert.deepEqual(all[2].find(r=>r[4]==='in_stock').slice(2),['Item status','In stock','in_stock','4']);
     assert.doesNotMatch(JSON.stringify(all),/ic-D123|Private city|With RSM/);
     assert.deepEqual(await sheets(pair),exported);
     user={role:'admin', email:DEMO_RIG_VIEWER_EMAILS[0]};
+    const permitted=await sheets(dashboardRequest);
+    assert.deepEqual(permitted[0][2].slice(0,2),['Total rigs','4']);
+    assert.equal(permitted[1].at(-1).at(-1),'7');
+    assert.deepEqual(permitted[2][1],['Rigs','rig','4']);
+    assert.deepEqual(permitted[4].at(-1).slice(-2),['4','7']);
+    assert.doesNotMatch(JSON.stringify(permitted),/Demo rigs \(count only\)/);
+    assert.match(JSON.stringify(permitted[4]),/Private city/);
+    assert.doesNotMatch(JSON.stringify(permitted),/ic-D123/);
     assert.match(await html(pair),/ic-D123.*Disappeared.*Private city/);
     const [demo]=await sheets({...pair,id:'ic-d'});
     assert.deepEqual(demo[1].slice(0,8),['ic-D123','Disappeared',day,'Private city','With RSM','Rigs',dates[0],'Not present']);
     assert.equal((await read({day})).report.hidden,0);
     assert.match(JSON.stringify(await sheets({day})),/ic-D123/);
     user={role:'rsm'};
+    await assert.rejects(download(dashboardRequest),/denied/);
     await assert.rejects(download(pair),/denied/);
     await assert.rejects(html(),/denied/);await assert.rejects(download(),/denied/);
     user={role:'internal'};
@@ -576,7 +640,7 @@ async function test() {
     for (const selection of [{day:span.day},{...span,compare:span.day},{...span,compare:'2028-01-05'}]) {
       assert.doesNotMatch(await html(selection),/in this comparison/);
     }
-    assert.equal((await sheets({day:span.day})).length,2);
+    assert.equal((await sheets({day:span.day})).length,3);
     const admin = user;
     const range = {compare:span.compare,day:span.day};
     const moved = ['IC-1','City changed',range.compare,'New city','With FO','Rigs',range.day,'Bangalore','With FO','Rigs'];
@@ -648,6 +712,13 @@ async function test() {
     for (user of [{role:'im'}, {role:'internal'}, {role:'admin',viewOnly:true}]) {
       assert.doesNotMatch(await html(longSpan), /Full history|Missing snapshots|4 gaps|2028-01-13|in this comparison|Compare 2028-/);
     }
+    // Fill one isolated gap without restarting: three ranges should be inline again.
+    user = admin;
+    await captureDaily(new Date('2028-01-09T00:00:00+05:30'));
+    const inlineHistory = await html(longSpan);
+    assert.match(inlineHistory, /<p role="status"[^>]*>Full history · <strong>Missing snapshots \(IST\):<\/strong> 2028-01-13 to 2028-01-15; 2028-01-11; 2028-01-07\.<\/p>/);
+    assert.doesNotMatch(inlineHistory, /<details\b[^>]*>(?:(?!<\/details>).)*Full history|\b\d+ gaps\b/s);
+
     // Follow the actual New Year gap link. The latest save undoes the move,
     // so falling back to it cannot produce the expected comparison.
     user = admin;
@@ -666,6 +737,7 @@ async function test() {
     assert.equal(newYearUrl.pathname,'/item-status/daily');
     assert.deepEqual(newYearUrl.searchParams.getAll('compare'),['2028-12-30']);
     assert.deepEqual(newYearUrl.searchParams.getAll('day'),['2029-01-02']);
+    downloadHref = undefined;
     const newYearPage = await html(Object.fromEntries(newYearUrl.searchParams));
     assert.match(newYearPage,/<select name="compare">(?:<option[^>]*>[^<]*<\/option>)*<option selected="">2028-12-30<\/option>/);
     assert.match(newYearPage,/<select name="day">(?:<option[^>]*>[^<]*<\/option>)*<option selected="">2029-01-02<\/option>/);
@@ -673,7 +745,95 @@ async function test() {
     assert.match(newYearPage,/<h2>2 visible changes<\/h2>/);
     assert.match(newYearPage,/<strong>IC-1<\/strong><\/td><td>City changed<\/td><td data-label="Before">Bangalore · With FO · Rigs<\/td><td data-label="After">New city · With FO · Rigs<\/td>/);
     assert.match(newYearPage,/<strong>IC-3<\/strong><\/td><td>Status changed<\/td><td data-label="Before">New city · With FO · Rigs<\/td><td data-label="After">New city · In stock · Rigs<\/td>/);
-    console.log('Daily Summary: IST dates, restart deduplication, historical groups, filters, rendered page, Excel and privacy passed');
+    assert.ok(downloadHref,'Missing New Year comparison download');
+    const newYearExcel = new URL(downloadHref,newYearUrl);
+    assert.equal(newYearExcel.pathname,'/api/inventory-status/daily');
+    for (const key of ['compare','day']) {
+      assert.deepEqual(newYearExcel.searchParams.getAll(key),newYearUrl.searchParams.getAll(key));
+    }
+    // Both dates exist. Fail the snapshot read after the date list succeeds,
+    // then retry the identical link against the real temporary tables.
+    const workingPool = store.pool;
+    let readFailed = false;
+    try {
+      store.pool = {async query(sql, args) {
+        if (/select\b.*groups_json\b.*from inventory_daily/is.test(sql)) {
+          readFailed = true;
+          throw Error('private-snapshot-read-error: IC-1');
+        }
+        return workingPool.query(sql,args);
+      }};
+      const unavailable = await GET(new Request(newYearExcel));
+      assert.ok(readFailed,'Expected the comparison snapshot read to fail');
+      assert.equal(unavailable.status,503);
+      assert.equal(unavailable.headers.has('content-disposition'),false);
+      assert.doesNotMatch(JSON.stringify([...unavailable.headers]),/private-snapshot-read-error|IC-1/);
+      assert.equal(await unavailable.text(),'Could not prepare the snapshot download.');
+    } finally {
+      store.pool = workingPool;
+    }
+    async function downloadNewYear() {
+      const response = await GET(new Request(newYearExcel));
+      assert.equal(response.status,200);
+      assert.equal(response.headers.get('content-disposition'),
+        'attachment; filename="Inventory-changes-2028-12-30-to-2029-01-02.xlsx"');
+      assert.match(response.headers.get('cache-control'),/no-store/);
+      return readXlsx(Buffer.from(await response.arrayBuffer()));
+    }
+    const newYearWorkbook = await downloadNewYear();
+    assert.deepEqual(newYearWorkbook.map(s=>s.name),['2028-12-30 to 2029-01-02','Coverage']);
+    assert.deepEqual(newYearWorkbook.map(s=>s.values),[
+      [changes[0],
+        ['IC-1','City changed','2028-12-30','Bangalore','With FO','Rigs','2029-01-02','New city','With FO','Rigs'],
+        ['IC-3','Status changed','2028-12-30','New city','With FO','Rigs','2029-01-02','New city','In stock','Rigs']],
+      [coverageHeader,['2028-12-31 to 2029-01-01']]
+    ]);
+    // Keep the saved URL fixed: only the current access determines Coverage.
+    user = {...admin,viewOnly:true};
+    assert.deepEqual(await downloadNewYear(),[newYearWorkbook[0]]);
+    user = admin;
+    assert.deepEqual(await downloadNewYear(),newYearWorkbook);
+
+    // Replay the working link with each endpoint missing in turn. The newer
+    // January 3 save must not substitute for either selected snapshot.
+    for (const key of ['day','compare']) {
+      await db.query('BEGIN');
+      try {
+        const removed = await db.query('delete from pg_temp.inventory_daily where day=$1',
+          [newYearExcel.searchParams.get(key)]);
+        assert.equal(removed.rowCount,1);
+        const stale = await GET(new Request(newYearExcel));
+        assert.equal(stale.status,404,`Stale comparison download with missing ${key}`);
+        assert.equal(stale.headers.has('content-disposition'),false);
+        assert.equal(await stale.text(),'Snapshot not found');
+      } finally {
+        await db.query('ROLLBACK');
+      }
+    }
+
+    // Keep the other gaps so full history renders links, not the inline warning.
+    for (const date of ['2032-02-28','2032-03-01','2033-02-28','2033-03-01']) {
+      assert(await captureDaily(new Date(`${date}T00:00:00+05:30`)));
+    }
+    const febHistory = (await html()).match(/<details\b[^>]*><summary>Full history.*?<\/details>/s);
+    assert.ok(febHistory);
+    const leapLink = febHistory[0].match(/<li\b[^>]*>2032-02-29 · <a\b[^>]*href="([^"]+)"[^>]*>Compare 2032-02-28 → 2032-03-01<\/a><\/li>/);
+    assert.ok(leapLink);
+    const leapUrl = new URL(leapLink[1].replaceAll('&amp;','&'),'https://example.test');
+    assert.equal(leapUrl.pathname,'/item-status/daily');
+    assert.deepEqual(leapUrl.searchParams.getAll('compare'),['2032-02-28']);
+    assert.deepEqual(leapUrl.searchParams.getAll('day'),['2032-03-01']);
+    const leapPage = await html(Object.fromEntries(leapUrl.searchParams));
+    assert.match(leapPage,/2032-02-28 → 2032-03-01 \(IST\)/);
+    assert.match(leapPage,/Missing snapshots in this comparison \(IST\):<\/strong> 2032-02-29\.<\/p>/);
+    assert.doesNotMatch(leapPage,/No snapshots are missing in this comparison/);
+
+    assert.doesNotMatch(febHistory[0],/2033-02-29|Compare 2033-02-28 → 2033-03-01/);
+    const nonLeapPage = await html({compare:'2033-02-28',day:'2033-03-01'});
+    assert.match(nonLeapPage,/2033-02-28 → 2033-03-01 \(IST\)/);
+    assert.match(nonLeapPage,/No snapshots are missing in this comparison\./);
+    assert.doesNotMatch(nonLeapPage,/Missing snapshots in this comparison/);
+    console.log('Daily Summary: IST dates, leap-day gaps, restart deduplication, historical groups, filters, rendered page, Excel and privacy passed');
   } finally {await db.end();}
 }
 test().catch(err=>{console.error(err);process.exitCode=1;});

@@ -3,6 +3,7 @@
 -- the direct PostgreSQL backend maintains additional summaries itself.
 begin;
 alter table qc_tracker add column if not exists returned_at text not null default '';
+alter table qc_tracker add column if not exists release_log text not null default '';
 create or replace function public.commit_qc_issue(movements jsonb, custody jsonb, ticket jsonb)
 returns void language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
@@ -23,11 +24,12 @@ begin
     from jsonb_populate_recordset(null::items, custody) x, events e
     where x.status in ('in_stock','with_qc') and i.item_id=x.item_id and i.item_type='rig' and i.current_holder=ticket->>'fo_id' and i.status in ('with_fo','traveling')
       and e.event_id=i.last_event_id and e.item_id=i.item_id and e.status_after=i.status and e.hub=i.current_hub
-      and e.action='check_out' and e.to_id=ticket->>'fo_id' and e.batch_id=ticket->>'returnBatch'
+      and e.action='check_out' and e.to_id=ticket->>'fo_id'
+      and e.batch_id=coalesce((ticket->>'returnBatches')::jsonb ->> x.item_id,ticket->>'returnBatch')
       and not exists (select 1 from events later where later.item_id=i.item_id and later._seq>e._seq and later.event_id<>x.last_event_id);
     get diagnostics changed = row_count;
     if changed = 0 or changed <> jsonb_array_length(custody) then raise exception 'Rig custody changed'; end if;
-    update qc_tracker set rig_ids=ticket->>'rig_ids',
+    update qc_tracker set rig_ids=ticket->>'rig_ids', release_log=coalesce(ticket->>'release_log',release_log),
       prep_at=case when ticket->>'rig_ids'='' then '' else prep_at end,
       prep_by=case when ticket->>'rig_ids'='' then '' else prep_by end,
       ready_at=case when ticket->>'rig_ids'='' then '' else ready_at end,
@@ -45,6 +47,7 @@ begin
       edit_reason=ticket->>'edit_reason', edit_count=ticket->>'edit_count'
     where booking_id=ticket->>'booking_id' and issue_batch=ticket->>'returnBatch' and issued_at=ticket->>'returnIssuedAt'
       and rig_ids=ticket->>'returnRigs' and fo_id=ticket->>'fo_id' and hub=ticket->>'hub' and rigs=ticket->>'rigs'
+      and release_log=coalesce(ticket->>'returnLog',release_log)
       and exit_at='' and cancel_at='' and leave_at='';
     if not found then raise exception 'Checkout changed before QC return'; end if;
     return;
@@ -58,6 +61,16 @@ begin
     raise exception 'QC checkout item missing';
   end if;
 
+  if ticket ? 'swapBatch' then
+    update qc_tracker set rig_ids=ticket->>'rig_ids', release_log=ticket->>'release_log',
+      issued_at=ticket->>'issued_at', issued_by=ticket->>'issued_by', issue_batch=ticket->>'issue_batch',
+      updated_at=ticket->>'issued_at', confirmed_at='', confirmed_by='', handover_owner='', handover_name=''
+    where booking_id=ticket->>'booking_id' and issue_batch=ticket->>'swapBatch'
+      and rig_ids=ticket->>'swapRigs' and release_log=ticket->>'swapLog' and fo_id=ticket->>'fo_id'
+      and handover_owner=ticket->>'swapOwner' and cancel_at='' and leave_at='' and exit_at='';
+    if not found then raise exception 'Replacement reservation changed'; end if;
+    return;
+  end if;
   update qc_tracker set handover_owner='', handover_name='',
     fo_id=case when ticket ? 'previousFoId' then ticket->>'fo_id' else fo_id end,
     fo_name=case when ticket ? 'previousFoId' then ticket->>'fo_name' else fo_name end,

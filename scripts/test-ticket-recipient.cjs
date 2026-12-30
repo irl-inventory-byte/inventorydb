@@ -23,7 +23,7 @@ require.cache[require.resolve("../src/app/handover/actions")] = {
 const { act, createElement: h } = require("react");
 const { createRoot } = require("react-dom/client");
 const Form = require("../src/app/handover/send/SendForm").default;
-const { TicketRecipient } = require("../src/app/handover/send/TicketForm");
+const { TicketRecipient, TicketIssueFields } = require("../src/app/handover/send/TicketForm");
 const { recipientVersion } = require("../src/app/handover/send/recipient");
 const original = {
   id: "f",
@@ -56,6 +56,7 @@ const ticket = {
           h("option", { value: "a" }, "Home"),
           h("option", { value: "b" }, "Other"),
         ),
+        h(TicketIssueFields),
         h("textarea", { name: "scanned", defaultValue: "IC-101" }),
         h("button", { type: "submit" }, "Review recipient"),
       ),
@@ -66,12 +67,19 @@ const ticket = {
   const review = () => click("button[type=submit]");
   assert.match(get("summary").textContent, /Officer One — one@example.test/);
   await review();
+  assert(!get("dialog").open);
+  assert(!get("form").checkValidity());
+  await click('[name=maskAndHeadcap][value=yes]');
+  assert(get("form").checkValidity());
+  await review();
   assert(get("dialog").open);
   assert(get("dialog button").disabled);
   await click("dialog button:last-child");
   assert.equal(sent.length, 0);
   await click("summary");
   await click("details button:last-child");
+  assert(!get("[name=maskAndHeadcap]:checked"));
+  await click('[name=maskAndHeadcap][value=no]');
   await review();
   assert(!get("dialog").open);
   assert.match(get("form").textContent, /valid name and email/);
@@ -82,6 +90,7 @@ const ticket = {
   });
   assert.equal(document.querySelectorAll("details button").length, 1);
   await click("details button");
+  assert(!get("[name=maskAndHeadcap]"));
   await review();
   assert.match(get("dialog").textContent, /Officer One → Courier Two/);
   assert.match(get("dialog").textContent, /two@example.test/);
@@ -99,6 +108,7 @@ const ticket = {
   });
   assert.equal(sent.length, 1);
   assert.equal(sent[0].recipientRole, "ifo");
+  assert(!("maskAndHeadcap" in sent[0]));
   assert.equal(sent[0].confirmedRecipient, recipientVersion(next, "b"));
   assert.equal(sent[0].ticketReview, "v1");
   await act(async () => hold.resolve());

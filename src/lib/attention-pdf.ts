@@ -1,3 +1,4 @@
+import { attentionDuration as howLongLabel } from "./duration";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import type { AttentionReport, DelayedRow } from "./attention";
 import { formatIst } from "./time";
@@ -25,7 +26,7 @@ const COLS: { label: string; width: number }[] = [
   { label: "Sent by", width: 95 },
   { label: "Sent on", width: 65 },
   { label: "Issue", width: 80 },
-  { label: "Out for", width: 55 },
+  { label: "Out for", width: 86 },
   { label: "Count", width: 40 },
 ];
 
@@ -39,7 +40,7 @@ const DETAIL_COLS: { label: string; width: number }[] = [
   { label: "Sent by", width: 90 },
   { label: "Sent on", width: 65 },
   { label: "Status", width: 75 },
-  { label: "Out for", width: 55 },
+  { label: "Out for", width: 86 },
 ];
 
 /**
@@ -170,8 +171,4 @@ export async function buildAttentionPdf(
   }
 
   return doc.save();
-}
-
-function howLongLabel(hours: number): string {
-  return hours < 48 ? `${Math.floor(hours)} hours` : `${Math.floor(hours / 24)} days`;
 }

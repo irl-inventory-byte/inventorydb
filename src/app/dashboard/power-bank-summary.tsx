@@ -1,3 +1,4 @@
+import { durationHours as howLong } from "@/lib/duration";
 import Link from "next/link";
 import { LATE_AFTER_HOURS, type Dashboard } from "@/lib/dashboard";
 import type { Item } from "@/lib/schema";
@@ -5,8 +6,6 @@ import { n } from "./charts";
 import styles from "./dashboard.module.css";
 import { Icon, type IconName } from "./icons";
 
-const howLong = (hours: number) =>
-  hours < 48 ? `${Math.floor(hours)} hours` : `${Math.floor(hours / 24)} days`;
 
 const dayText = (days: number | null) =>
   days === null ? "" : days === 0 ? "today" : `${days} day${days === 1 ? "" : "s"} ago`;

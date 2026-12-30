@@ -12,6 +12,13 @@ assert.deepEqual(reports[0].blocks[1].text,{type:'mrkdwn',text:'3 PM IST\n\nHi T
 const table=reports[0].blocks[2].rows as {text:string}[][];
 assert.equal(table.length,4);
 assert.deepEqual(table[1].map(c=>c.text),['1','Sample','FO','-','Rig','TAG-1','2 days']);
+for (const [hours, expected] of [
+  [48 - 1/3600, '47 hours'], [48, '2 days'], [109 + 16/60 + 52/3600, '4 days'],
+] as const) {
+  const message = build([{...row('1','City A','IFO'), hours}])[0];
+  const cells = message.blocks[2].rows as {text:string}[][];
+  assert.equal(cells[1][6].text, expected);
+}
 assert.equal(table[2][5].text,'2');
 assert.match(JSON.stringify(reports[1].blocks[2]),/"IFO"/);
 const split=build(Array.from({length:51},(_,i)=>row(String(i))));

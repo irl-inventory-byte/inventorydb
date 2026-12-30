@@ -60,6 +60,18 @@ const form=new FormData();for(const [k,v] of Object.entries({id:arrived.trip_id,
  assert(!canUseTravelDesk(user) && canAccessIfoRecords(user) && !allArrivalCities(user));
  assert.equal(await reviewRole(user,trip),'finalOwner');
  const {IFO_DESK_EMAILS}=require('../src/lib/ifo-trip');
+ const photoOpts={searchParams:Promise.resolve({ifo:arrived.ifo_id,date:arrived.travel_date,photos:'1'})};
+ user={email:'AYadav@instawork.com',role:'admin'};
+ assert(!canAccessIfoRecords(user));
+ assert.equal(await reviewRole(user,arrived),'admin');
+ const rejectionPage=render(await arrivalsPage(photoOpts));
+ assert.match(rejectionPage,/Reject photo/);
+ assert.match(rejectionPage,/Approve as reviewer/);
+ assert.doesNotMatch(rejectionPage,/Approve as owner/);
+ user.viewOnly=true;
+ assert.doesNotMatch(render(await arrivalsPage(photoOpts)),/Reject photo/);
+ user={email:'another@example.test',role:'admin'};
+ assert.doesNotMatch(render(await arrivalsPage(photoOpts)),/Reject photo/);
  for (const email of IFO_DESK_EMAILS) {
    const desk={email:email.toUpperCase(),role:'admin'};
    user=desk;

@@ -105,7 +105,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                         <strong>{x.name}</strong>
                       </td>
                       <td>{x.last ? formatIst(x.last) : "Never"}</td>
-                      <td>{x.hours === undefined ? "—" : hoursText(x.hours)}</td>
+                      <td>{x.last ? hoursText(Math.max(0, Date.parse(now) - Date.parse(x.last)) / 3_600_000) : "—"}</td>
                       <td className={styles.num}>{x.trips}</td>
                       <td className={styles.num}>{x.monthTrips}</td>
                       <td>

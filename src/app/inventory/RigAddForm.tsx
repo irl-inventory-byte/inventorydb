@@ -219,7 +219,7 @@ export default function RigAddForm({ homeHub }: { homeHub?: Hub }) {
         </dl>
       )}
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+      <div className={styles.addItemActions}>
         <button type="button" disabled={busy || !rigId.trim()} onClick={() => void lookup(rigId)}>
           {busy ? "Fetching…" : "Fetch details"}
         </button>

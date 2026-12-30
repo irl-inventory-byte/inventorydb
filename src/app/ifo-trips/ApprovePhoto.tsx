@@ -5,7 +5,7 @@ import { rejectPhoto, verifyPhoto } from './verify';
 import t from './trip.module.css';
 
 export default function ApprovePhoto({id, slot, url, role, canReject}: {
-  id:string; slot:string; url:string; role:string; canReject?:boolean;
+  id:string; slot:string; url:string; role?:string; canReject?:boolean;
 }) {
   const [error, setError] = useState('');
   const [reason, setReason] = useState<string | null>(null);
@@ -14,17 +14,16 @@ export default function ApprovePhoto({id, slot, url, role, canReject}: {
     setError('');
     start(async () => {
       try {
-        setError(reason === null
-          ? await verifyPhoto(id, slot, url, role === 'finalOwner' ? 'owner' : role)
-          : await rejectPhoto(id, slot, url, reason));
+        if (reason !== null && canReject) setError(await rejectPhoto(id, slot, url, reason));
+        else if (reason === null && role) setError(await verifyPhoto(id, slot, url, role === 'finalOwner' ? 'owner' : role));
       } catch { setError('Unable to confirm the review. Refresh and check the photo.'); }
     });
   }
   return <span className={t.reviewActions}>
     {reason === null ? <>
-      <button type="button" className={t.light} disabled={pending} onClick={save}>
+      {role && <button type="button" className={t.light} disabled={pending} onClick={save}>
         {pending ? 'Saving…' : `Approve as ${role === 'finalOwner' ? 'owner' : role === 'owner' ? 'event owner' : 'reviewer'}`}
-      </button>
+      </button>}
       {canReject && <button type="button" className={`${t.light} ${t.reject}`} disabled={pending}
         onClick={() => { setError(''); setReason(''); }}>Reject photo</button>}
     </> : <>

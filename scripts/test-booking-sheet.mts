@@ -71,7 +71,7 @@ assert.equal(latLngIn("Road No. 1, Banjara Hills"), undefined);
 assert.deepEqual(splitRigs(3, 2), [2, 1]);
 assert.deepEqual(splitRigs(5, 3), [2, 2, 1]);
 assert.deepEqual(splitRigs(0, 2), [0, 0]);
-assert.equal(durationText(100), "1 h 40 m");
+assert.equal(durationText(100), "1h 40m 00s");
 
 assert.ok(sameCity("Bengaluru", "Bangalore"));
 assert.ok(sameCity("Manglore", "Mangalore"));

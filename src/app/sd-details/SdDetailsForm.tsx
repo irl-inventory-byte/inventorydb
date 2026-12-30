@@ -2,6 +2,7 @@
 
 import { useRef, useState, type CSSProperties } from "react";
 import type { SdCardDuration } from "@/lib/schema";
+import { displayHms } from "@/lib/duration";
 import { formatIst } from "@/lib/time";
 import { lookupImEntryForRig } from "./actions";
 
@@ -355,8 +356,8 @@ export default function SdDetailsForm({
                   </td>
                   <td style={{ padding: "6px 8px" }}>{r.city}</td>
                   <td style={{ padding: "6px 8px" }}>{r.serial}</td>
-                  <td style={{ padding: "6px 8px" }}>{r.duration}</td>
-                  {team === "rig" && <td style={{ padding: "6px 8px" }}>{r.failed_hours || "—"}</td>}
+                  <td style={{ padding: "6px 8px" }}>{displayHms(r.duration)}</td>
+                  {team === "rig" && <td style={{ padding: "6px 8px" }}>{displayHms(r.failed_hours)}</td>}
                   {team === "rig" && <td style={{ padding: "6px 8px" }}>{r.failed_raw_clips || "—"}</td>}
                   <td style={{ padding: "6px 8px" }}>{r.raw_clips}</td>
                   {team === "im" && (

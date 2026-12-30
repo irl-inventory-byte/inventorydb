@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import styles from "../form.module.css";
+import FoIssueFields from "./FoIssueFields";
 
 export interface PersonGroup {
   role: string;
@@ -214,6 +215,7 @@ export default function SendToFields({
           )}
         </div>
       </div>
+      {isFo && person && <FoIssueFields key={person} />}
     </>
   );
 }

@@ -2,8 +2,8 @@
 const assert=require('node:assert/strict');
 const db=new (require('pg').Client)({connectionString:process.env.DATABASE_URL});
 const stub=(file,exports)=>{require.cache[require.resolve(file)]={exports}};
-const {IFO_DESK_EMAILS,planKey}=require('../src/lib/ifo-trip');
-const {deliveries}=require('../src/lib/ifo-stops');
+const {IFO_DESK_EMAILS,planKey,whereNow}=require('../src/lib/ifo-trip');
+const {deliveries,hubPhotos,hubSteps}=require('../src/lib/ifo-stops');
 const desk={email:IFO_DESK_EMAILS[0],role:'admin',name:'Desk'};
 const hubs=['Delhi','Pune','Mumbai','Jaipur'].map(city=>({city,hub_id:city}));
 const people=[{role:'ifo',person_id:'ifo',name:'Courier'},{role:'im',person_id:'im',name:'Receiver',hub:'Pune'}];
@@ -47,8 +47,11 @@ const form=fields=>{const f=new FormData();for(const [k,v] of Object.entries(fie
   const im={role:'im',personId:'im',email:'im@example.test'};
   actor=ifo;
   const shot=step=>checkIn(form({id,step,lat:'18.52',lng:'73.85',photoAt:Date.now(),photo:new File(['test'],'photo.jpg',{type:'image/jpeg'})}));
+  await assert.rejects(shot('depart_1'),/in\+order/);
   await assert.rejects(shot('arrived'),/in\+order/);assert.equal(photos,0);
   await assert.rejects(shot('stop_1'),/ok=Saved/);
+  await assert.rejects(shot('arrived'),/in\+order/);
+  await assert.rejects(checkIn(form({id,step:'depart_1'})),/GPS/);
   assert(!(await read()).checkins.arrived);
   await assert.rejects(shot('stop_1'),/in\+order/);
   actor=desk;assert.equal(await verifyPhoto(id,'stop_1','/photo-1','owner'),'');
@@ -59,12 +62,27 @@ const form=fields=>{const f=new FormData();for(const [k,v] of Object.entries(fie
   await assert.rejects(confirm('stop_1',{n_rigs:2,note:'one missing'}),/ok=/);
   assert.equal((await read()).result,'');
   await assert.rejects(confirm('stop_1',{n_rigs:3}),/Already\+checked/);
+  actor=ifo;
+  await assert.rejects(shot('depart_1'),/ok=Saved/);
+  await assert.rejects(shot('depart_1'),/in\+order/);
+  const left=await read();
+  assert.match(whereNow(left).text,/Left Pune hub · Next: Jaipur/);
+  assert(!left.checkins.arrived);
+  assert.deepEqual(deliveries(left).map(t=>hubPhotos(t).map(p=>p.slot)),[['stop_1','depart_1'],[]]);
+  actor=desk;assert.equal(await verifyPhoto(id,'depart_1','/photo-2','owner'),'');
   actor=ifo;await assert.rejects(shot('arrived'),/ok=Saved/);
-  assert.deepEqual(locations,['Pune','Jaipur']);
+  assert.deepEqual(locations,['Pune','Pune','Jaipur']);
   actor=im;people[1].hub='Jaipur';
   await assert.rejects(confirm('arrived',{n_sd_cards:6,n_rigs:1}),/ok=/);
   const done=await read();assert.equal(done.result,'short');assert.deepEqual(done.received,{rigs:3,sd_cards:6});
   assert.deepEqual(deliveries(done).map(t=>t.result),['short','ok']);
+  assert.deepEqual(hubSteps(done).map(s=>s.key),['stop_1','depart_1','arrived']);
+  const legacy={...done,checkins:{...done.checkins}};
+  delete legacy.checkins.depart_1;
+  assert.deepEqual(hubSteps(legacy).map(s=>s.key),['stop_1','arrived']);
+  assert.deepEqual(hubSteps({...trip,stops:[...trip.stops,{city:'Mumbai',items:{rigs:1}}]}).map(s=>s.key),
+    ['stop_1','depart_1','stop_2','depart_2','arrived']);
+  assert.deepEqual(hubSteps(rows.find(t=>t.return_of)).map(s=>s.key),['arrived']);
   console.log('Multi-stop creation, edits, return hub, ordered photos, approval, IM scope and per-stop totals passed');
  } finally {await db.end()}
 })().catch(err=>{console.error(err);process.exitCode=1});

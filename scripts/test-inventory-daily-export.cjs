@@ -58,9 +58,14 @@ async function measure(url, compare) {
     maxHttpMs: Math.round(Math.max(...latencies)), overlapping,
   });
   const sheets = readXlsx(file);
-  assert.deepEqual(sheets.map(s => s.name), compare ? [days.join(' to ')] : ['Summary','Item IDs']);
+  assert.deepEqual(sheets.map(s => s.name), compare ? [days.join(' to ')] : ['Summary','Item IDs','Totals']);
   if (!compare) assert.equal(sheets[0].values.at(-1).at(-1), String(ids.length));
-  const rows = sheets.at(-1).values;
+  if (!compare) assert.deepEqual(sheets[2].values.slice(1).map(r=>r.slice(2)),[
+    ['City','Mumbai','',String(ids.length)],
+    ['Asset type','Rigs','',String(ids.length)],
+    ['Item status','With FO','with_fo',String(ids.length)],
+  ]);
+  const rows = sheets[compare ? 0 : 1].values;
   assert.equal(rows.length, ids.length + 1);
   for (const [i, id] of ids.entries()) {
     const row = rows[i+1];
