@@ -11,8 +11,8 @@ type Data = ReturnType<typeof cycleTimes>;
 
 const stages = [
   ["lead", "Booking lead", "Booking created → scheduled FO report", "Ops", "blue"],
-  ["prep", "Rig preparation", "Preparation started → rigs ready", "QC / IM", "green"],
-  ["wait", "FO wait for rigs", "FO arrived → rigs ready (zero if already ready)", "QC / IM", "green"],
+  ["wait", "Rig preparation", "FO arrived → rigs ready (zero if already ready)", "QC / IM", "green"],
+  ["prep", "FO waiting for rigs", "Preparation started → rigs ready", "QC / IM", "green"],
   ["pickup", "Wait for handover", "FO arrived → handover started", "IM", "amber"],
   ["issue", "Asset issue", "Handover started → assets issued", "IM", "amber"],
   ["clear", "FO clear out", "Assets issued → FO cleared out", "IM", "amber"],
@@ -67,10 +67,10 @@ export default function CycleTimes({ data }: { data: Data }) {
         </article>
         <article className={c.panel}>
           <h3><Icon name="wrench" size={18} />Rig preparation<span className={`${s.chip} ${s.green}`}>QC / IM</span></h3>
-          {main("FO wait for rigs after arrival", data.wait)}
-          {line("Preparation time", data.prep)}
+          {main("FO arrived → rigs ready", data.wait)}
+          {line("FO waiting for rigs", data.prep)}
           <div className={c.line}><span>Ready on arrival</span><b>{data.wait.count ? `${data.readyOnArrival.toLocaleString("en-IN")} of ${data.wait.count.toLocaleString("en-IN")}` : "—"}</b></div>
-          <p className={c.note}>Rigs ready on arrival count as zero wait.</p>
+          <p className={c.note}>Rigs ready on arrival count as 0s for rig preparation.</p>
         </article>
         <article className={c.panel}>
           <h3><Icon name="send" size={18} />Asset handover<span className={`${s.chip} ${s.amber}`}>IM</span></h3>

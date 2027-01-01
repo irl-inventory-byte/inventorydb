@@ -11,7 +11,7 @@ export default function ViewPhoto({ url, label }: { url: string; label: string }
       <button type="button" className={t.viewPhoto} aria-haspopup="dialog" aria-label={`View photo: ${label}`}
         onClick={() => dialog.current?.showModal()}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className={t.photo} src={url} alt="" />
+        <img loading="lazy" decoding="async" className={t.photo} src={url} alt="" />
         <span>View photo</span>
       </button>
       <dialog ref={dialog} className={t.photoViewer} aria-label={label}>
@@ -21,7 +21,7 @@ export default function ViewPhoto({ url, label }: { url: string; label: string }
         </div>
         {failed ? <p>Preview unavailable. Open the original photo to view or download it.</p> : (
           /* eslint-disable-next-line @next/next/no-img-element */
-          <img className={t.fullPhoto} src={url} alt={label} onError={() => setFailed(true)} />
+          <img loading="lazy" decoding="async" className={t.fullPhoto} src={url} alt={label} onError={() => setFailed(true)} />
         )}
         <a href={url} target="_blank" rel="noreferrer">Open original photo ↗</a>
       </dialog>

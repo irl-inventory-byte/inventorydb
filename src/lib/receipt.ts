@@ -1,4 +1,5 @@
 import type { Action, AppUser, Hub, Item, ItemEvent, Person, Status } from "./schema";
+import { receiptDetails } from "./receipt-accessories";
 
 export interface ReceiptLine {
   itemId: string;
@@ -50,6 +51,7 @@ export interface BatchSummary {
   // The name behind recordedBy's email — "" if no People/Users row matches it, in which case the
   // email in recordedBy is all there is to show. See the lookup in summarizeBatch below.
   recordedByName: string;
+  accessories: string;
   note: string;
   items: ReceiptLine[];
 
@@ -342,7 +344,7 @@ export function summarizeBatch(
     recordedBy: first.recorded_by ?? "",
     recordedAt: first.recorded_at ?? "",
     recordedByName,
-    note: first.note,
+    ...receiptDetails(first),
     items: lines,
     totalPrice: prices.length
       ? prices.reduce((sum, price) => sum + price, 0)

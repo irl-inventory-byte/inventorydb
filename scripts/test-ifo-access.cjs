@@ -8,7 +8,7 @@ process.env.IFO_REVIEWER_EMAILS=emails.join(',');
 let user, edits=0, arrivals=0;
 const trip={trip_id:'trip-abcd0001',ifo_name:'Test courier',ifo_id:'courier',from_city:'Delhi',to_city:'Pune',travel_date:'2099-01-02',travel_time:'08:00',owner_email:'creator@example.test',items:{rigs:1},photos:{},checkins:{},created_at:'2026-12-23T12:00:00Z'};
 const arrived={...trip,trip_id:'trip-abcd0002',receipt:'/receipt',photos:{rigs:{url:'/photo'}},checkins:{arrived:{at:trip.created_at,photo:'/arrived'}}};
-const hubs=['Pune','Kolhapur','Delhi','Pune'].map(city=>({city,hub_id:city,name:city}));
+const hubs=['Pune','Kolhapur','Delhi','Pune','Bangalore'].map(city=>({city,hub_id:city,name:city}));
 const store={list:async tab=>tab==='hubs'?hubs:tab==='people'?[{role:'ifo',person_id:'courier',name:'Test courier'}]:[]};
 stub('../src/lib/store',{getStore:()=>store});
 stub('../src/lib/authz',{requireRole:async()=>user});
@@ -52,6 +52,22 @@ const form=new FormData();for(const [k,v] of Object.entries({id:arrived.trip_id,
  assert.equal(edits,emails.length);assert.equal(arrivals,emails.length);
  const opts={searchParams:Promise.resolve({})};
  const page=render(await tripsPage(opts));
+ assert.match(page, /Departure<\/th><th scope="col">Arrival \(IST\)<\/th><th scope="col">By/);
+ assert.match(page, /8:00 am<\/td><td data-label="Arrival \(IST\)"><div><time[^>]*>5:30 pm/);
+ const ArrivalTime=require('../src/app/ifo-trips/ArrivalTime').default;
+ const arrivalCell=(checkins,overrides={})=>render(ArrivalTime({trip:{...trip,checkins,...overrides}})).replace(/<[^>]+>/g,'');
+ const eta_at='2099-01-02T11:00:00+05:30';
+ const at='2099-01-02T19:00:00Z';
+ assert.equal(arrivalCell({}),'—');
+ assert.equal(arrivalCell({left_hub:{eta_at},airport:{eta_at}}),'—');
+ assert.equal(arrivalCell({left_hub:{eta_at}},{mode:'cab'}),'ETA 11:00 am');
+ assert.equal(arrivalCell({landed:{eta_at}}),'ETA 11:00 am');
+ assert.equal(arrivalCell({landed:{eta_at}},{cancel_at:at}),'—');
+ assert.equal(arrivalCell({landed:{eta_at},arrived:{at}},{return_of:'outbound'}),'12:30 am · 2099-01-03');
+ const stops=[{city:'Pune'},{city:'Kolhapur'}];
+ assert.equal(arrivalCell({landed:{eta_at}},{stops}),'Pune: ETA 11:00 amKolhapur: —');
+ assert.equal(arrivalCell({stop_1:{at:eta_at},depart_1:{eta_at:at}},{stops}),'Pune: 11:00 amKolhapur: ETA 12:30 am · 2099-01-03');
+ assert.equal(arrivalCell({stop_1:{at:eta_at},arrived:{at}},{stops}),'Pune: 11:00 amKolhapur: 12:30 am · 2099-01-03');
  for(const text of ['Download Excel','Download photo','Download PDF','Approve as reviewer','Edit trip for'])assert(page.includes(text),text);
  const arrival=render(await arrivalsPage(opts));assert.match(arrival,/every city/);assert.match(arrival,/Download Excel/);
  user={email:'PPrajwal@ailabs.instawork.com',role:'qc'};
@@ -89,8 +105,15 @@ const form=new FormData();for(const [k,v] of Object.entries({id:arrived.trip_id,
  const shared='Pune and Kolhapur';
  for(const field of ['from','to']) {
    const dropdown=createPage.split(`name="${field}"`)[1].split('</select>')[0];
+   assert.match(dropdown,/<option[^>]*value=""[^>]*selected=""[^>]*>Pick a city<\/option>/);
    for(const city of ['Pune','Kolhapur',shared]) assert.equal(dropdown.split(`<option>${city}</option>`).length,2);
  }
+ form.delete('from');
+ await assert.rejects(createTrip(form),/Pick\+both\+cities/);
+ form.set('from','Pune'); form.set('to','Kolhapur');
+ await assert.rejects(createTrip(form),/ifo-trips\?ok=/);
+ assert.deepEqual([created.from_city,created.to_city],['Pune','Kolhapur']);
+ form.set('from','Delhi');
  assert.match(createPage,/name="trip_note"/);assert.match(createPage,/name="return_note"/);
  form.set('trip_note','a'.repeat(1001));
  await assert.rejects(createTrip(form),/1%2C000/);

@@ -6,6 +6,7 @@ import { assignReturnedRig, pullBack, replaceReservedRig } from './actions';
 import { PrepDialog, QcPrepButtons } from './TicketQueue';
 import IcNumber from './IcNumber';
 import RigSelection from './RigSelection';
+import RigCountEdit from './RigCountEdit';
 import s from './tracker.module.css';
 
 type Props = {
@@ -13,12 +14,14 @@ type Props = {
   version: string; reassign: boolean; allowReturn: boolean; fo: string; hub: string;
   slots?: {id: string; returned?: string; next?: string; team?: 'QC' | 'IM'}[];
   swapVersion?: string;
+  bookedCount?: number;
 };
 
-export default function RigActions({rigs, team, booking, batch, version, reassign, allowReturn, fo, hub, slots, swapVersion}: Props) {
+export default function RigActions({rigs, team, booking, batch, version, reassign, allowReturn, fo, hub, slots, swapVersion, bookedCount}: Props) {
   const [selected, setSelected] = useState('');
   const [editing, setEditing] = useState('');
   const receive = !!batch && team === 'im';
+  const missing = slots?.filter(slot => slot.returned && !slot.next).length ?? 0;
   return <div className={s.rigActions}>
     <span className={s.rigCaption}>{rigs.length ? `${rigs.length} ${rigs.length === 1 ? 'rig' : 'rigs'} ${batch ? 'with FO' : 'reserved'}` : 'No original rigs remaining'}</span>
     {(slots ?? rigs.map(id => ({id, returned:'', next:'', team:undefined}))).map(({id,returned,next,team:source}, index) => returned ?
@@ -65,11 +68,18 @@ export default function RigActions({rigs, team, booking, batch, version, reassig
       </div>
     </form>}
     </Fragment>)}
+    {bookedCount !== undefined && bookedCount > 1 && missing > 0 &&
+      <RigCountEdit booking={booking} version={version} count={bookedCount} reserved={rigs}
+        team="qc" min={Math.max(1, bookedCount - missing)} max={bookedCount - 1} />}
     {allowReturn && !receive && <form key={selected} hidden={!selected} data-ticket-action="pullBack" action={pullBack} className={s.rigConfirm}>
       <input type="hidden" name="id" value={booking} />
       <input type="hidden" name="from" value={team} />
       <input type="hidden" name={batch ? 'returnVersion' : 'allocationVersion'} value={version} />
       <RigSelection rigs={rigs} issued={!!batch} initial={selected} />
+      {bookedCount !== undefined && bookedCount > 1 && <label className={s.reduceCount}>
+        <input type="checkbox" name="reduceCount" value="yes" />
+        Reduce the booked count by the selected rigs instead of replacing them. Keep at least one rig.
+      </label>}
       {batch && <label><input type="checkbox" name="physicalReturn" value="yes" required /> I received the selected rigs from {fo} at {hub} for QC.</label>}
       <input name="reason" aria-label="Reason for pulling back" required maxLength={300} placeholder="Reason for pulling back" className={s.input} />
       <div className={s.row}>

@@ -141,6 +141,25 @@ function checkCollapsed(html, action) {
     const foSummary=async(filters={})=>render(find(await page({searchParams:Promise.resolve({
       view:'fo',...filters
     })}),'FoAnalyticsView'));
+    const {GET:foExcel}=require('../src/app/api/qc-tracker/fo/route');
+    const downloadVisits=async(filters={})=>{
+      const view=find(await page({searchParams:Promise.resolve({view:'fo',...filters})}),'FoAnalyticsView');
+      const link=find(view.type(view.props),'DownloadExcel');
+      assert.equal(link.props.label,'Download Excel');
+      const url=new URL(link.props.href,'https://example.test');
+      assert.equal(url.pathname,'/api/qc-tracker/fo');
+      const res=await foExcel(new Request(url));
+      assert.equal(res.status,200);
+      assert.match(res.headers.get('Content-Type'),/spreadsheetml/);
+      assert.match(res.headers.get('Cache-Control'),/no-store/);
+      assert.equal(res.headers.get('Content-Disposition'),
+        `attachment; filename="FO-Analytics-${url.searchParams.get('from')}-to-${url.searchParams.get('to')}.xlsx"`);
+      const sheets=require('../src/lib/xlsx-read').readXlsx(Buffer.from(await res.arrayBuffer()));
+      const [header,...visits]=sheets.find(s=>s.name==='FO visits').values;
+      const summary=Object.fromEntries(sheets.find(s=>s.name==='Summary').values.slice(1));
+      assert.equal(Number(summary['Matching visits']),visits.length);
+      return {header,visits,summary};
+    };
     // One person has both reported and missed visits. A second FO shares
     // the same display name. Cancelled, future and out-of-range IDs don't count.
     data.qc_tracker=[
@@ -153,9 +172,23 @@ function checkCollapsed(html, action) {
       {...cleared,booking_id:'old',fo_id:'fifth',report_at:iso(-1440),reported_at:iso(-1439)},
     ];
     const totals=await foSummary();
+    const repeated=await downloadVisits({status:'repeat'});
+    assert.deepEqual(repeated.visits.map(r=>r[0]),['test','missed','legacy']);
+    assert.equal(Number(repeated.summary['Matching unique FOs']),1);
+    assert.equal(Number(repeated.summary['Total unique FOs']),2);
+    assert.equal(Number(repeated.summary['Total visits']),4);
+    assert.equal((await downloadVisits({status:'absent'})).visits.length,0);
+    const selected={q:'Sample',ops:'Other ops',hub:'blr',tfrom:'11:00',tto:'11:00',status:'reported'};
+    assert.deepEqual((await downloadVisits(selected)).visits.map(r=>r[0]),['other']);
+    for(const filter of [{tfrom:'11:01',tto:''},{tto:'10:59',tfrom:''},{hub:'missing'},{q:'unmatched'}])
+      assert.equal((await downloadVisits({...selected,...filter})).visits.length,0);
+    for(const invalid of ['status=invalid','tto=26:00','tfrom=20:60','q=%00','ops='+('x'.repeat(257))])
+      assert.equal((await foExcel(new Request('https://example.test/api/qc-tracker/fo?from=2026-12-25&to=2026-12-25&'+invalid))).status,400);
+    assert.equal((await foExcel(new Request('https://example.test/api/qc-tracker/fo?from=2026-02-30&to=2026-12-25'))).status,400);
     for(const key of ['from','to'])assert.match(totals,new RegExp(`name="${key}"[^>]+value="2026-12-25"`));
     assert(totals.indexOf('Reporting from (IST)')<totals.indexOf('Total unique FOs'));
     assert.match(totals,/>2<\/b><span>Total unique FOs/);
+    assert.match(totals,/<details class="disclosure"><summary>Visit totals<\/summary>[^]*?>Total visits<\/span>[^]*?<\/details>/);
     assert.match(totals,/>4<\/b><span>Total visits/);
     assert.match(totals,/>3<\/b><span>Reported \(visits\)/);
     assert.match(totals,/1 FO has multiple visits/);
@@ -175,19 +208,26 @@ function checkCollapsed(html, action) {
       {...cleared,booking_id:'last-ms',fo_id:'last-ms',report_at:`${previous}T23:59:59.999+05:30`,reported_at:'2026-12-25T00:01:00+05:30'});
     const stats=html=>[...html.matchAll(/<b style="color:[^"]+">(\d+)<\/b><span>/g)].map(m=>Number(m[1]));
     const priorDay=await foSummary({from:previous,to:previous});
-    assert.deepEqual(stats(priorDay),[3,3,0,3,3,0,0,2,1,1,3]);
-    assert.doesNotMatch(priorDay,/View repeat visits/);
+    assert.deepEqual(stats(priorDay),[3,3,0,0,2,1,1,3]);
+    assert.doesNotMatch(priorDay,/View repeat visits|Visit totals|Total visits|Reported \(visits\)|Not reported \(visits\)/);
     assert.match(priorDay,/3 visits · 3 unique FOs/);
-    assert.match(priorDay,/from=2026-12-24&amp;to=2026-12-24&amp;status=reported/);
+    assert.match(priorDay,/from=2026-12-24&amp;to=2026-12-24&amp;status=attended/);
+    const visitFilter=await foSummary({from:previous,to:previous,status:'reported'});
+    assert.match(visitFilter,/outline:2px solid var\(--ok-text\)[^>]*><b[^>]*>3<\/b><span>FOs reported/);
     assert.deepEqual(stats(await foSummary({to:previous})),stats(priorDay));
     assert.deepEqual(stats(await foSummary({from:previous,to:'2026-12-25'})),[5,5,0,7,6,1,0,2,4,5,6]);
     for (const filters of [{},{status:'not'},{ops:'Other ops'},{hub:'absent'},{from:previous,to:'2026-12-25'}]) {
       const html=await foSummary(filters);
-      const [people,attended,absent,visits,reported,missed,onTime,grace,late]=stats(html);
+      const counts=stats(html);
+      const [people,attended,absent]=counts;
+      const separate=!filters.ops && !filters.hub;
+      assert.equal(html.includes('<summary>Visit totals</summary>'),separate);
+      const [visits,reported,missed]=separate ? counts.slice(3,6) : counts.slice(0,3);
+      const [onTime,grace,late]=counts.slice(-5);
       assert.equal(people,attended+absent);
       assert.equal(visits,reported+missed);
       assert.equal(reported,onTime+grace+late);
-      assert.equal(html.match(/%<\/strong>/g).length,11);
+      assert.equal(html.match(/%<\/strong>/g).length,separate ? 11 : 8);
       assert.doesNotMatch(html,/NaN%|Infinity%/);
     }
     assert.deepEqual(stats(await foSummary()),stats(totals));
@@ -231,6 +271,9 @@ function checkCollapsed(html, action) {
         data.qc_tracker.push({...cleared,booking_id:d,fo_id:d,report_at:`${d}T00:00:00+05:30`,reported_at:`${d}T00:00:00+05:30`});
       }
       const week=await foSummary({period:'week',hub:'blr',status:'reported'});
+      const graceReport=await downloadVisits({period:'week',hub:'blr',status:'grace'});
+      assert.equal(graceReport.summary['From date (IST)'],'2026-12-19');
+      assert.deepEqual(graceReport.visits.map(r=>r[8]),['1s','15m 00s']);
       assert.match(week,/name="from"[^>]+value="2026-12-19"/);
       assert.match(week,/period=week&amp;hub=blr&amp;status=grace/);
       assert.match(week,/period=month&amp;hub=blr&amp;status=reported/);
@@ -248,6 +291,18 @@ function checkCollapsed(html, action) {
     const {saveLateComment}=require('../src/app/qc-tracker/actions');
     await assert.rejects(saveLateComment(reason),/status=not.*Late reason saved/);
     const updatedMissed=await foSummary({status:'not'});
+    const savedReason=await downloadVisits({status:'reason_done'});
+    assert.equal(savedReason.visits[0][11],'Transport delayed');
+    assert(savedReason.header.includes('Reason added by'));
+    const originalRole=account.role;
+    account.role='ic';
+    const opsFile=await downloadVisits({status:'reason_done'});
+    assert.equal(opsFile.visits[0][11],'Transport delayed');
+    assert(!opsFile.header.includes('Reason added by'));
+    assert.equal(opsFile.visits[0].length,12);
+    account.role='rsm';
+    await assert.rejects(foExcel(new Request('https://example.test/api/qc-tracker/fo')),/denied/);
+    account.role=originalRole;
     assert.match(updatedMissed,/Transport delayed/);
     assert.doesNotMatch(updatedMissed,/Add reason/);
     assert.doesNotMatch(await foSummary({status:'reported'}),/Transport delayed/);
@@ -974,19 +1029,20 @@ function checkCollapsed(html, action) {
   const timeline=await opsHtml();
   assert.doesNotMatch(timeline,/value="exit"|>FO clear out<\/button>/);
   const stages=[...timeline.matchAll(/class="stepLabel">([^<]+)<\/span><span class="stepTime">([^]*?)<\/span>/g)];
-  assert.deepEqual(stages.map(s=>s[1]),['Booked','QC prepare','Ready','FO reported','Asset handover - start','Asset issue','Asset handover - complete','Clear out']);
+  assert.deepEqual(stages.map(s=>s[1]),['Token booked','QC start preparing','Rigs ready with QC','FO reported','Assets handover starts','Assets handover complete','FO clear out']);
   assert.match(stages[4][2],/11:48:00/);
-  assert.match(stages[5][2],/11:53:00/);
-  assert.match(stages[6][2],/11:58:00/);
+  assert.match(stages[5][2],/11:58:00/);
+  assert.equal(stages[6][2],'—');
   data.qc_tracker=[held];
-  assert.match(await opsHtml(),/Asset issue<\/span><span class="stepTime">—/);
+  assert.match(await opsHtml(),/Assets handover complete<\/span><span class="stepTime">—/);
   account.role='ic';
   for (const visit of [issuedTicket,confirmed,completedTicket]) {
     data.qc_tracker=[visit];
     const ops=await opsHtml();
     assert.doesNotMatch(ops,/value="exit"|>FO clear out<\/button>/);
-    assert.match(ops,/class="stepLabel">Clear out<\/span>/);
-    if(visit.exit_at) assert.match(ops,/Clear out<\/span><span class="stepTime">25 Dec/);
+    assert.match(ops,/class="stepLabel">FO clear out<\/span>/);
+    if (!visit.confirmed_at) assert.match(ops,/Assets handover complete<\/span><span class="stepTime">—/);
+    if(visit.exit_at) assert.match(ops,/FO clear out<\/span><span class="stepTime">25 Dec/);
   }
   data.qc_tracker=[{...booking}];
   assert.match(await opsHtml(),/<summary>Edit<\/summary>/);
@@ -1001,6 +1057,90 @@ function checkCollapsed(html, action) {
   }
   data.qc_tracker=[{...booking,rigs:'0',ready_at:iso(-1)}];
   assert.match(await opsHtml(),/<summary>Edit<\/summary>/);
+  {
+    const {canIssue}=require('../src/lib/qc-cycle');
+    const {needsReassignment,reservations}=require('../src/lib/qc-swaps');
+    const {kitCounts}=require('../src/lib/qc-tracker');
+    const prevGet=store.getItemsByIds, prevItems=data.items, prevChecks=data.qc_checks;
+    const ids=['IC-320','IC-16','IC-416','IC-400'];
+    data.items=ids.map(item_id=>({item_id,item_type:'rig',current_hub:'blr',status:'in_stock'}));
+    data.qc_checks=ids.map(item_id=>({item_id,qc_status:'pass',recorded_at:iso(-40)}));
+    store.getItemsByIds=async()=>new Map(data.items.map(i=>[i.item_id,i]));
+    const stock=JSON.stringify([data.items,data.qc_checks]);
+    const four={...booking,rigs:'4',kit:'8;4;4;1;0;',rig_ids:ids.join(';'),reported_at:iso(-5),
+      prep_at:iso(-12),prep_by:'Preparer',ready_at:iso(-10),ready_by:'Preparer'};
+    const current=()=>data.qc_tracker[0];
+    const change=(from,rigs,remove=[])=>{
+      const fd=form('');
+      for(const [key,value] of Object.entries({from,rigs,reason:'Plan changed',allocationVersion:allocationVersion(current())}))fd.set(key,value);
+      for(const id of remove)fd.append('returnRig',id);
+      return fd;
+    };
+    const reduce=fd=>saveTicket('changeRigCount',fd);
+    for(const path of ['qc','ops','direct','ops-reserved']){
+      data.qc_tracker=[four];
+      account.role='ic';
+      const ops=await opsHtml();
+      assert.match(ops,/Edit rig count/);
+      assert.doesNotMatch(ops,/<summary>Edit<\/summary>|Cancel booking/);
+      const stale=change('ops','2',ids.slice(2));
+      if(path==='ops-reserved'){
+        assert((await reduce(change('ops','2'))).failed);
+        assert((await reduce(change('ops','2',['IC-400','IC-400']))).failed);
+        assert(!(await reduce(stale)).failed);
+      }else{
+        account.role='qc';
+        assert.match(await view('qc'),/name="reduceCount"/);
+        const fd=change('qc','',ids.slice(2));
+        if(path==='direct') fd.set('reduceCount','yes');
+        assert(!(await saveTicket('pullBack',fd)).failed);
+        if(path!=='direct'){
+          assert(needsReassignment(current()));
+          assert.match(await view('qc'),/Reduce rig count[^]*value="2"/);
+          assert((await reduce(change('qc','1'))).failed);
+          assert((await reduce(change('qc','5'))).failed);
+          account.role=path==='ops'?'ic':'qc';
+          assert(!(await reduce(change(path,'2'))).failed);
+        }
+      }
+      assert.equal(current().rigs,'2');
+      assert.deepEqual(reservations(current()),ids.slice(0,2));
+      assert(!needsReassignment(current()) && !canIssue(current()));
+      assert.deepEqual(kitCounts(current()),[4,2,2,1,0,2]);
+      for(const key of ['reported_at','prep_at','prep_by','fo_id','report_at'])assert.equal(current()[key],four[key]);
+      assert.match(current().edit_reason,/4 → 2.*Plan changed/);
+      assert.deepEqual((await returnHistory(store,'test'))[0].rigs,ids.slice(2));
+      account.role='ic';
+      assert((await reduce(stale)).failed);
+      account.role='qc';
+      const html=await view('qc');
+      assert.doesNotMatch(html,/Reassignment needed|Reassign IC-416|IC number 3/);
+      assert.match(html,/Continue preparation/);
+      const ready=change('qc','');
+      ready.set('ready','1');ready.set('qcVersion',allocationVersion(current()));
+      ids.slice(0,2).forEach(id=>ready.append('rig',id));
+      const result=await saveTicket('prepareBooking',ready);
+      assert(!result.failed,result.message);
+      assert(canIssue(current()));
+    }
+    account.role='ic';
+    for(const state of [{handover_owner:'im',hand_at:iso(-1)},{issued_at:iso(-1)},{issue_batch:'receipt'},
+      {returned_at:iso(-1)},{cancel_at:iso(-1)},{leave_at:iso(-1)},{exit_at:iso(-1)},{report_at:iso(-1440)}]){
+      data.qc_tracker=[{...four,...state}];
+      assert((await reduce(change('ops','5'))).failed);
+      assert.equal(current().rigs,'4');
+    }
+    data.qc_tracker=[{...four,prep_at:'',ready_at:'',rig_ids:''}];
+    for(const invalid of ['0','2.5','21','','3e0'])assert((await reduce(change('ops',invalid))).failed);
+    account.viewOnly=true;assert((await reduce(change('ops','5'))).failed);delete account.viewOnly;
+    account.role='qc';await assert.rejects(reduce(change('ops','5')),/denied/);
+    account.role='ic';
+    assert(!(await reduce(change('ops','5'))).failed);
+    assert.equal(current().rigs,'5');assert.equal(current().reported_at,four.reported_at);
+    assert.equal(JSON.stringify([data.items,data.qc_checks]),stock);
+    store.getItemsByIds=prevGet;data.items=prevItems;data.qc_checks=prevChecks;
+    console.log('After FO arrival: Ops count edits, QC pullback reductions, kit, history, readiness and locked tickets passed');
+  }
   account.role='admin';
   data.qc_tracker=[{...booking,prep_at:iso(-1)}];
   assert.match(await opsHtml(),/<summary>Edit<\/summary>/);

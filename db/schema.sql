@@ -906,3 +906,5 @@ create table if not exists inventory_daily (
 
 create table if not exists qc_handoff_labels (id text primary key, ic text not null, cycle text not null, name text not null, city text not null, remark text not null, at_ms bigint not null, copies integer not null, recipient text not null);
 create index if not exists qc_label_time on qc_handoff_labels(at_ms desc, id);
+-- NULL means the printed label has not been reviewed. This is not a rig QC result.
+alter table qc_handoff_labels add column if not exists is_valid boolean;

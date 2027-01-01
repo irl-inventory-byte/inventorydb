@@ -7,6 +7,11 @@
 .filters summary { padding-block: 9px; color: var(--link-text); }
 .filters details label { width: auto; }
 .filters > div { grid-column: -3 / -1; justify-content: flex-end; font-size: .88rem; }
+.filters > div > span { min-width: 0; max-width: 100%; }
+@media (min-width: 1021px) {
+  .filters details { grid-column: 1 / 4; }
+  .filters > div { grid-column: 4 / -1; }
+}
 .periods {
   grid-column: 1 / -1;
   display: flex;
@@ -51,6 +56,8 @@
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filters details { grid-column: 1 / -1; }
   .filters > div > * { flex: 1; text-align: center; min-height: 44px; align-content: center; }
+  .filters > div > span { flex-basis: 100%; }
+  .filters > div > span button { min-height: 44px; }
 }
 .panel {
   min-width: 0;

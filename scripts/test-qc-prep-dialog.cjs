@@ -10,7 +10,9 @@ require.extensions['.css']=m=>m.exports=new Proxy({},{get:(_,key)=>key==='__esMo
 const path='../src/app/qc-tracker/';
 const calls=[];
 let afterReturn;
-require.cache[require.resolve(path+'actions')]={exports:{pullBack:async()=>{},replaceReservedRig:async()=>{},assignReturnedRig:async()=>{},saveTicket:async(action,data)=>{
+require.cache[require.resolve(path+'actions')]={exports:{changeRigCount:async()=>{},pullBack:async()=>{},replaceReservedRig:async()=>{},assignReturnedRig:async()=>{},saveTicket:async(action,data)=>{
+  if(action==='changeRigCount'){calls.push([action,data.get('from'),data.get('rigs'),data.get('reason')]);return {failed:false,message:'2 reserved'};}
+  if(action==='pullBack' && data.get('reduceCount')==='yes'){calls.push([action,'reduce',data.getAll('returnRig')]);return {failed:false,message:'Reduced count'};}
   if(action==='assignReturnedRig'){calls.push([action,data.get('id'),data.get('returned'),data.getAll('rig')]);return data.get('rig')==='133'?{failed:true,message:'Choose another rig'}:{failed:false,message:'Replacement reserved'};}
   if(action==='replaceReservedRig'){calls.push([action,data.get('id'),data.get('previousRig'),data.getAll('rig')]);return {failed:false,message:'IC updated'};}
   if(action==='startPrep'){calls.push([action,data.get('id')]);return {failed:false,message:'Preparing'};}
@@ -117,5 +119,35 @@ const click=async s=>act(async()=>get(s).click());
  assert.deepEqual(calls.at(-1),['assignReturnedRig','test','e-pull',['321']]);
  assert(!get('dialog[open]'));assert.equal(window.location.href,url);
  console.log('Reassign popup: one field, Cancel, correction and Update on the same page passed');
+ assert(!get('[name=reduceCount]'));
+ const booked={rigs:['IC-1','IC-2','IC-3','IC-4'],bookedCount:4,team:'qc',booking:'test',batch:'',version:'v1',allowReturn:true,fo:'Officer',hub:'Hub'};
+ await act(async()=>root.render(h(Queue,null,h(RigActions,{...booked,key:'initial'}))));
+ await click('[aria-label="Pull back IC-3"]');
+ assert.equal(get('[name=reduceCount]').checked,false);
+ await click('[name=returnRig][value="IC-4"]');await click('[name=reduceCount]');
+ get('[name=reason]').value='Fewer needed';
+ await click('form[data-ticket-action=pullBack] button:not([type])');
+ assert.deepEqual(calls.at(-1),['pullBack','reduce',['IC-3','IC-4']]);
+ assert.match(get('[role=status]').textContent,/Reduced count/);
+ await act(async()=>root.render(h(Queue,null,h(RigActions,{...booked,key:'pulled',rigs:booked.rigs.slice(0,2),slots:booked.rigs.map((id,i)=>({id,returned:i>1?`r${i}`:''}))}))));
+ await click('summary');
+ const resize=get('[data-ticket-action=changeRigCount]');
+ assert.equal(resize.querySelector('[name=rigs]').value,'2');
+ resize.querySelector('[name=reason]').value='Plan changed';
+ await click('[data-ticket-action=changeRigCount] button');
+ assert.deepEqual(calls.at(-1),['changeRigCount','qc','2','Plan changed']);
+ assert.match(get('[role=status]').textContent,/2 reserved/);
+ await act(async()=>root.render(h(require(path+'RigCountEdit').default,{booking:'test',version:'ops',team:'ops',reserved:booked.rigs,count:4,min:1,max:20})));
+ await click('summary');
+ assert(!get('[name=returnRig]'));
+ await act(async()=>{
+   const input=get('[name=rigs]');
+   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set.call(input,'2');
+   input.dispatchEvent(new window.Event('input',{bubbles:true}));
+ });
+ assert.match(get('legend').textContent,/Choose 2 reserved rigs/);
+ await click('[name=returnRig][value="IC-3"]');await click('[name=returnRig][value="IC-4"]');
+ assert.deepEqual(new window.FormData(get('form')).getAll('returnRig'),['IC-3','IC-4']);
+ console.log('Ops release selection and QC count reductions during or after pullback passed');
  act(()=>root.unmount());window.close();console.log('QC dialog cancel, escape, required field, correction and mark ready passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

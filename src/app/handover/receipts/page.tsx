@@ -6,6 +6,7 @@ import type { Role } from "@/lib/schema";
 import type { ReceiptQuery } from "@/lib/store/backend";
 import { VIEW_ROLES, storeForAll } from "@/lib/access";
 import { formatIst } from "@/lib/time";
+import { extraAccessories, receiptDetails } from "@/lib/receipt-accessories";
 import styles from "../../admin/admin.module.css";
 import { deleteReceipt, restoreReceipt, updateReceiptNote } from "./actions";
 
@@ -150,7 +151,7 @@ export default async function ReceiptsPage({
       toRole: roleOf.get(first.to_id) as Role | undefined,
       items,
       recordedBy: first.recorded_by,
-      note: first.note,
+      ...receiptDetails(first),
       ack: ackByBatch.get(batchId),
       deleted,
       deletedBy: deleted ? lastDelete : undefined,
@@ -321,6 +322,7 @@ export default async function ReceiptsPage({
               <th scope="col">From</th>
               <th scope="col">To</th>
               <th scope="col">Items</th>
+              <th scope="col">Extra accessories</th>
               <th scope="col">Recorded by</th>
               <th scope="col">Note</th>
               <th scope="col">Acknowledged</th>
@@ -331,7 +333,7 @@ export default async function ReceiptsPage({
           <tbody>
             {shown.length === 0 ? (
               <tr>
-                <td colSpan={10} className={styles.muted}>
+                <td colSpan={11} className={styles.muted}>
                   No receipts match.
                 </td>
               </tr>
@@ -358,8 +360,11 @@ export default async function ReceiptsPage({
                       {r.toHub && <div className={styles.muted}>{r.toHub}</div>}
                     </td>
                     <td>{r.items}</td>
+                    <td style={{ minWidth: 145 }}>
+                      {r.accessories ? extraAccessories : <span className={styles.muted}>—</span>}
+                    </td>
                     <td style={{ overflowWrap: "anywhere" }}>{r.recordedBy || "—"}</td>
-                    <td style={{ minWidth: 180 }}>
+                    <td style={{ minWidth: 125, overflowWrap: "anywhere" }}>
                       {r.note || <span className={styles.muted}>—</span>}
                       {r.lastNoteEdit && (
                         <div className={styles.muted} style={{ marginTop: 4 }}>

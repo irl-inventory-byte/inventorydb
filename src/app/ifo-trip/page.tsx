@@ -28,7 +28,7 @@ import {
   type PhotoStep,
   type Step,
 } from "@/lib/ifo-trip";
-import { listTrips } from "@/lib/ifo-trip-store";
+import { currentTrip } from "@/lib/ifo-trip-store";
 import { one } from "@/lib/labels";
 import { formatIst } from "@/lib/time";
 import BackLink from "../BackLink";
@@ -82,13 +82,13 @@ const PHOTO: Record<PhotoStep, { title: (tr: IfoTrip) => string; help: (tr: IfoT
     help: (tr) =>
       modeOf(tr) === "cab"
         ? `Take a photo at the ${tr.from_city} hub. You'll see the road time to the ${tr.to_city} hub.`
-        : `Take a photo at the ${tr.from_city} hub. You'll see the road time to the airport.`,
+        : `Take a photo at the ${tr.from_city} hub. You'll see the road time to the ${tr.from_city} airport.`,
     button: "Save: leaving the hub",
     target: (tr) => (modeOf(tr) === "cab" ? `the ${tr.to_city} hub` : `${tr.from_city} airport`),
   },
   airport: {
     title: () => "At the airport",
-    help: (tr) => `Take a photo at the airport. You'll see roughly when you land in ${tr.to_city}.`,
+    help: (tr) => `Take a photo at the ${tr.from_city} airport. You'll see roughly when you land in ${tr.to_city}.`,
     button: "Save: at the airport",
     target: () => "",
   },
@@ -113,20 +113,7 @@ const PHOTO: Record<PhotoStep, { title: (tr: IfoTrip) => string; help: (tr: IfoT
 export default async function MyTripPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireRole("ifo");
   const sp = await searchParams;
-  const trips = user.personId ? await listTrips({ ifoId: user.personId }) : [];
-  // Open = the IFO still has steps to do. A return trip opens once its going trip reached the hub.
-  const byId = new Map(trips.map((x) => [x.trip_id, x]));
-  const goingDone = (x: IfoTrip) => {
-    const g = x.return_of ? byId.get(x.return_of) : undefined;
-    return !g || !!g.checkins.arrived || !!g.result || !!g.cancel_at;
-  };
-  const open = trips.filter((x) => !x.cancel_at && !x.result && !x.checkins.arrived && goingDone(x));
-  // The oldest open trip first (do one trip at a time); else the latest one.
-  const sorted = open.sort(
-    (a, b) => a.travel_date.localeCompare(b.travel_date) || a.travel_time.localeCompare(b.travel_time) || a.created_at.localeCompare(b.created_at),
-  );
-  const trip = sorted[0] ?? trips.find((x) => !x.cancel_at);
-  const going = trip?.return_of ? byId.get(trip.return_of) : undefined;
+  const { trip, going, more } = await currentTrip(user.personId ?? "");
   const ok = one(sp.ok);
   const error = one(sp.error);
 
@@ -150,7 +137,7 @@ export default async function MyTripPage({ searchParams }: { searchParams: Promi
             <p>No trip for you yet. Admin creates your trip with the items you carry.</p>
           </div>
         ) : (
-          <TripView trip={trip} more={open.length - 1} going={going} />
+          <TripView key={trip.trip_id} trip={trip} more={more} going={going} />
         )}
       </main>
     </div>
@@ -180,7 +167,7 @@ function PhotoBox({ trip, k, label, photo, now }: { trip: IfoTrip; k: string; la
 function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: IfoTrip }) {
   const now = nextStep(trip);
   const stops = arrivals(trip);
-  const firstLeg = {...trip, to_city: stops[0].city};
+  const firstLeg = {...trip, from_city: stops[0].fromCity, to_city: stops[0].city};
   const visits = hubSteps(trip);
   const upcoming = now === "arrived" ? visits.find(stop=>!stop.photo) : undefined;
   const w = whereNow(trip);
@@ -211,7 +198,7 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
       </section>}
       {going && (
         <p className={t.rule}>
-          Going trip {going.from_city} → {going.to_city} ({going.travel_date}):{" "}
+          Going trip {going.from_city} → {routeLabel(going)} ({going.travel_date}):{" "}
           {going.result ? (going.result === "ok" ? "checked, all items correct" : "checked, items short") : going.checkins.arrived ? "reached, IM to check" : "cancelled"}.
         </p>
       )}
@@ -307,9 +294,9 @@ function TripView({ trip, more, going }: { trip: IfoTrip; more: number; going?: 
           return <div key={stop.key} className={`${styles.card} ${stop.photo ? t.stepDone : current ? t.stepNow : t.stepLater}`}>
             <h3 className={t.stepTitle}>{i + 3 + j}. {stop.departure ? "Left" : "Reach"} {stop.city} hub {stop.photo && <Chip tone="green">Done</Chip>}</h3>
             {stop.departure
-              ? !stop.photo && <p>Take a photo as you leave {stop.city} for {stops[stop.number].city}.</p>
+              ? !stop.photo && <p>Take a photo at the {stop.city} hub. You&apos;ll see the road time to the {stop.nextCity} hub.</p>
               : <p>Deliver here: {itemText(stop.items)}</p>}
-            {stop.photo ? <Done c={stop.photo} label={label} /> : current ?
+            {stop.photo ? <Done c={stop.photo} label={label} target={stop.departure ? `the ${stop.nextCity} hub` : undefined} /> : current ?
               <PhotoCheckIn tripId={trip.trip_id} step={stop.key} button={label} /> : <p>Complete the previous steps first.</p>}
           </div>;
         });

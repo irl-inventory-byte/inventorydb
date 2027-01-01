@@ -14,6 +14,8 @@ export interface HandoverContext {
   senderRole?: Role | "admin";
   /** Latest QC result per rig: "qc_pending" | "pass" | "fail". Sends only. */
   qcStatus?: ReadonlyMap<string, string>;
+  /** Only the QC → IM label station checks out from shared QC custody. */
+  qcTeamCheckout?: boolean;
   /** The signed-in login's role (an admin acting as an IM is still an admin here). Sends to an RSM need it. */
   loginRole?: Role;
 }
@@ -214,11 +216,11 @@ export function planSend(targets: Item[], input: SendInput, ctx: HandoverContext
   if (!activeHub(input.toHub)) plan.errors.push("Choose the location the items are going to.");
 
   const heldStatus = sender === "admin" ? undefined : HELD_BY[sender];
-  // Hardware is team-wide: any hardware person can send any rig that is With hardware team.
-  const teamWide = sender === "hardware";
+  // Team checkout changes only the holder check, not the required custody status or QC result.
+  const sharedQc = ctx.qcTeamCheckout === true && sender === "qc" && toRole === "im";
+  const teamWide = sender === "hardware" || sharedQc;
 
   if (heldStatus) {
-    // QC / hardware team: only rigs the sender is holding right now (hardware: any rig the team holds).
     if (internalName) plan.errors.push("Choose a person from the list.");
     const notHeld = targets.filter(
       (t) =>
@@ -227,8 +229,9 @@ export function planSend(targets: Item[], input: SendInput, ctx: HandoverContext
         (!teamWide && t.current_holder !== ctx.actorPersonId),
     );
     if (notHeld.length) {
+      const requiredHolder = sharedQc ? "the QC team" : teamWide ? "the hardware team" : "you";
       plan.errors.push(
-        `You can only send rigs that are with ${teamWide ? "the hardware team" : "you"} (receive them first on Receive items). Not with ${teamWide ? "the team" : "you"}: ${listOf(notHeld.map((t) => t.item_id))}.`,
+        `You can only send rigs that are with ${requiredHolder} (receive them first on Receive items). Not with ${teamWide ? "the team" : "you"}: ${listOf(notHeld.map((t) => t.item_id))}.`,
       );
     }
   } else {

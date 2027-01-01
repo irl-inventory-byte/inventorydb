@@ -1,4 +1,4 @@
-import type { Handoff } from "./model";
+import { hasOfficer, type Handoff } from "./model";
 export type ReceiptRow = Handoff & {
   receipt?: "received" | "pending" | "review";
   receivedAt?: string | null;
@@ -49,6 +49,8 @@ export function receiptDetails(r: ReceiptRow, now: number) {
   const rank = review ? 1 : received ? 3 : late ? 0 : 2;
   return {
     ...r,
+    sender: hasOfficer(r) ? r.sentBy || "QC" : r.name,
+    officer: hasOfficer(r) ? r.name : "",
     route: routes[r.cycle],
     label: labels[r.cycle],
     rank,
@@ -67,7 +69,7 @@ export function tracking(
     .filter(
       (r) =>
         (!route || routes[r.cycle] === route) &&
-        `IC-${r.ic} ${r.name} ${r.recipient} ${r.receivedBy || ""} ${r.city} ${labels[r.cycle]}`
+        `IC-${r.ic} ${r.name} ${r.recipient} ${r.receivedBy || ""} ${r.city} ${labels[r.cycle]} ${r.sentBy || ""}`
           .toLowerCase()
           .includes(q),
     )

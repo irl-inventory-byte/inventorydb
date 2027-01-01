@@ -18,7 +18,7 @@ stub('../src/app/BackLink',()=>null);
 stub('../src/app/FilterForm',({children})=>children);
 stub('../src/lib/report-files',{});
 const {createImReturn}=require('../src/app/ifo-trips/actions');
-const {listTrips}=require('../src/lib/ifo-trip-store');
+const {listTrips,currentTrip}=require('../src/lib/ifo-trip-store');
 const {reviewRole}=require('../src/lib/ifo-review');
 const {returnOptions}=require('../src/app/ifo-trips/return-options');
 const page=require('../src/app/ifo-trips/arrivals/page').default;
@@ -59,6 +59,24 @@ const display=async()=>render(await page({searchParams:Promise.resolve({})}));
     assert.equal(await reviewRole(user,back),'owner');
     assert.equal(await reviewRole({...user,email:'other@example.test'},back),undefined);
     const after=await display();assert.match(after,/Returns I created \(1\)/);assert.doesNotMatch(after,/name="arrival"/);
+    // A single current-trip read must respect ownership, scheduling, and the
+    // return gate, including immediately after a change to the going trip.
+    const read = () => currentTrip('courier');
+    assert.equal((await currentTrip('someone-else')).trip,undefined);
+    assert.equal((await read()).trip.trip_id,back.trip_id);
+    assert.equal((await read()).going.trip_id,id);
+    await db.query(`update pg_temp.ifo_trips set checkins='{}' where trip_id=$1`,[id]);
+    assert.equal((await read()).trip.trip_id,id);
+    assert.equal((await read()).more,0);
+    await db.query(`insert into pg_temp.ifo_trips(trip_id,ifo_id,travel_date,travel_time,created_at)
+      values ('earlier','courier','2026-01-01','08:00','2026-01-01'),('later','courier','2026-02-01','11:00','2026-01-02')`);
+    const active=await read();
+    assert.equal(active.trip.trip_id,'earlier');
+    assert.equal(active.more,2);
+    await db.query(`update pg_temp.ifo_trips set result='ok'`);
+    assert.equal((await read()).trip.trip_id,back.trip_id);
+    await db.query(`update pg_temp.ifo_trips set cancel_at='cancelled'`);
+    assert.equal((await read()).trip,undefined);
     console.log('IM return page, validation, access, route, submission time, counts, duplicate and photo ownership passed');
   } finally {await db.end()}
 })().catch(e=>{console.error(e);process.exitCode=1});

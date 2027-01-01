@@ -12,14 +12,11 @@ export default function RoleSwitch({
   primaryRole,
   secondaryRole,
   back = "/",
-  festive = false,
 }: {
   role: Role;
   primaryRole: Role;
   secondaryRole?: Role;
   back?: string;
-  /** Christmas colours (home page theme): copper "on" pill on the green page. */
-  festive?: boolean;
 }) {
   if (!secondaryRole || secondaryRole === primaryRole) return null;
   const options: { value: Role; hint: string }[] = [
@@ -37,8 +34,8 @@ export default function RoleSwitch({
         gap: 0,
         padding: 3,
         borderRadius: 999,
-        border: festive ? "1px solid var(--border)" : "1px solid var(--btn-bg)",
-        background: festive ? "transparent" : "var(--background)",
+        border: "1px solid var(--festive-role-border, var(--btn-bg))",
+        background: "var(--festive-role-background, var(--background))",
         boxShadow: "0 1px 2px rgba(15, 23, 42, 0.12)",
         fontSize: "0.85rem",
         whiteSpace: "nowrap",
@@ -60,8 +57,8 @@ export default function RoleSwitch({
               padding: "6px 14px",
               borderRadius: 999,
               border: "none",
-              background: on ? (festive ? "#a64924" : "var(--btn-bg)") : festive ? "transparent" : "var(--background)",
-              color: on ? (festive ? "#fefefe" : "var(--btn-text)") : festive ? "var(--text-secondary)" : "var(--link-text)",
+              background: on ? "var(--festive-accent, var(--btn-bg))" : "var(--festive-role-background, var(--background))",
+              color: on ? "var(--festive-ink, var(--btn-text))" : "var(--festive-role-label, var(--link-text))",
               font: "inherit",
               fontWeight: on ? 700 : 600,
               cursor: on ? "default" : "pointer",

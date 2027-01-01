@@ -291,16 +291,19 @@
 .shell .page { padding-top: 8px; }
 
 /* ---- Steps as a progress line ---- */
-.steps { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); padding: 4px 0; }
+.steps { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 4px 0; }
 .step { align-content: start; padding: 0 3px; min-width: 0; display: grid; justify-items: center; text-align: center; gap: 2px; position: relative; font-size: .85rem; color: var(--secondary); }
 .step::before { content: ""; position: absolute; top: 9px; right: 50%; width: 100%; height: 2px; background: color-mix(in srgb, var(--foreground) 12%, transparent); }
 .step:first-child::before { display: none; }
 .step.done::before { background: var(--ok-text); }
 .dot { position: relative; z-index: 1; width: 20px; height: 20px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--foreground) 20%, transparent); background: var(--background); display: grid; place-items: center; font-size: 11px; font-weight: 800; color: var(--muted-text); }
 .step.done .dot { background: var(--ok-bg); border-color: var(--ok-text); color: var(--ok-text); }
-.stepLabel { font-weight: 600; }
+.stepLabel { font-weight: 600; text-wrap: balance; }
 .step.done .stepLabel { color: var(--ok-text); }
 .stepTime { font-size: .78rem; line-height: 1.4; }
+@media (min-width: 741px) {
+  .step { grid-row: span 3; grid-template-rows: subgrid; }
+}
 @media (max-width: 900px) {
   .visitFacts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -638,6 +641,9 @@
 .rigConfirm:not([hidden]) { display: grid; gap: 10px; padding: 12px; min-width: 0; border-radius: 8px; background: var(--soft-bg); font-size: .88rem; }
 .rigConfirm .input { min-width: 0; width: 100%; box-sizing: border-box; }
 .rigConfirm button { min-height: 44px; }
+.rigRelease { margin: 0; padding: 0; border: 0; min-width: 0; }
+.rigRelease label, .reduceCount { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.rigRelease input, .reduceCount input { flex: none; width: 18px; height: 18px; }
 @container (max-width: 245px) {
   .rigRow { flex-wrap: wrap; padding: 6px; }
   .rigRow strong { flex-basis: 100%; }

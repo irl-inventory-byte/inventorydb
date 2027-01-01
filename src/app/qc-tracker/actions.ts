@@ -7,7 +7,7 @@ import { outgoingMove } from "@/lib/rig-replacement";
 import { latestQcMap } from "@/lib/rig-state";
 import { allocationSlots, invalidReservation, needsReassignment, pendingSwaps, recoverPartialReturns, replacementSend, reservations, reservedIds, slotLog, slotsOf, swapVersion, withSlots, type RigSlot } from "@/lib/qc-swaps";
 import { reservationHistory, returnIssuedRigs } from "@/lib/qc-return";
-import { canReturnIssued, returnVersion, allocationVersion, canReassign } from "@/lib/qc-cycle";
+import { canReturnIssued, returnVersion, allocationVersion, canReassign, canResizeBooking } from "@/lib/qc-cycle";
 import { currentAllocations, currentTicket, handoverOwner, handoverConflict, withBooking, withBookings, expired } from "@/lib/qc-cycle";
 import { redirect } from "next/navigation";
 import { displayName } from "@/lib/actors";
@@ -86,6 +86,7 @@ function back(view: string, q: Record<string, string>): never {
 export async function saveTicket(action: string, fd: FormData) {
   const handlers = new Map<string, (data: FormData) => Promise<void>>([
     ["startPrep", startPrep], ["prepareBooking", prepareBooking], ["pullBack", pullBack],
+    ["changeRigCount", changeRigCount],
     ["replaceReservedRig", replaceReservedRig],
     ["assignReturnedRig", assignReturnedRig],
     ["imStep", imStep], ["imCancel", imCancel], ["cancelBooking", cancelBooking],
@@ -320,8 +321,8 @@ export async function editBooking(fd: FormData) {
 async function editBookingLocked(fd: FormData) {
   const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
   const { b } = await loadBooking("fo", field(fd, "id"));
-  if (user.role !== "admin" && preparationStarted(b)) {
-    back("ops", { error: "Preparation has started. Ops can no longer edit this booking." });
+  if (user.role !== "admin" && (preparationStarted(b) || needsReassignment(b))) {
+    back("ops", { error: "Preparation has started. Use Edit rig count to change only the number of rigs." });
   }
   if (!isOpen(b) || b.reported_at) back("ops", { error: "This booking can't be edited any more: the FO has reported, or it was closed." });
   const reason = field(fd, "reason").slice(0, 300);
@@ -775,6 +776,77 @@ export async function reassignRig(fd: FormData) {
   }));
 }
 
+// A change of plan only updates the unissued reservation. The preparer must
+// still confirm readiness, including the current QC status of the kept rigs.
+async function resizeBooking(fd: FormData, user: User, b: QcBooking, view: "ops" | "qc", pulling = false) {
+  const fail = (error: string): never => back(view, {error});
+  if (user.viewOnly || !canResizeBooking(b) || field(fd, "allocationVersion") !== allocationVersion(b))
+    return fail("The ticket changed or handover started. Refresh before changing the rig count.");
+  const reason = field(fd, "reason");
+  if (!reason || reason.length > 300) return fail("Give a reason for the count change (up to 300 characters).");
+  const previous = Number(b.rigs);
+  const reserved = rigList(b);
+  const selected = fd.getAll("returnRig").map(String);
+  const remove = new Set(selected);
+  const raw = field(fd, "rigs");
+  const count = pulling ? previous - selected.length : Number(raw);
+  if ((!pulling && !/^\d{1,2}$/.test(raw)) || count < 1 || count > MAX_RIGS_PER_BOOKING || count === previous)
+    return fail(`Choose a different rig count from 1 to ${MAX_RIGS_PER_BOOKING}.`);
+  const slots = allocationSlots(b);
+  const missing = slots.filter(s => s.returned && !s.next).length;
+  if (view === "qc" && !pulling && (count >= previous || previous - count > missing))
+    return fail("Only pulled-back rigs awaiting reassignment can be removed here.");
+  const releases = pulling ? selected.length : Math.max(0, reserved.length - count);
+  if (remove.size !== releases || selected.length !== releases || selected.some(id => !reserved.includes(id)))
+    return fail(`Select exactly ${releases} reserved rig(s) to release.`);
+  const kept = reserved.filter(id => !remove.has(id));
+  // Drop superseded vacancies, not existing reservations or assigned replacements.
+  let vacancies = Math.max(0, previous - count - releases);
+  const remainingSlots = slots.filter(slot => {
+    if (slot.returned && !slot.next && vacancies > 0) { vacancies--; return false; }
+    return !remove.has(slot.next || slot.id);
+  });
+  const actor = await whoIs(user);
+  if (!actor) return fail("Sign in again to change the rig count.");
+  const at = istTimestamp();
+  const history = reservationHistory(b);
+  const team = view === "qc" ? "QC" : "Ops";
+  const change = `Rig count ${previous} → ${count} by ${team} (${actor}): ${reason}`;
+  if (selected.length) history.push({
+    batch:newId("release"), reservation:true, checkout:"", receiver:actor, team,
+    returnedAt:at, reason:change, rigs:selected,
+  });
+  // Single bookings also save calculated defaults as numbers. Scale those
+  // with the new total, leaving nonstandard quantities (including 0) intact.
+  const kit = (b.kit ?? "").split(";").map((value,i) =>
+    KIT_PER_RIG[i] && value === String(KIT_PER_RIG[i].perRig * previous) ? "" : value
+  ).join(";");
+  const outstanding = kept.length < count && outgoingMove(b);
+  await save(b,view,{
+    rigs:String(count), kit, rig_ids:kept.join(";"),
+    release_log:withSlots(history,remainingSlots,"reservation-slots"),
+    ready_at:"", ready_by:"", edit_at:at, edit_count:String((Number(b.edit_count) || 0) + 1),
+    edit_reason:outstanding ? `${change}\n${outstanding.audit}` : change,
+  });
+  return back(view,{ok:`${b.fo_name}: ${previous} → ${count} rigs. ${kept.length} reserved. Confirm preparation before handover.`});
+}
+
+export async function changeRigCount(fd: FormData) {
+  const from = field(fd,"from");
+  if (from !== "ops" && from !== "qc") return back("ops",{error:"Invalid team."});
+  return updateOne(fd,async () => {
+    if (from === "ops") {
+      const user = await requireRole(...QC_TRACKER_BOOK_ROLES);
+      const {b} = await loadBooking(from,field(fd,"id"));
+      return resizeBooking(fd,user,b,from);
+    }
+    const {user,b,v} = await preparer(fd);
+    if (v !== "qc" || !QC_TRACKER_QC_ROLES.includes(user.role))
+      return back(from,{error:"Only the QC team preparing this booking can reduce its count here."});
+    return resizeBooking(fd,user,b,from);
+  });
+}
+
 export async function pullBack(fd: FormData) {
   return updateOne(fd, pullBackLocked);
 }
@@ -790,6 +862,12 @@ async function pullBackLocked(fd: FormData) {
   const selected = new Set(ids);
   if (!ids.length || selected.size !== ids.length || ids.some(id => !allRigs.includes(id)))
     return back(v, {error:"Select one or more rigs from this ticket. Refresh if the allocation changed."});
+  if (fd.has("reduceCount")) {
+    if (v !== "qc" || !QC_TRACKER_QC_ROLES.includes(user.role) || field(fd,"reduceCount") !== "yes" ||
+        fd.has("returnVersion") || fd.has("physicalReturn"))
+      return back(v,{error:"Only QC can reduce unissued reservations during pullback."});
+    return resizeBooking(fd,user,b,"qc",true);
+  }
   const remaining = allRigs.filter(id => !selected.has(id));
   if (b.issued_at || b.issue_batch || fd.has("returnVersion") || fd.has("physicalReturn")) {
     if (b.handover_owner && pendingSwaps(b).length) return back(v,{error:"Release the replacement handover before pulling back another rig."});

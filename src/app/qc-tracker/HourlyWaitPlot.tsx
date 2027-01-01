@@ -1,12 +1,26 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { durationMinutes, durationSeconds } from "@/lib/duration";
 import c from "./hourly-wait.module.css";
 
 export type HourlyPoint = { label: string; value: number | null; detail: string };
 
 const hourOf = (point: HourlyPoint) => Number(point.label.slice(0, 2));
+const hours = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, "0")}:00`);
+const x = (hour: number) => hour * 100 / (hours.length - 1);
+
+export function HourAxis({ active }: { active?: string }) {
+  return hours.map((label, hour) => {
+    // Keep a tick for every hour, and reserve room for 23:00 on narrow screens.
+    const visible = (stride: number) => hour === 23 || (hour % stride === 0 && hour <= 20);
+    return <span key={label} className={c.hour} style={{left:`${x(hour)}%`}} aria-hidden
+      data-active={label === active} data-hour={hour}
+      data-small={visible(6)} data-medium={visible(3)} data-wide={visible(2)}>
+      <span>{label}</span>
+    </span>;
+  });
+}
 
 // Choose whole time intervals for the axis, without rounding the averages.
 function waitAxis(maxMinutes: number) {
@@ -23,34 +37,45 @@ function tick(seconds: number) {
   return durationSeconds(seconds);
 }
 
-export default function HourlyWaitPlot({ points, title }: { points: HourlyPoint[]; title: string }) {
+export default function HourlyWaitPlot({ points, title, children }: {
+  points: HourlyPoint[]; title: string; children: ReactNode;
+}) {
+  const gradient = useId();
   const [selected, setSelected] = useState<string | null>(null);
   const peak = points.reduce((best, p) => (p.value ?? -1) > (best.value ?? -1) ? p : best);
   const active = points.find(p => p.label === selected) ?? peak;
   const { step, count, top } = waitAxis(peak.value ?? 0);
-  const first = hourOf(points[0]);
-  const span = hourOf(points[points.length - 1]) - first;
-  const x = (i: number) => span ? i * 100 / span : 50;
   const y = (minutes: number) => 100 - minutes * 60 / top * 100;
   const solid: string[] = [];
   const dotted: string[] = [];
-  let previous: { hour: number; position: string } | undefined;
+  const areas: string[] = [];
+  let previous: { hour: number; position: string; x: number } | undefined;
   for (const point of points) {
     if (point.value === null) continue;
     const hour = hourOf(point);
-    const position = `${x(hour - first)},${y(point.value)}`;
+    const left = x(hour);
+    const position = `${left},${y(point.value)}`;
     const adjacent = previous && hour === previous.hour + 1;
     if (previous && !adjacent) dotted.push(`M${previous.position} L${position}`);
+    // Only shade intervals with measured waits at both ends. Never fill across a gap.
+    if (previous && adjacent) areas.push(`M${previous.x},100 L${previous.position} L${position} L${left},100 Z`);
     solid.push(`${adjacent ? "L" : "M"}${position}`);
-    previous = { hour, position };
+    previous = { hour, position, x: left };
   }
 
   return <figure className={c.figure} aria-label={title}>
-    <figcaption className={c.readout} aria-live="polite">
-      <span>{active === peak ? "Peak wait" : "Average wait"}</span>
-      <b>{active.label} IST</b>
-      <strong>{active.value === null ? "No recorded time" : durationMinutes(active.value)}</strong>
-      <span>{active.detail}</span>
+    <figcaption className={c.header}>
+      {children}
+      <div className={c.readout} aria-live="polite" aria-atomic="true">
+        <div>
+          <span>{active === peak ? "Peak wait" : "Average wait"}</span>
+          <strong>{active.value === null ? "Not timed" : durationMinutes(active.value)}</strong>
+        </div>
+        <div>
+          <b>{active.label} IST</b>
+          <span>{active.detail}</span>
+        </div>
+      </div>
     </figcaption>
     <div className={c.plot} onPointerLeave={e => {
       if (e.pointerType === "mouse" && !e.currentTarget.contains(document.activeElement)) setSelected(null);
@@ -61,33 +86,47 @@ export default function HourlyWaitPlot({ points, title }: { points: HourlyPoint[
         </div>
       ))}
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-        <path d={solid.join(" ")} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        {areas.length > 0 && <>
+          <defs>
+            <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="100" gradientUnits="userSpaceOnUse">
+              <stop stopColor="currentColor" stopOpacity=".32" />
+              <stop offset="1" stopColor="currentColor" stopOpacity=".025" />
+            </linearGradient>
+          </defs>
+          <path d={areas.join(" ")} fill={`url(#${gradient})`} />
+        </>}
+        <path d={solid.join(" ")} fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
         {dotted.length > 0 && <path d={dotted.join(" ")} fill="none" stroke="currentColor" strokeWidth="2.8"
           strokeDasharray="0.1 7" strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
       </svg>
-      {Array.from({length:span + 1}, (_, i) => {
-        // Always label both endpoints. Thin intermediate labels on narrow screens.
-        const visible = (maxIntervals: number) => {
-          const stride = Math.max(1, Math.ceil(span / maxIntervals));
-          return i === 0 || i === span || (i % stride === 0 && span - i >= stride);
-        };
-        return <span key={i} aria-hidden className={c.hour} style={{left:`${x(i)}%`}}
-          data-small={visible(4)} data-medium={visible(8)} data-wide={visible(16)}>
-          {String(first + i).padStart(2, "0")}:00
-        </span>;
-      })}
-      {points.map(p => (
-        <button type="button" className={c.point} key={p.label}
-          aria-label={`${p.label}: ${p.value === null ? "No recorded time" : durationMinutes(p.value)} · ${p.detail}`}
+      <HourAxis active={active.label} />
+      {points.map((p, i) => {
+        const left = x(hourOf(p));
+        const value = p.value === null ? "No recorded time" : durationMinutes(p.value);
+        // Keep the label off steep segments, and below a valley if there's room.
+        const height = (p.value ?? 0) * 60 / top;
+        const higher = (neighbor?: HourlyPoint) => (neighbor?.value ?? 0) * 60 / top > height + .2;
+        const riseLeft = higher(points[i - 1]);
+        const riseRight = higher(points[i + 1]);
+        const below = height > .26 && (points[i - 1]?.value ?? -1) > (p.value ?? 0)
+          && (points[i + 1]?.value ?? -1) > (p.value ?? 0);
+        const align = left < 12 ? "start" : left > 88 ? "end"
+          : below || riseLeft === riseRight ? "center" : riseLeft ? "start" : "end";
+        return <button type="button" className={c.point} key={p.label}
+          aria-label={`${p.label}: ${value} · ${p.detail}`}
           aria-pressed={p === active}
-          style={{left:`${x(hourOf(p) - first)}%`, width:`min(76px, ${100 / Math.max(1,span)}%)`}}
+          style={{left:`${left}%`, width:`${x(1)}%`}}
           onFocus={() => setSelected(p.label)} onBlur={() => setSelected(null)}
           onClick={() => setSelected(p.label)} onPointerEnter={() => setSelected(p.label)}
           onKeyDown={e => { if (e.key === "Escape") setSelected(null); }}>
-          {p.value !== null && <span style={{top:`${y(p.value)}%`}} />}
-        </button>
-      ))}
+          {p.value !== null && <>
+            <span className={c.dot} style={{top:`${y(p.value)}%`}} />
+            <span aria-hidden className={c.value} style={{top:`${y(p.value)}%`}}
+              data-align={align} data-below={below}>{value}</span>
+          </>}
+        </button>;
+      })}
     </div>
-    <p className={c.caption}>Arrival hour (IST) · Timed tickets / all arrivals{dotted.length > 0 && " · Dotted lines connect across hours with no recorded wait"}</p>
+    {dotted.length > 0 && <p className={c.caption}>Dotted lines connect across hours with no recorded wait.</p>}
   </figure>;
 }

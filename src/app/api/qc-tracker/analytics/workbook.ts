@@ -40,7 +40,7 @@ export async function analyticsWorkbook(rows:QcBooking[], hubs:Hub[], filters:An
     };
   };
   const phases = [
-    ["Booking lead",times.lead], ["Rig preparation",times.prep], ["FO wait for rigs",times.wait],
+    ["Booking lead",times.lead], ["Rig preparation",times.wait], ["FO waiting for rigs",times.prep],
     ["Wait for handover",times.pickup], ["Asset issue",times.issue], ["FO clear out",times.clear],
     ["FO arrival to issue",times.checkout],
   ] as const;

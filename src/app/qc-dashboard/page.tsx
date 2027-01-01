@@ -18,7 +18,8 @@ const font = Albert_Sans({ subsets: ["latin"], variable: "--font-qc" });
 export default async function QcDashboardPage({ searchParams }: PageProps<"/qc-dashboard">) {
   const user = await requireRole("admin", "qc");
   const data = await readQcSheet();
-  const today = istDate(new Date());
+  const now = new Date();
+  const today = istDate(now);
   const view = one((await searchParams).view) === "entries" ? "entries" : "dashboard";
   return (
     <div className={`${styles.root} ${qc.report} ${font.variable}`}>
@@ -26,7 +27,7 @@ export default async function QcDashboardPage({ searchParams }: PageProps<"/qc-d
         <p className={styles.back}>
           <BackLink />
         </p>
-        <QcPage data={data} today={today} view={view} userName={user.name?.trim() || ""} />
+        <QcPage data={data} today={today} now={now.getTime()} view={view} userName={user.name?.trim() || ""} />
       </main>
     </div>
   );

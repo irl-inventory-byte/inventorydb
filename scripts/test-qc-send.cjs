@@ -154,7 +154,8 @@ async function pendingArrival(){
  assert.equal(batches.length,0);assert.equal(ticket.reported_at,'');
  await assert.rejects(sendFromDesk(confirmed()),/Assets issued.*ticket=visit/);
  assert.equal(batches.length,1);
- assert.equal(checkoutReceipt(batches[0]).note,'Face Mask and Headcap issued to the FO. Keep the scan');
+ assert.equal(checkoutReceipt(batches[0]).accessories,'Face Mask and Headcap issued to the FO.');
+ assert.equal(checkoutReceipt(batches[0]).note,'Keep the scan');
  assert.equal(batches[0].events.find(e=>e.action==='receive').note,'Received before field checkout');
  const issued=data.qc_tracker[0];assert.equal(issued.booking_id,'visit');
  assert(issued.reported_at && issued.issued_at);assert.equal(issued.reported_by,'Manager');
@@ -389,6 +390,7 @@ async function pendingIfoPair(){
  await assert.rejects(send({note:'Original note'}),/qc-tracker\?view=im&ok=Assets issued.*ticket=visit/);
  assert.deepEqual(batches[1].events.map(e=>e.action),['check_out']);
  assert.equal(checkoutReceipt(batches[1]).note,'Original note');
+ assert.equal(checkoutReceipt(batches[1]).accessories,'');
  // After reconciliation the old ticket is historical, even before FO clear out.
  const old={...booking,booking_id:'old',fo_id:'previous',fo_name:'Previous',issued_at:now,issue_batch:'old-batch'};
  const fresh={...booking,booking_id:'new',rig_ids:'IC-104;IC-105',rigs:'2'};
@@ -410,7 +412,8 @@ async function pendingIfoPair(){
  await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105',recipient:'previous'}),/different FO/);
  assert.equal(batches.length,2);
  await assert.rejects(send({qcBooking:'',scanned:'IC-104\nIC-105',maskAndHeadcap:'yes'}),/ticket=new/);
- assert.equal(checkoutReceipt(batches.at(-1)).note,'Face Mask and Headcap issued to the FO.');
+ assert.equal(checkoutReceipt(batches.at(-1)).accessories,'Face Mask and Headcap issued to the FO.');
+ assert.equal(checkoutReceipt(batches.at(-1)).note,'');
  assert(batches.at(-1).events.every(e=>e.note==='Face Mask and Headcap issued to the FO.'));
  assert.deepEqual(batches[2].items.map(i=>i.current_holder),['fo','fo']);
  assert.deepEqual(batches[2].events.map(e=>e.to_id),['fo','fo']);

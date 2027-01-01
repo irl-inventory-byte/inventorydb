@@ -2,23 +2,39 @@
 
 import { useId, useMemo, useState } from "react";
 import type { QcCheck } from "@/lib/qc-sheet";
-import { trendData } from "./trend-data";
+import { trendData, type last24Hours } from "./trend-data";
 import s from "./trend.module.css";
 
 const series = ["pass", "fail"] as const;
-export default function QcTrend({ rows }: { rows: QcCheck[] }) {
-  const { points, unit, missing } = useMemo(() => trendData(rows), [rows]);
+export default function QcTrend({ rows, rolling, todayHour }: {
+  rows: QcCheck[];
+  rolling: ReturnType<typeof last24Hours> | null;
+  todayHour?: number;
+}) {
+  const today = todayHour !== undefined;
+  const { points, unit, missing } = useMemo(() => rolling ?? trendData(rows, today), [rows, rolling, today]);
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
   const [focus, setFocus] = useState<number | null>(null);
   const n = points.length;
+  // Keep the entire IST day on the axis without projecting zero checks into the future.
+  const last = todayHour ?? n - 1;
+  const plotted = points.slice(0, last + 1);
   const active = focus === null ? -1 : Math.min(n - 1, focus);
   const current = points[active];
-  const peak = Math.max(1, ...points.map((p) => Math.max(p.pass, p.fail)));
+  const periodLabel = rolling?.points[Math.max(0, active)]?.detail ?? (current ?? points[0])?.label;
+  const selected = current ?? points[0];
+  const upcoming = active > last;
+  function pointAt(event: React.PointerEvent<HTMLDivElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const index = Math.round(((event.clientX - rect.left) * (n - 1)) / rect.width);
+    setFocus(Math.max(0, Math.min(n - 1, index)));
+  }
+  const peak = Math.max(1, ...plotted.map((p) => Math.max(p.pass, p.fail)));
   const step = Math.ceil(peak / 4);
   const x = (i: number) => (n === 1 ? 300 : (i * 600) / (n - 1));
   const y = (v: number) => 180 - (45 * v) / step;
   function path(key: (typeof series)[number]) {
-    return points
+    return plotted
       .map((p, i) => {
         if (!i) return `M0 ${y(p[key])}`;
         const mid = (x(i - 1) + x(i)) / 2;
@@ -30,7 +46,7 @@ export default function QcTrend({ rows }: { rows: QcCheck[] }) {
     <div className={s.chart}>
       <div className={s.heading}>
         <h2>QC volume</h2>
-        {!!n && <span>{unit}</span>}
+        {!!n && <span className={s.unit}>{today ? "Today · 00:00–23:59 IST" : unit}</span>}
       </div>
       {!n ? (
         <p className={s.empty}>
@@ -42,28 +58,16 @@ export default function QcTrend({ rows }: { rows: QcCheck[] }) {
         <>
           <div
             className={s.plot}
-            onPointerLeave={() => setFocus(null)}
-            onPointerMove={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setFocus(
-                Math.max(
-                  0,
-                  Math.min(
-                    n - 1,
-                    Math.round(
-                      ((event.clientX - rect.left) * (n - 1)) / rect.width,
-                    ),
-                  ),
-                ),
-              );
-            }}
+            onPointerLeave={(e) => { if (e.pointerType !== "touch") setFocus(null); }}
+            onPointerMove={pointAt}
+            onPointerDown={(e) => { e.currentTarget.focus({preventScroll: true}); pointAt(e); }}
             tabIndex={0}
             role="slider"
-            aria-label="QC volume by period"
+            aria-label={today ? "Hourly QC volume today, IST" : rolling ? "Hourly QC volume for the last 24 hours, IST" : "QC volume by period"}
             aria-valuemin={1}
             aria-valuemax={n}
             aria-valuenow={(current ? active : 0) + 1}
-            aria-valuetext={`${(current ?? points[0]).label}: ${(current ?? points[0]).pass} passed, ${(current ?? points[0]).fail} failed`}
+            aria-valuetext={upcoming ? `${periodLabel}: upcoming` : `${periodLabel}: ${selected.pass} passed, ${selected.fail} failed`}
             onFocus={() => setFocus(0)}
             onBlur={() => setFocus(null)}
             onKeyDown={(e) => {
@@ -100,10 +104,12 @@ export default function QcTrend({ rows }: { rows: QcCheck[] }) {
                       />
                     </linearGradient>
                   </defs>
-                  {n > 1 ? (
+                  {today && last === 0 ? (
+                    <circle cx={0} cy={y(points[0][key])} r={4} fill="currentColor" />
+                  ) : n > 1 ? (
                     <>
                       <path
-                        d={`${path(key)} L600 180 H0 Z`}
+                        d={`${path(key)} L${x(last)} 180 H0 Z`}
                         fill={`url(#${id + key})`}
                       />
                       <path
@@ -162,9 +168,9 @@ export default function QcTrend({ rows }: { rows: QcCheck[] }) {
                     left: `clamp(0px, calc(${x(active) / 6}% - 72px), 100% - 144px)`,
                   }}
                 >
-                  {current.label}
+                  {periodLabel}
                   <br />
-                  {current.pass} pass · {current.fail} fail
+                  {upcoming ? "Upcoming" : `${current.pass} pass · ${current.fail} fail`}
                 </div>
               </>
             )}
@@ -175,9 +181,11 @@ export default function QcTrend({ rows }: { rows: QcCheck[] }) {
             <span className={s.fail} />
             Fail
           </div>
+          {rolling && !rows.length && <small>No timed checks in the last 24 hours.</small>}
+          {today && !rows.length && <small>No checks yet today for these filters.</small>}
           {missing > 0 && (
             <small>
-              {missing} checks without a matching entry time excluded.
+              {missing} {missing === 1 ? "check" : "checks"} without a matching entry time excluded{rolling ? " across the dates shown" : ""}.
             </small>
           )}
         </>

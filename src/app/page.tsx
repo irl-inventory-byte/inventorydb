@@ -2,12 +2,9 @@ import LiveTripLocation from "./ifo-trip/LiveTripLocation";
 import Image from "next/image";
 import Link from "next/link";
 import RoleSwitch from "./RoleSwitch";
-import xmas from "./christmas/christmas.module.css";
-import SantaHat from "./christmas/SantaHat";
-import Scene from "./christmas/Scene";
-import FlyingSanta from "./christmas/FlyingSanta";
-import Snow from "./christmas/Snow";
-import { CHRISTMAS_THEME } from "./christmas/theme";
+import celebration from "./new-year/new-year.module.css";
+import Countdown from "./new-year/Countdown";
+
 import GeoCapture from "./GeoCapture";
 import { IC_TRANSFER_ROLES, INVENTORY_ROLES, ITEM_STATUS_ROLES, MY_DASHBOARD_ROLES, RECEIVE_ROLES, RSM_TILES, SEND_ROLES, VIEW_ROLES } from "@/lib/access";
 import { signOut } from "@/auth";
@@ -22,6 +19,8 @@ import { IFO_DESK_EMAILS } from "@/lib/ifo-trip";
 import { travelIfoTile } from "@/lib/ifo-access";
 import styles from "./dashboard/dashboard.module.css";
 import { Icon, type IconName } from "./dashboard/icons";
+
+const NEW_YEAR_THEME = true;
 
 interface Tile {
   href: string;
@@ -399,10 +398,10 @@ function Section({
             key={`${t.href}|${t.title}`}
             prefetch={false}
             href={t.href}
-            className={CHRISTMAS_THEME ? `${styles.menuItem} ${xmas.tile}` : styles.menuItem}
+            className={NEW_YEAR_THEME ? `${styles.menuItem} ${celebration.tile}` : styles.menuItem}
             {...(t.href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}
           >
-            <span className={CHRISTMAS_THEME ? `${styles.menuIcon} ${xmas.icon}` : styles.menuIcon}>
+            <span className={NEW_YEAR_THEME ? `${styles.menuIcon} ${celebration.icon}` : styles.menuIcon}>
               <Icon name={t.icon} size={22} />
             </span>
 
@@ -437,7 +436,8 @@ export default async function Home({
     .join("");
 
   // Good morning / afternoon / evening, by the hour in India.
-  const hour = Number(istTimestamp().slice(11, 13));
+  const now = new Date();
+  const hour = Number(istTimestamp(now).slice(11, 13));
 
   const greeting =
     hour < 12
@@ -476,25 +476,20 @@ export default async function Home({
 
   return (
     <div
-      className={CHRISTMAS_THEME ? `${styles.root} ${xmas.page}` : styles.root}
+      className={NEW_YEAR_THEME ? `${styles.root} ${celebration.page}` : styles.root}
     >
       <GeoCapture />
-      {CHRISTMAS_THEME && <Scene />}
-      {CHRISTMAS_THEME && <Snow />}
-      {CHRISTMAS_THEME && <FlyingSanta />}
-      <main className={styles.wrap} style={CHRISTMAS_THEME ? { position: "relative", zIndex: 1 } : undefined}>
+      <main className={styles.wrap}>
         <div className={styles.top}>
-          <div className={styles.brand}>
+          <div className={NEW_YEAR_THEME ? `${styles.brand} ${celebration.brand}` : styles.brand}>
             <span
-              className={CHRISTMAS_THEME ? `${styles.brandIconPlain} ${xmas.logo}` : styles.brandIconPlain}
+              className={styles.brandIconPlain}
               style={{ background: "var(--surface-1)", padding: "8px 10px", width: "auto", height: "auto" }}
             >
               <Image src="/Instawork.svg" alt="Instawork" width={140} height={22} style={{ width: "auto", height: 20 }} />
-              {CHRISTMAS_THEME && <SantaHat />}
             </span>
 
             <div>
-              {CHRISTMAS_THEME && <p className={xmas.greeting}>🎄 Merry Christmas!</p>}
               <h1>IRL Inventory Dashboard</h1>
 
               <p className={styles.subtitle}>
@@ -505,7 +500,7 @@ export default async function Home({
 
           <div className={styles.actions}>
             {/* Logins with a secondary role switch between their two roles here, next to their name. */}
-            <RoleSwitch role={user.role} primaryRole={user.primaryRole} secondaryRole={user.secondaryRole} back="/" festive={CHRISTMAS_THEME} />
+            <RoleSwitch role={user.role} primaryRole={user.primaryRole} secondaryRole={user.secondaryRole} back="/" />
             <div className={styles.userChip}>
               <span
                 className={styles.avatar}
@@ -542,6 +537,7 @@ export default async function Home({
           </div>
         </div>
 
+        {NEW_YEAR_THEME && <Countdown initialTime={now.getTime()} grouped={!!openGroup} />}
         {user.role === "ifo" && <LiveTripLocation />}
         {/* No tiles at all means the login's role is not one the app knows. Say so instead of a blank page. */}
         {!ROLE_LABELS[user.role] && (

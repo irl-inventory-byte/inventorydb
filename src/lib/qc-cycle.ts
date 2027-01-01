@@ -100,6 +100,13 @@ export function allocationVersion(b: QcBooking) {
   return JSON.stringify([b.booking_id, b.fo_id, b.fo_name, b.hub, b.report_at, b.rigs, b.rig_ids, b.ready_at, b.updated_at]);
 }
 
+// Arrival is independent of preparation. A count edit must never change custody
+// or repurpose a ticket reopened for replacement after a physical return.
+export function canResizeBooking(b: QcBooking) {
+  return isOpen(b) && !expired(b) && !b.handover_owner && !b.hand_at && !b.issue_batch &&
+    !b.confirmed_at && !b.returned_at && Number(b.rigs) > 0;
+}
+
 export function canReassign(b: QcBooking) {
   return isOpen(b) && !expired(b) && !b.issue_batch && !b.handover_owner && !b.hand_at &&
     !!b.fo_id && !!b.hub && Number(b.rigs) > 0 && !returnedSlots(b).length && !needsReassignment(b) && rigList(b).length <= Number(b.rigs);

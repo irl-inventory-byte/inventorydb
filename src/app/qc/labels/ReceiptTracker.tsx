@@ -74,12 +74,14 @@ export function ReceiptTracker({
         "Received by",
         "Received IST",
         "Elapsed",
+        "FO / IFO on label",
+        "Checkout location",
       ],
       ...view.map((r) => [
         "IC-" + r.ic,
         r.route,
-        r.city,
-        r.name,
+        r.officer ? "Bangalore" : r.city,
+        r.sender,
         r.recipient,
         r.label,
         time(r.at),
@@ -87,6 +89,8 @@ export function ReceiptTracker({
         r.end ? r.receivedBy || "" : "",
         r.end ? time(r.end) : "",
         r.rank === 1 ? "" : elapsed((r.end ?? stamp) - r.at),
+        r.officer,
+        r.officer ? r.city : "",
       ]),
     ];
     const a = document.createElement("a");
@@ -204,8 +208,8 @@ export function ReceiptTracker({
               <span style={{ background: palette[r.label] }}>{r.label}</span>
             </div>
             <div>
-              {r.name} → {r.recipient}
-              <small>{r.city}</small>
+              {r.sender} → {r.recipient}
+              <small>{r.officer && `${r.officer} · `}{r.city}</small>
             </div>
             <div>
               <em>Sent </em>

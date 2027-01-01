@@ -22,6 +22,7 @@ import { confirmArrival, createImReturn } from "../actions";
 import { hubCities, imCity } from "../city";
 import t from "../trip.module.css";
 import { TripNote } from "../TripNote";
+import { historyPage, TripPages } from "../TripPages";
 import TripFiles from "../TripFiles";
 
 const clock = (ts?: string) =>
@@ -29,7 +30,8 @@ const clock = (ts?: string) =>
 
 /** When the IFO should reach the hub: the landed step's road ETA, else the airport step's landing time. */
 function etaText(tr: IfoTrip): string {
-  if ((tr.stop_number ?? 1) > 1 || tr.checkins.arrived || tr.result || tr.cancel_at) return "—";
+  if (tr.checkins.arrived || tr.result || tr.cancel_at) return "—";
+  if (tr.inbound) return tr.inbound.hubEta ? `~${clock(tr.inbound.hubEta)}` : "—";
   if (tr.checkins.landed?.eta_at) return `~${clock(tr.checkins.landed.eta_at)}`;
   if (tr.checkins.airport?.eta_at) return `lands ~${clock(tr.checkins.airport.eta_at)}`;
   if (modeOf(tr) === "cab" && tr.checkins.left_hub?.eta_at) return `~${clock(tr.checkins.left_hub.eta_at)}`;
@@ -67,7 +69,6 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
   const all = mine.filter(
     (tr) => (!fIfo || tr.ifo_id === fIfo) && (!fCity || includesHub(tr.from_city, fCity) || includesHub(tr.to_city, fCity)) && (!fDate || tr.travel_date === fDate),
   );
-  const roles = new Map(await Promise.all([...all, ...ownReturns].map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
   const link = (q: Record<string, string>) => `/ifo-trips/arrivals?${new URLSearchParams(Object.entries({ city: fCity, ...q }).filter(([, v]) => v))}`;
   // Clicking an IFO's name shows every photo of their trips on that day.
   const gallery = showPhotos && fIfo && fDate ? all : [];
@@ -75,6 +76,11 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
   const onWay = all.filter((tr) => !tr.checkins.arrived && !tr.result);
   const toCheck = all.filter((tr) => tr.checkins.arrived && !tr.result);
   const done = all.filter((tr) => tr.result);
+  const history = historyPage(all, one(sp.page));
+  const pager = <TripPages page={history.page} pages={history.pages}
+    href={page => `${link({ifo: fIfo, date: fDate, page: String(page), photos: showPhotos ? "1" : ""})}#history`} />;
+  const visible = new Map([...history.rows, ...gallery, ...ownReturns, ...toCheck].map(tr => [tr.trip_id, tr]));
+  const roles = new Map(await Promise.all([...visible.values()].map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
   const ok = one(sp.ok);
   const error = one(sp.error);
 
@@ -264,7 +270,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
               {tr.checkins.arrived && (
                 <a href={tr.checkins.arrived.photo} target="_blank" rel="noreferrer">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img className={t.photo} src={tr.checkins.arrived.photo} alt="Photo at the hub" />
+                  <img className={t.photo} loading="lazy" decoding="async" src={tr.checkins.arrived.photo} alt="Photo at the hub" />
                 </a>
               )}
               <span className={styles.muted}>
@@ -288,7 +294,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                     <a href={p.url} target="_blank" rel="noreferrer">
                     <b>{isOtherKey(k) ? "Other items" : `${labelOf(k as TripItem)} (${tr.items[k as TripItem] ?? 0})`}</b>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img className={t.photo} src={p.url} alt="Item photo from the IFO" />
+                    <img className={t.photo} loading="lazy" decoding="async" src={p.url} alt="Item photo from the IFO" />
                     </a>
                     <PhotoLocationLink location={p.location} />
                     <PhotoReview id={tr.trip_id} slot={k} photo={p} url={p.url} role={roles.get(tr.trip_id)} canReject={canReject} />
@@ -329,7 +335,8 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
           </form>
         ))}
 
-        <div className={styles.card} style={{ marginTop: 12 }}>
+        <div id="history" className={styles.card} style={{ marginTop: 12 }}>
+          {pager}
           {all.length === 0 ? (
             <p className={styles.muted}>{mine.length ? "No trips match these filters." : "No IFO trips to this city yet."}</p>
           ) : (
@@ -347,13 +354,13 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
                   </tr>
                 </thead>
                 <tbody>
-                  {all.map((tr) => {
+                  {history.rows.map((tr) => {
                     const w = whereNow(tr);
                     const off = tr.result ? mismatches(tr.items, tr.received) : [];
                     return (
                       <tr key={`${tr.trip_id}:${tr.stop_key ?? ""}`}>
                         <td>
-                          <Link className={t.nameLink} href={`${link({ ifo: tr.ifo_id, date: tr.travel_date, photos: "1" })}#top`} title="See all photos of this IFO on this day">
+                          <Link prefetch={false} className={t.nameLink} href={`${link({ ifo: tr.ifo_id, date: tr.travel_date, photos: "1" })}#top`} title="See all photos of this IFO on this day">
                             {tr.ifo_name}
                           </Link>
                         </td>
@@ -395,6 +402,7 @@ export default async function ArrivalsPage({ searchParams }: { searchParams: Pro
               </table>
             </div>
           )}
+          {pager}
         </div>
       </main>
     </div>

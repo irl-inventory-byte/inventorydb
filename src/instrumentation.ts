@@ -19,6 +19,11 @@ export async function register() {
     const { expireTickets } = await import("./lib/qc-expiry");
     void expireTickets();
     setInterval(() => void expireTickets(), 60_000).unref();
+    if (process.env.DATABASE_URL && process.env.STORE === "supabase") {
+      const { foReminderTick } = await import("./lib/fo-reminders");
+      void foReminderTick();
+      setInterval(() => void foReminderTick(), 60_000).unref();
+    }
     const { slackTick } = await import("./lib/slack-attention");
     setInterval(() => void slackTick(), 60_000).unref();
     const { hardwareTick } = await import("./lib/hardware-alert");

@@ -364,7 +364,11 @@ export async function checkIn(fd: FormData) {
   const expected = next === 'arrived' ? pending?.key : next;
   if (!next || !photoStepsOf(trip).includes(next as PhotoStep) || step !== expected)
     return go("/ifo-trip", { error: "Do the steps in order. Refresh the page." });
-  const destination = next === 'arrived' ? pending!.city : stops[0].city;
+  // Resolve the route from the verified trip and ordered step, never from client-supplied cities.
+  const onward = next === "arrived" && pending?.departure ? pending : undefined;
+  const from = onward?.city ?? stops[0].fromCity;
+  const destination = onward ? onward.nextCity : next === "arrived" ? pending!.city : stops[0].city;
+  if (onward && !destination) return go("/ifo-trip", { error: "No next delivery hub. Refresh the trip." });
   const location = parsePhotoLocation(field(fd, "lat"), field(fd, "lng"));
   if (!location) return go("/ifo-trip", { error: "GPS coordinates are required. Allow location and retry." });
   const { lat, lng } = location;
@@ -393,20 +397,20 @@ export async function checkIn(fd: FormData) {
     c.eta_at = istTimestamp(new Date(now + m * 60_000));
   };
 
-  if (step === "left_hub") {
-    const hub = await hubPosition(trip.from_city);
+  if (step === "left_hub" || onward) {
+    const hub = await hubPosition(from);
     c.away = awayFrom(hub?.pos);
-    if (modeOf(trip) === "cab") {
-      // By cab: straight to the other city's hub.
+    if (onward || modeOf(trip) === "cab") {
+      // Cab trips and departures between deliveries go directly to the next hub.
       const to = await hubPosition(destination);
       await etaRoad(to?.pos, `${destination} hub`);
       if (to?.rough) c.note = `${destination} hub address not found; using the city centre.`;
     } else {
-      const ap = await airportPosition(trip.from_city);
-      await etaRoad(ap?.pos, `${ap?.code ?? trip.from_city} airport`);
+      const ap = await airportPosition(from);
+      await etaRoad(ap?.pos, `${ap?.code ?? from} airport`);
     }
   } else if (step === "airport") {
-    const [a, b] = await Promise.all([airportPosition(trip.from_city), airportPosition(destination)]);
+    const [a, b] = await Promise.all([airportPosition(from), airportPosition(destination)]);
     c.away = awayFrom(a?.pos);
     if (a && b) {
       const fly = flightMinutes(kmBetween(a.pos, b.pos));
@@ -424,8 +428,8 @@ export async function checkIn(fd: FormData) {
     const hub = await hubPosition(destination);
     c.away = awayFrom(hub?.pos);
   }
-  if (!c.eta_label && ((step === "left_hub" && (modeOf(trip) === "cab" ? destination : trip.from_city) === SHARED_CITY) ||
-      (step === "airport" && [trip.from_city, destination].includes(SHARED_CITY)) ||
+  if (!c.eta_label && ((step === "left_hub" && (modeOf(trip) === "cab" ? destination : from) === SHARED_CITY) ||
+      (step === "airport" && [from, destination].includes(SHARED_CITY)) ||
       (step === "landed" && destination === SHARED_CITY))) {
     c.note = "No single ETA is available for the combined Pune and Kolhapur route.";
   }

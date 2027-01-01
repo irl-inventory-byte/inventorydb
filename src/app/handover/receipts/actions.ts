@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/authz";
 import { getStore } from "@/lib/store";
 import { istTimestamp } from "@/lib/time";
+import { checkoutNote, receiptDetails } from "@/lib/receipt-accessories";
 
 // Only send the user back to the receipts page.
 function backUrl(formData: FormData, params: Record<string, string>) {
@@ -63,9 +64,14 @@ export async function updateReceiptNote(formData: FormData) {
     redirect(backUrl(formData, { error: `Receipt ${batchId} was not found.` }));
   }
 
-  const oldNote = events[0].note ?? "";
+  const oldNote = receiptDetails(events[0]).note;
   if (oldNote !== note) {
-    await store.upsert("events", events.map((e) => ({ ...e, note })));
+    await store.upsert("events", events.map((e) => ({
+      ...e,
+      note: e.action === "check_out" && e.status_after === "with_fo"
+        ? checkoutNote(note, Boolean(receiptDetails(e).accessories))
+        : note,
+    })));
     await logEdit(admin, batchId, "note", oldNote, note);
     refresh();
   }

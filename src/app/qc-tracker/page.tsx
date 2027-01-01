@@ -1,9 +1,10 @@
 import FlaggedOfficers from "./FlaggedOfficers";
+import { FO_STATUS, foReport } from "./fo-report";
 import visits from "./fo-visits.module.css";
 import ReturnHistory from "./ReturnHistory";
 import { BookingOfficer, SingleBooking } from "./BookingReview";
 import { bookingFo, cityOfHub, type BookingFo, type Location } from "./booking-roster";
-import { bookingCityKey } from "@/lib/booking-sheet";
+import { bookingCityKey, MAX_RIGS_PER_BOOKING } from "@/lib/booking-sheet";
 import CycleTimes from "./CycleTimes";
 import AnalyticsFilters from './AnalyticsFilters';
 import { ticketOverview } from './analytics-overview';
@@ -19,8 +20,9 @@ import { allocationSlots, needsReassignment, pendingSwaps, recoverPartialReturns
 import HeldAccessories from "./HeldAccessories";
 import { heldAccessories, type HeldAccessory } from "@/lib/qc-return";
 import RigActions from "./RigActions";
+import RigCountEdit from "./RigCountEdit";
 import ReassignRig from "./ReassignRig";
-import { allocationVersion, canReassign } from "@/lib/qc-cycle";
+import { allocationVersion, canReassign, canResizeBooking } from "@/lib/qc-cycle";
 import IcNumber from "./IcNumber";
 import { canReturnIssued, returnVersion, currentAllocations, autoCancelled, handoverConflict, handoverOwner } from "@/lib/qc-cycle";
 import FilterForm from "@/app/FilterForm";
@@ -50,7 +52,7 @@ import {
   SD_CARD_NOTE,
   stageOf,
   toLocalInput,
-  trackerStats, foAttendance,
+  trackerStats,
   CANCEL_REASONS,
   LATE_CLEARED_KEY,
   lateCounts,
@@ -134,15 +136,15 @@ function Chip({ b, now, byIm = false }: { b: QcBooking; now: number; byIm?: bool
 /** Each step with the time it happened ("—" not yet). Rig-less bookings skip QC. */
 function Steps({ b, byIm = false }: { b: QcBooking; byIm?: boolean }) {
   const qc = needsQc(b);
+  const team = byIm ? "IM" : "QC";
   const steps: [string, string, boolean][] = [
-    ["Booked", b.created_at, true],
-    [byIm ? "IM prepare" : "QC prepare", qc ? b.prep_at : "", qc ? !!b.prep_at : true],
-    ["Ready", qc ? b.ready_at : "", qc ? !!b.ready_at : true],
+    ["Token booked", b.created_at, true],
+    [`${team} start preparing`, qc ? b.prep_at : "", qc ? !!b.prep_at : true],
+    [`Rigs ready with ${team}`, qc ? b.ready_at : "", qc ? !!b.ready_at : true],
     ["FO reported", b.reported_at, !!b.reported_at],
-    ["Asset handover - start", b.hand_at, !!b.hand_at],
-    ["Asset issue", b.issued_at, !!b.issued_at],
-    ["Asset handover - complete", b.confirmed_at, !!b.confirmed_at],
-    ["Clear out", b.exit_at, !!b.exit_at],
+    ["Assets handover starts", b.hand_at, !!b.hand_at],
+    ["Assets handover complete", b.confirmed_at, !!b.confirmed_at],
+    ["FO clear out", b.exit_at, !!b.exit_at],
   ];
   return (
     <div className={s.steps}>
@@ -481,17 +483,8 @@ function GroupTable({ head, groups, now }: { head: string; groups: [string, QcBo
   );
 }
 
-const IST_HM = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
 const IST_DAY_HEAD = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const IST_CLOCK = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true });
-const FO_STATUS = [
-  ["", "All"], ["attended", "FOs who reported"], ["absent", "FOs who never reported"], ["reported", "Reported visits"],
-  ["repeat", "FOs with multiple visits"], ["punctual", "On time or early"],
-  ["grace", `Late by up to ${LATE_FO_GRACE_MIN} min`], ["late", `Late by over ${LATE_FO_GRACE_MIN} min`],
-  ["ontime", "On time incl. grace"], ["reason_missing", "Reason missing"],
-  ["reason_done", "Reason filled"], ["not", "Not reported"], ["exit", "FO clear out"],
-] as const;
-
 function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAdmin }: {
   rows: QcBooking[]; hubs: HubRow[]; hubName: Map<string, string>; now: number; sp: Record<string, string | string[] | undefined>; today: string;
   canComment: boolean; isAdmin: boolean;
@@ -516,50 +509,22 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
   const tTo = /^[0-9]{2}:[0-9]{2}$/.test(one(sp.tto) || "") ? one(sp.tto) : "";
   const status = one(sp.status) || "";
   const activePeriod = period || periods.find(p => p.start === from && to === today);
-  // Compare exact timestamps, not rounded minutes. The grace group is not a late violation.
-  const result = (b: QcBooking) => {
-    if (!b.reported_at) return t(b.report_at) > now ? "due" : "not";
-    if (isLateFo(b)) return "late";
-    return t(b.reported_at) > t(b.report_at) ? "grace" : "punctual";
-  };
   const opsNames = [...new Set(rows.map((b) => b.created_by_name).filter(Boolean))].sort((a, c) => a.localeCompare(c));
-  // FOs whose reporting time hasn't come yet are left out.
-  const inRange = filterBookings(rows, { from, to, hub, q })
-    .filter((b) => !b.cancel_at && result(b) !== "due")
-    .filter((b) => !ops || b.created_by_name === ops)
-    .filter((b) => {
-      const hm = IST_HM.format(new Date(t(b.report_at)));
-      return (!tFrom || hm >= tFrom) && (!tTo || hm <= tTo);
-    });
-  const count = (k: string) => inRange.filter((b) => result(b) === k).length;
-  const punctual = count("punctual");
-  const grace = count("grace");
-  const late = count("late");
-  const missed = count("not");
-  const reported = punctual + grace + late;
-  const attendance = foAttendance(inRange);
-  // Late or not reported: these need a reason from Ops.
-  const needsReason = (b: QcBooking) => result(b) === "late" || result(b) === "not";
-  const noReason = inRange.filter((b) => needsReason(b) && !b.late_comment).length;
-  const match = (b: QcBooking) =>
-    !status ? true
-    : status === "reported" || status === "attended" ? !!b.reported_at
-    : status === "absent" ? attendance.neverReported(b)
-    : status === "repeat" ? attendance.hasMultipleVisits(b)
-    : status === "ontime" ? result(b) === "punctual" || result(b) === "grace"
-    : status === "exit" ? !!b.exit_at
-    : status === "reason_missing" ? needsReason(b) && !b.late_comment
-    : status === "reason_done" ? needsReason(b) && !!b.late_comment
-    : result(b) === status;
-  const shown = inRange.filter(match).sort((a, b) => t(b.report_at) - t(a.report_at));
-  const shownFos = status ? attendance.count(shown) : attendance.total;
+  const filters = {hub, q, ops, tfrom:tFrom, tto:tTo};
+  const applied = {from, to, ...filters, status};
+  const download = "/api/qc-tracker/fo?" + new URLSearchParams(applied);
+  const { inRange, attendance, punctual, grace, late, missed, reported, noReason,
+    shown, shownFos, result, needsReason } = foReport(rows, applied, now);
+  const separateVisits = inRange.length !== attendance.total;
+  // With one visit per FO, both sets of filters point to the same people.
+  const activeTile = separateVisits ? status
+    : status === "reported" ? "attended" : status === "not" ? "absent" : status;
   const days = new Map<string, QcBooking[]>();
   for (const b of shown) {
     const d = istDay(t(b.report_at));
     days.set(d, [...(days.get(d) ?? []), b]);
   }
   const yesterday = istDay(now - 86_400_000);
-  const filters = {hub, q, ops, tfrom:tFrom, tto:tTo};
   const query = (params:Record<string,string>) => new URLSearchParams(Object.entries(params).filter(([,v]) => v)).toString();
   const range = {from,to,period:period?.id || ""};
   const keepQs = query({...range,...filters,status});
@@ -568,7 +533,7 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
     const qs = query({view:"fo",...range,...filters,status:st});
     const pct = base ? Math.round(n * 10000 / base) / 100 : 0;
     return (
-      <Link href={`/qc-tracker?${qs}`} className={`${s.bigStat} ${visits.metric}`} style={{ textDecoration: "none", color: "inherit", outline: status === st && st ? `2px solid ${color}` : undefined }}>
+      <Link href={`/qc-tracker?${qs}`} className={`${s.bigStat} ${visits.metric}`} style={{ textDecoration: "none", color: "inherit", outline: activeTile === st && st ? `2px solid ${color}` : undefined }}>
         <b style={{ color }}>{n}</b><span>{label}</span>
         <small><strong style={{color}}>{pct}%</strong> {unit}</small>
       </Link>
@@ -614,6 +579,8 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
         <div className={s.row}>
           <button className={s.btn} type="submit">Show</button>
           <Link href="/qc-tracker?view=fo" className={`${s.btn} ${s.ghost}`}>Reset</Link>
+          <DownloadExcel key={download} href={download} label="Download Excel"
+            style={{ padding: "8px 12px", border: "1px solid var(--btn-bg)", borderRadius: 8 }} />
         </div>
       </FilterForm>
       <div className={visits.breakdown}>
@@ -627,11 +594,16 @@ function FoAnalyticsView({ rows, hubs, hubName, now, sp, today, canComment, isAd
           <Link href={`/qc-tracker?${query({view:"fo",...range,...filters,status:"repeat"})}#fo-visits`}>View repeat visits</Link>
         </div>
       )}
-      <div className={visits.breakdown}>
-        {tile(inRange.length, "Total visits", "var(--link-text)", "", inRange.length, "of visits")}
-        {tile(reported, "Reported (visits)", "var(--ok-text)", "reported", inRange.length, "of visits")}
-        {tile(missed, "Not reported (visits)", "var(--error-text)", "not", inRange.length, "of visits")}
-      </div>
+      {separateVisits && (
+        <details className={s.disclosure}>
+          <summary>Visit totals</summary>
+          <div className={visits.breakdown}>
+            {tile(inRange.length, "Total visits", "var(--link-text)", "", inRange.length, "of visits")}
+            {tile(reported, "Reported (visits)", "var(--ok-text)", "reported", inRange.length, "of visits")}
+            {tile(missed, "Not reported (visits)", "var(--error-text)", "not", inRange.length, "of visits")}
+          </div>
+        </details>
+      )}
       <h2>Reported visits · Arrival breakdown ({reported})</h2>
       <div className={visits.breakdown}>
         {tile(punctual, "On time or early", "var(--ok-text)", "punctual", reported, "of reported visits")}
@@ -939,6 +911,8 @@ async function OpsView({ admin, canBook, rows, hubs, people, hubName, now, today
       </p>}
       {[...active, ...finished].map((b, idx) => {
         const canChange = canBook && isOpen(b) && !b.reported_at;
+        const preparing = preparationStarted(b) || needsReassignment(b);
+        const canResize = canBook && (b.reported_at || preparing) && canResizeBooking(b);
         return (
           <Fragment key={b.booking_id}>
           {idx === active.length && <h2 className={`${s.ticketBand} ${s.completed}`}>Tickets completed ({finished.length})</h2>}
@@ -967,9 +941,12 @@ async function OpsView({ admin, canBook, rows, hubs, people, hubName, now, today
             {canBook && b.cancel_reason && <p className={`${s.muted} ${s.small}`}>Cancelled by {b.cancel_by}: {b.cancel_reason}</p>}
             {canBook && b.edit_reason && !b.cancel_at && <p className={`${s.muted} ${s.small}`}>Last change: {b.edit_reason}</p>}
             {admin && <AdminCancel b={b} from="ops" />}
-            {canChange && (
+            {(canChange || canResize) && (
               <div className={s.row} style={{ alignItems: "flex-start" }}>
-                {(admin || !preparationStarted(b)) && <details className={s.disclosure}>
+                {canResize && <RigCountEdit key={allocationVersion(b)} booking={b.booking_id}
+                  version={allocationVersion(b)} count={Number(b.rigs)} reserved={rigList(b)}
+                  team="ops" min={1} max={MAX_RIGS_PER_BOOKING} />}
+                {canChange && (admin || !preparing) && <details className={s.disclosure}>
                   <summary>Edit</summary>
                   <form action={editBooking} className={s.card} style={{ marginTop: 8 }}>
                     <input type="hidden" name="id" value={b.booking_id} />
@@ -992,7 +969,7 @@ async function OpsView({ admin, canBook, rows, hubs, people, hubName, now, today
                     </div>
                   </form>
                 </details>}
-                {!admin && <details className={s.disclosure}>
+                {canChange && !admin && <details className={s.disclosure}>
                   <summary style={{ color: "var(--error-text)" }}>Cancel booking</summary>
                   <form action={cancelBooking} className={s.row} style={{ marginTop: 8 }}>
                     <input type="hidden" name="id" value={b.booking_id} />
@@ -1173,6 +1150,7 @@ function TicketDetails({ b, team, hub, prepares = true, children }: {
     {replacementNeeded(b) && <span className={s.alert}>Replacement needed · {rigs.length}/{b.rigs} rigs reserved</span>}
     {locked && <span className={s.small}>Replacement handover in progress.</span>}
     {showSlots || (rigs.length && (reassign || allowReturn)) ? <RigActions key={version} rigs={rigs} team={team} booking={b.booking_id}
+      bookedCount={team === "qc" && prepares && canResizeBooking(b) ? Number(b.rigs) : undefined}
       slots={showSlots ? slots.map(({id,returned,next,team}) => ({id,returned,next,team})) : undefined}
       swapVersion={showSlots && !locked && prepares && (!b.ready_at || b.issued_at) ? swapVersion(b) : undefined}
       batch={b.issue_batch || ""} version={version} reassign={reassign && !showSlots} allowReturn={allowReturn && !locked && !!rigs.length} fo={b.fo_name} hub={hub} />
@@ -1434,7 +1412,9 @@ async function QcView({ admin, all, hubs, hubName, now, today, sp, byReport }: {
           <div key={b.booking_id} className={qcCard(b)}>
             {b.reported_at && <p className={s.alert}>FO reported — make rigs ready · {time(b.reported_at)}</p>}
             {head(b, idx)}
-            {individual && <div id={`reassign-${b.booking_id}`} data-individual="" className={s.rigCaption}>Select Reassign beside a pulled-back rig.</div>}
+            {individual && <div id={`reassign-${b.booking_id}`} data-individual="" className={s.rigCaption}>
+              Select Reassign beside a pulled-back rig.{canResizeBooking(b) && Number(b.rigs) > 1 && " If fewer rigs are needed, reduce the count instead."}
+            </div>}
             {reassign && !individual && <div className={s.rigActions} id={`reassign-${b.booking_id}`}>
               <strong className={s.rigCaption}>All rigs returned · Replacement needed</strong>
               {preparation}

@@ -71,7 +71,7 @@ const form=fields=>{const f=new FormData();for(const [k,v] of Object.entries(fie
   assert.deepEqual(deliveries(left).map(t=>hubPhotos(t).map(p=>p.slot)),[['stop_1','depart_1'],[]]);
   actor=desk;assert.equal(await verifyPhoto(id,'depart_1','/photo-2','owner'),'');
   actor=ifo;await assert.rejects(shot('arrived'),/ok=Saved/);
-  assert.deepEqual(locations,['Pune','Pune','Jaipur']);
+  assert.deepEqual(locations,['Pune','Pune','Jaipur','Jaipur']);
   actor=im;people[1].hub='Jaipur';
   await assert.rejects(confirm('arrived',{n_sd_cards:6,n_rigs:1}),/ok=/);
   const done=await read();assert.equal(done.result,'short');assert.deepEqual(done.received,{rigs:3,sd_cards:6});

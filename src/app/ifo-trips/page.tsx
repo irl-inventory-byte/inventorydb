@@ -28,7 +28,9 @@ import styles from "../dashboard/dashboard.module.css";
 import { Chip } from "../demo-rigs/chips";
 import { addReturn, cancelTrip, createTrip, editTrip } from "./actions";
 import { TripNote, TripNoteField } from "./TripNote";
+import { historyPage, TripPages } from "./TripPages";
 import TripFiles from "./TripFiles";
+import ArrivalTime from "./ArrivalTime";
 import WhenInputs from "./WhenInputs";
 import ReturnMode from "./ReturnMode";
 import { SHARED_CITY } from "@/lib/ifo-cities";
@@ -45,8 +47,15 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
   if (!canAccessIfoRecords(user)) redirect("/?denied=1");
   const manage = canManageIfoTrips(user) && !user.viewOnly;
   const sp = await searchParams;
-  const [people, cities, trips, forTurns] = await Promise.all([getStore().list("people"), hubCities(), listTrips(), activeTripsForTurns()]);
-  const roles = new Map(await Promise.all(trips.map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
+  const [people, cities, trips, forTurns] = await Promise.all([getStore().list("people"), hubCities(), listTrips(), manage ? activeTripsForTurns() : []]);
+  const history = historyPage(trips, one(sp.page));
+  const pager = <TripPages page={history.page} pages={history.pages} href={page => {
+    const query = new URLSearchParams({page: String(page)});
+    if (one(sp.ifo)) query.set("ifo", one(sp.ifo));
+    if (one(sp.edit)) query.set("edit", one(sp.edit));
+    return `/ifo-trips?${query}#trips`;
+  }} />;
+  const roles = new Map(await Promise.all(history.rows.map(async tr => [tr.trip_id, await reviewRole(user, tr)] as const)));
   const ifos = people.filter((p) => p.role === "ifo" && p.active !== "false").sort((a, b) => a.name.localeCompare(b.name));
   const now = istTimestamp();
   const turns = ifoTurns(ifos, forTurns, Date.parse(now));
@@ -55,6 +64,8 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
   const going = edit?.return_of ? trips.find((tr) => tr.trip_id === edit.return_of) : undefined;
   const picked = edit?.ifo_id ?? one(sp.ifo);
   const pickedId = ifos.some((p) => p.person_id === picked) ? picked! : "";
+  const departure = edit?.from_city ?? "";
+  const destination = edit?.stops?.[0]?.city ?? edit?.to_city ?? "";
   const today = now.slice(0, 10);
   // Going trips that already have a (not cancelled) return: no "Add return" button.
   const withReturn = new Set(trips.filter((x) => x.return_of && !x.cancel_at).map((x) => x.return_of));
@@ -70,7 +81,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
         <h1>IFO trips</h1>
         <p className={styles.muted}>
           {manage ? "Create a trip and enter the items the IFO carries." : "Review photos and edit trips before they start."}{" "}
-          <Link href="/ifo-trips/arrivals">Open IFO arrivals</Link>
+          <Link prefetch={false} href="/ifo-trips/arrivals">Open IFO arrivals</Link>
         </p>
         {ok && <p className={t.msgOk}>{ok}</p>}
         {error && <p className={t.msgErr}>{error}</p>}
@@ -118,7 +129,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                         )}
                       </td>
                       <td>
-                        <Link className={t.light} href={`/ifo-trips?ifo=${encodeURIComponent(x.ifo_id)}#create`}>
+                        <Link prefetch={false} className={t.light} href={`/ifo-trips?ifo=${encodeURIComponent(x.ifo_id)}#create`}>
                           Pick
                         </Link>
                       </td>
@@ -157,7 +168,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
             <label className={t.label}>
               From (hub city)
               {edit?.return_of && <input type="hidden" name="from" value={edit.from_city} />}
-              <select disabled={!!edit?.return_of} className={t.input} name="from" required defaultValue={edit?.from_city ?? cities.find((c) => /bang|beng/i.test(c)) ?? ""}>
+              <select disabled={!!edit?.return_of} className={t.input} name="from" required defaultValue={cities.includes(departure) ? departure : ""}>
                 <option value="" disabled>
                   Pick a city
                 </option>
@@ -169,7 +180,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
             <label className={t.label}>
               {edit?.return_of ? "Going to (city)" : "First delivery hub"}
               {edit?.return_of && <input type="hidden" name="to" value={edit.to_city} />}
-              <select disabled={!!edit?.return_of} className={t.input} name="to" required defaultValue={edit?.stops?.[0]?.city ?? edit?.to_city ?? ""}>
+              <select disabled={!!edit?.return_of} className={t.input} name="to" required defaultValue={cities.includes(destination) ? destination : ""}>
                 <option value="" disabled>
                   Pick a city
                 </option>
@@ -213,7 +224,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
           <TripNoteField value={edit?.trip_note} />
           {!edit && <div className={t.returnBox}>
             <label className={t.returnTick}>
-              <input type="checkbox" name="ret" /> Add the return trip (back to the starting city, usually Bangalore)
+              <input type="checkbox" name="ret" /> Add the return trip (back to the starting hub)
             </label>
             <p className={styles.muted}>Return ticket not booked yet? Leave this unticked and use &ldquo;Add return&rdquo; on the trip in the list below later.</p>
             <p className={styles.muted}>Same steps as going: item photos, receipt, check-ins; the IM of the starting city counts the items.</p>
@@ -255,17 +266,19 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
         <a href="/api/ifo-trips" download className={t.light} style={{display:"inline-block",marginTop:8}}>Download Excel</a>
         <div className={styles.card} style={{ marginTop: 8 }}>
           <p className={styles.muted}>You can edit a trip until the first photo, receipt or check-in.</p>
+          {pager}
           {trips.length === 0 ? (
             <p className={styles.muted}>No trips yet.</p>
           ) : (
             <div className={styles.tableScroll}>
-              <table className={styles.table}>
+              <table className={`${styles.table} ${t.tripList}`}>
                 <thead>
                   <tr>
                     <th scope="col">IFO</th>
                     <th scope="col">Route</th>
                     <th scope="col">Date</th>
-                    <th scope="col">Timing</th>
+                    <th scope="col">Departure</th>
+                    <th scope="col">Arrival (IST)</th>
                     <th scope="col">By</th>
                     <th scope="col" className={styles.num}>Items</th>
                     <th scope="col">Where now</th>
@@ -274,7 +287,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                   </tr>
                 </thead>
                 <tbody>
-                  {trips.map((tr) => {
+                  {history.rows.map((tr) => {
                     const w = whereNow(tr);
                     return (
                       <tr key={tr.trip_id}>
@@ -289,21 +302,22 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
                           {tr.return_of && <span className={styles.muted}> · return</span>}
                           <TripNote note={tr.trip_note} />
                         </td>
-                        <td>{tr.travel_date}</td>
-                        <td>{timeText(tr.travel_time) || "—"}</td>
+                        <td className={t.travelDay}>{tr.travel_date}</td>
+                        <td data-label="Departure">{timeText(tr.travel_time) || "—"}</td>
+                        <td data-label="Arrival (IST)"><ArrivalTime trip={tr} /></td>
                         <td>{MODE_LABEL[modeOf(tr)]}</td>
-                        <td className={styles.num}>{totalOf(tr.items)}</td>
+                        <td className={styles.num} data-label="Items">{totalOf(tr.items)}</td>
                         <td>
                           <Chip tone={w.tone}>{w.text}</Chip>
                           <TripFiles tr={tr} role={roles.get(tr.trip_id)} canReject={canReject} />
                         </td>
-                        <td>
+                        <td data-label="Created">
                           {formatIst(tr.created_at)}
                           <span className={styles.muted}> · {tr.created_by}</span>
                         </td>
                         <td>
                           {canEditTrip(tr) && (
-                            <Link prefetch={false} href={`/ifo-trips?edit=${encodeURIComponent(tr.trip_id)}#create`}
+                            <Link prefetch={false} href={`/ifo-trips?edit=${encodeURIComponent(tr.trip_id)}&page=${history.page}#create`}
                               className={t.light} style={{ display: "inline-block", marginBottom: 6 }}
                               aria-label={`Edit trip for ${tr.ifo_name} on ${tr.travel_date}`}>Edit</Link>
                           )}
@@ -361,6 +375,7 @@ export default async function IfoTripsPage({ searchParams }: { searchParams: Pro
               </table>
             </div>
           )}
+          {pager}
         </div>
       </main>
     </div>

@@ -1,10 +1,15 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
-import { matchesOrigin, routes, type Staff, type Cycle, type Handoff } from "./model";
-import { dispatchLabels } from "./actions";
+import type { CSSProperties, FormEvent, ReactNode } from "react";
+import { canReviewLabel, hasOfficer, labelField, matchesOrigin, routes, type Staff, type Cycle, type Handoff } from "./model";
+import { LabelValidity } from "./LabelValidity";
+import { CheckoutFields, emptyCheckout } from "./CheckoutFields";
+import { RigStatus } from "./RigStatus";
+import { dispatchLabels, lookupRigStickers } from "./actions";
+import type { Officer, RigSticker } from "./model";
 import { LabelArtwork } from "./LabelArtwork";
-import { printLayout, printRun, stickerStyles } from "./print";
+import { ThermalSettings, useThermalSettings } from "./ThermalSettings";
+import { feedSticker, printLayout, printRun, saveThermalImage, stickerStyles, thermalSetup } from "./print";
 import Link from "next/link";
 import "./labels.css";
 import { elapsed, receiptDetails, type ReceiptRow } from "./receipts";
@@ -40,6 +45,35 @@ function Printer({ size }: { size: number }) {
     </svg>
   );
 }
+function FeedButton({ setup, disabled }: { setup: LabelSetup; disabled?: boolean }) {
+  const { width, pageHeight } = printLayout(setup);
+  const [feeding, setFeeding] = useState(false);
+  return (
+    <button
+      className="qh-btn qh-feed"
+      type="button"
+      disabled={disabled || feeding}
+      title={`Print one blank sticker · ${width} × ${pageHeight} mm paper`}
+      onClick={async () => {
+        setFeeding(true);
+        try {
+          if (await feedSticker(setup) === "downloaded")
+            window.alert("Open the blank PDF and print one copy at actual size.");
+        } catch {
+          window.alert("Could not print a blank sticker. Use the printer’s Feed button.");
+        } finally {
+          setFeeding(false);
+        }
+      }}
+    >
+      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 10v10h16V10M12 15V3m-5 5 5-5 5 5M8 17h8" />
+      </svg>
+      {feeding ? "Preparing…" : "Feed 1 Sticker"}
+    </button>
+  );
+}
 type Mode = "single" | "bulk";
 type Roll = "gap" | "continuous" | "mark";
 
@@ -48,6 +82,9 @@ interface LabelSetup {
   h: number;
   gap: number;
   left: number;
+  top?: number;
+  scale?: number;
+  raised?: boolean;
   feed: string;
   roll: Roll;
   text: string;
@@ -96,7 +133,7 @@ const CYCLES: CycleInfo[] = [
     badge: "QC CHECKOUT",
     tab: "QC Checkout",
     heading: "QC → IM checkout",
-    help: "Rig passed QC and goes back to IM.",
+    help: "Select an FO or IFO and enter the checkout location for the sticker.",
     prefix: "QC",
     nameLabel: "QC name",
     cityLabel: "Location (destination city)",
@@ -215,14 +252,25 @@ function Badge({ cycle, mono = false }: { cycle: Cycle; mono?: boolean }) {
   );
 }
 
+function labelName(item: Pick<Handoff, "cycle" | "name">) {
+  return hasOfficer(item) ? item.name : `${CYCLE[item.cycle].prefix} - ${item.name || "Name"}`;
+}
+
+type ArtworkItem = Pick<Handoff, "ic" | "cycle" | "name" | "city" | "remark" | "at"> & {
+  currentRig?: RigSticker;
+};
+type PrintItem = ArtworkItem & Pick<Handoff, "id" | "copies">;
+
 function Sticker({
   item,
   setup,
+  thermal,
   maxW = 352,
   maxH = 210,
 }: {
-  item: Pick<Handoff, "ic" | "cycle" | "name" | "city" | "remark" | "at">;
+  item: ArtworkItem;
   setup: LabelSetup;
+  thermal: boolean;
   maxW?: number;
   maxH?: number;
 }) {
@@ -230,12 +278,14 @@ function Sticker({
   const {gap:gapMm,roll}=setup;
   const scale = Math.min(maxW / width, maxH / pitch);
   const info = CYCLE[item.cycle];
+  const rig = item.currentRig;
   return (
-    <div className="qh-roll" style={{ width: width * scale }}>
-      <LabelArtwork setup={setup} ic={`IC-${item.ic || "___"}`} cycle={item.cycle}
-        badge={info.badge} sender={`${info.prefix} - ${item.name || "Name"}`}
-        city={item.city || "Location"} reason={item.cycle === "qc-hw" ? item.remark : ""} stamp={ist(item.at)} />
-      {gapMm > 0 && (
+    <div className={`qh-roll${thermal ? " qh-thermal-strip" : ""}`}
+      style={{ width: width * scale, "--roll-gap": `${100 * gapMm / width}%` } as CSSProperties}>
+      <LabelArtwork setup={setup} thermal={thermal} ic={`IC-${item.ic || "___"}`} cycle={rig?.colorCycle ?? item.cycle}
+        badge={item.ic === "TEST" ? "TEST ONLY" : rig?.badge ?? info.badge} sender={rig && !item.name ? rig.status : labelName(item)}
+        city={item.city || "Location"} reason={item.cycle === "qc-hw" && (!rig || rig.badge === "QC FAIL") ? item.remark : ""} stamp={ist(item.at)} />
+      {!thermal && gapMm > 0 && (
         <div className="qh-gap" style={{ aspectRatio: `${width} / ${gapMm}` }}>
           {gapMm * scale >= 11 && (
             <span>
@@ -335,6 +385,7 @@ function Options({readOnly,children}:{readOnly:boolean;children:ReactNode}) {
 export function LabelStation({
   initial,
   staff,
+  officers,
   role,
   readOnly,
   person,
@@ -344,6 +395,7 @@ export function LabelStation({
 }: {
   initial: ReceiptRow[];
   staff: Staff[];
+  officers: Officer[];
   role: string;
   readOnly: boolean;
   person: string;
@@ -352,6 +404,11 @@ export function LabelStation({
   stamp: number;
 }) {
   const [saved, setRows] = useState<Handoff[]>([]);
+  const [reviews, setReviews] = useState(new Map<string, { value: boolean; stamp: number }>());
+  function validity(row: Handoff) {
+    const local = reviews.get(row.id);
+    return local?.stamp === stamp ? local.value : row.isValid ?? null;
+  }
   const rows = useMemo<ReceiptRow[]>(() => {
     const ids = new Set(initial.map((r) => r.id));
     return [...saved.filter((r) => !ids.has(r.id)), ...initial].slice(0, 5000);
@@ -362,11 +419,15 @@ export function LabelStation({
     CYCLES.find((c) => allowed(c.id))?.id || "im-qc",
   );
   const [actor, setActor] = useState(person);
+  const [checkout, setCheckout] = useState(emptyCheckout);
+  const toIM = cycle === "qc-im";
+  const locations = useMemo(() => [...new Set(hubs.map(h => h.city).filter(Boolean))].sort(), [hubs]);
   const [recipient, setRecipient] = useState("");
   const [origin, setOrigin] = useState(
     staff.find((p) => p.id === person)?.hub || "",
   );
   const [busy, setBusy] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
   const [failure, setFailure] = useState("");
   const [sending, receiving] = routes[cycle];
   const eligible = staff.filter(
@@ -399,17 +460,13 @@ export function LabelStation({
   const [reason, setReason] = useState("");
   const [copies, setCopies] = useState(1);
   const [tried, setTried] = useState(false);
-  const [setup, setSetup] = useState<LabelSetup>({
-    w: 50,
-    h: 25,
-    gap: 3,
-    left: 0,
-    feed: "0",
-    roll: "gap",
-    text: "auto",
-    mono: true,
-  });
+  const [thermal, setThermal] = useState(true);
+  const [customSetup, setSetup] = useState<LabelSetup>(thermalSetup);
+  const [toast, setToast] = useState("");
+  const calibration = useThermalSettings(setToast);
+  const setup = thermal ? calibration.setup : customSetup;
   const [lockGap, setLockGap] = useState(true);
+  const [printing, setPrinting] = useState(false);
   const [page, setPage] = useState(0);
   const [result, setResult] = useState<Handoff[] | null>(null);
   const [tab, setTab] = useState<Cycle | "all">("all");
@@ -418,11 +475,10 @@ export function LabelStation({
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [labels, setLabels] = useState<{
     title: string;
-    items: Handoff[];
+    items: PrintItem[];
     reprint: boolean;
   } | null>(null);
   const [trace, setTrace] = useState<string | null>(null);
-  const [toast, setToast] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const icRef = useRef<HTMLInputElement>(null);
   const bulkRef = useRef<HTMLTextAreaElement>(null);
@@ -448,6 +504,7 @@ export function LabelStation({
 
   const parsed = useMemo(() => parseBulk(bulk), [bulk]);
   const entered = mode === "single" ? (ic ? [ic] : []) : parsed.ics;
+  const statusNumbers = entered.join(",");
   const blocked = entered.filter((x) => latest.get(x)?.cycle === cycle);
   const ready = entered; // Inventory, not historical labels, determines current custody.
   const unusual = ready.filter((x) => {
@@ -474,7 +531,10 @@ export function LabelStation({
             : mode === "bulk" && parsed.over
               ? `Keep each run to ${BULK_LIMIT} rigs or fewer.`
               : "",
-    name: name.trim() ? "" : `Enter the ${info.nameLabel}.`,
+    officer: toIM && !officers.some(p => p.id === checkout.personId && p.name === checkout.name && p.role === checkout.role.toLowerCase())
+      ? `Select an active ${checkout.role}.` : "",
+    location: toIM && !labelField(checkout.location) ? "Enter a checkout location." : "",
+    name: name.trim() ? "" : `Choose the ${info.nameLabel}.`,
     city: city.trim() ? "" : "Enter a location.",
     reason: cycle !== "qc-hw" || reason ? "" : "Choose why this rig failed.",
     remark:
@@ -491,8 +551,8 @@ export function LabelStation({
   const previewItem = {
     ic: previewIc,
     cycle,
-    name: name.trim(),
-    city: city.trim(),
+    name: toIM ? `${checkout.role} - ${checkout.name.trim() || "Name"}` : name.trim(),
+    city: toIM ? checkout.location.trim() : city.trim(),
     remark: finalRemark,
     at: now,
   };
@@ -502,6 +562,7 @@ export function LabelStation({
 
   function chooseCycle(next: Cycle) {
     setCycle(next);
+    setCheckout(emptyCheckout);
     setRecipient("");
     setActor(person);
     setOrigin(staff.find((p) => p.id === person)?.hub || "");
@@ -535,12 +596,59 @@ export function LabelStation({
         behavior: smooth ? "smooth" : "auto",
         block: "start",
       });
-      document.getElementById("qh-name")?.focus({ preventScroll: true });
+      document.getElementById(next === "qc-im" ? "qh-officer" : "qh-name")?.focus({ preventScroll: true });
     }, 60);
+  }
+
+  async function printOnly() {
+    if (submitting.current || readOnly) return;
+    setFailure("");
+    setResult(null);
+    setTried(false);
+    if (errors.ic) {
+      setFailure(errors.ic);
+      document.getElementById("qh-ic")?.focus();
+      return;
+    }
+    const withOfficer = toIM && !!(checkout.name.trim() || checkout.location.trim());
+    if (withOfficer && (errors.officer || errors.location)) {
+      setFailure(`${errors.officer || errors.location} Or clear both fields for a status-only sticker.`);
+      document.getElementById(errors.officer ? "qh-officer" : "qh-location")?.focus();
+      return;
+    }
+    submitting.current = true;
+    setLookingUp(true);
+    try {
+      const response = await lookupRigStickers(entered);
+      if ("error" in response) {
+        setFailure(response.error);
+        return;
+      }
+      setLabels({
+        title: "Print only · No inventory change",
+        reprint: false,
+        items: response.stickers.map(rig => ({
+          ...previewItem,
+          id: `print-${rig.ic}`,
+          ic: rig.ic,
+          name: withOfficer ? previewItem.name : toIM ? "" : name.trim(),
+          city: withOfficer ? previewItem.city : rig.city,
+          currentRig: rig,
+          copies,
+          at: response.at,
+        })),
+      });
+    } catch {
+      setFailure("Unable to check the rigs. Please retry.");
+    } finally {
+      submitting.current = false;
+      setLookingUp(false);
+    }
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (submitting.current) return;
     setTried(true);
     const bad = (Object.keys(errors) as (keyof typeof errors)[]).find(
       (k) => errors[k],
@@ -557,7 +665,7 @@ export function LabelStation({
     }
     if (
       !window.confirm(
-        `${info.verb}: ${ready.length} rig(s) to ${receivers.find((p) => p.id === recipient)?.name} at Bangalore? This records an inventory movement even if printing is cancelled.`,
+        `${info.verb}: ${ready.length} rig(s) to ${receivers.find((p) => p.id === recipient)?.name} at Bangalore?${toIM ? `\nLabel: ${previewItem.name} · ${previewItem.city}` : ""}\nThis records an inventory movement even if printing is cancelled.`,
       )
     )
       return;
@@ -570,6 +678,7 @@ export function LabelStation({
         cycle,
         ids: ready,
         sender: actor,
+        checkout: toIM ? checkout : undefined,
         recipient,
         hub,
         remark: finalRemark,
@@ -591,6 +700,7 @@ export function LabelStation({
       setTried(false);
       setIc("");
       setBulk("");
+      setCheckout(emptyCheckout);
       setRemark("");
       setReason("");
       setPage(0);
@@ -615,7 +725,7 @@ export function LabelStation({
     (r) =>
       (tab === "all" || r.cycle === tab) &&
       (!q ||
-        `ic-${r.ic} ${CYCLE[r.cycle].prefix} - ${r.name} ${r.recipient} ${r.city} ${r.remark} ${CYCLE[r.cycle].badge}`
+        `ic-${r.ic} ${labelName(r)} ${r.recipient} ${r.city} ${r.remark} ${CYCLE[r.cycle].badge} ${r.sentBy || ""}`
           .toLowerCase()
           .includes(q)),
   );
@@ -640,7 +750,37 @@ export function LabelStation({
     ([a, b]) =>
       Math.max(setup.w, setup.h) === a && Math.min(setup.w, setup.h) === b,
   );
-  const {width:feedWidth, pitch}=printLayout(setup);
+  const {width:feedWidth, pitch, pageHeight}=printLayout(setup);
+  const paper = `${feedWidth} × ${pageHeight} mm`;
+  const gapHint = setup.roll === "continuous"
+    ? `Continuous roll: the ${setup.gap} mm gap is included in the page.`
+    : `Set the printer to ${setup.roll === "mark" ? "black mark" : "gap"} sensing. Do not add the ${setup.gap} mm gap to the paper height.`;
+  function testRoll(count: number) {
+    setLabels({
+      title: "Test print · No inventory change",
+      reprint: false,
+      items: Array.from({length: count}, (_, i) => ({
+        id: `test-${i}`, ic: "TEST", name: thermal ? paper : "TEST",
+        city: count === 1 ? "Alignment only" : `Sticker ${i + 1} of ${count}`,
+        cycle, remark: "", at: now, copies: thermal ? 1 : 2,
+      })),
+    });
+  }
+  async function outputLabels(download: boolean, onlyIndex?: number) {
+    if (printing || !labels) return;
+    setPrinting(true);
+    try {
+      const mode = await printRun(setup, labels.items.map(i => labels.reprint ? 1 : i.copies), download, thermal, onlyIndex);
+      if (!download && mode === "downloaded")
+        window.alert("Open the downloaded PDF and print at actual size (100%).");
+    } catch {
+      window.alert(download
+        ? "Could not prepare the PDF. Check your connection and try again."
+        : "Could not open the print dialog. Choose Download PDF and print at actual size.");
+    } finally {
+      setPrinting(false);
+    }
+  }
   const snapshot = Math.max(stamp, saved[0]?.at || 0);
   const traceRows = trace ? rows.filter((r) => r.ic === trace).map(r => receiptDetails(r, snapshot)) : [];
   const tracker = <ReceiptTracker rows={rows} stamp={snapshot} trace={setTrace} autoRefresh={readOnly} />;
@@ -699,7 +839,7 @@ export function LabelStation({
                 <input
                   type="radio"
                   name="cycle"
-                  disabled={busy || !allowed(c.id)}
+                  disabled={busy || lookingUp || !allowed(c.id)}
                   checked={cycle === c.id}
                   onChange={() => {
                     chooseCycle(c.id);
@@ -772,6 +912,7 @@ export function LabelStation({
                       onChange={(e) => {
                         setIc(e.target.value.trim().replace(/^IC-/i, ""));
                         setResult(null);
+                        setFailure("");
                       }}
                     />
                     <kbd>Enter to confirm</kbd>
@@ -790,6 +931,7 @@ export function LabelStation({
                       aria-describedby="qh-ic-note"
                       onChange={(e) => {
                         setBulk(e.target.value);
+                        setFailure("");
                         setPage(0);
                         setResult(null);
                       }}
@@ -800,6 +942,7 @@ export function LabelStation({
                   </>
                 )}
                 <div id="qh-ic-note" className="qh-notes">
+                  {!errors.ic && <RigStatus key={statusNumbers} numbers={statusNumbers} />}
                   {icError && <p className="err">{icError}</p>}
                   {mode === "bulk" && parsed.duplicates.length > 0 && (
                     <p className="warn">
@@ -851,7 +994,7 @@ export function LabelStation({
                   )}
                   {last && (
                     <p className="last">
-                      <span>Last status</span>
+                      <span>Last label</span>
                       <Badge cycle={last.cycle} />
                       <span>{elapsed(now - last.at)} ago</span>
                       <button
@@ -866,6 +1009,20 @@ export function LabelStation({
                 </div>
               </div>
 
+              {toIM && (
+                <CheckoutFields
+                  value={checkout}
+                  officers={officers}
+                  locations={locations}
+                  nameError={tried ? errors.officer : ""}
+                  locationError={tried ? errors.location : ""}
+                  onChange={(next) => {
+                    setCheckout(next);
+                    setResult(null);
+                    setFailure("");
+                  }}
+                />
+              )}
               <div className="qh-two">
                 <div className="qh-field">
                   <label htmlFor="qh-name">
@@ -903,7 +1060,7 @@ export function LabelStation({
                     </p>
                   ) : tried && errors.name && <p className="err">{errors.name}</p>}
                 </div>
-                <div className="qh-field">
+                {!toIM && <div className="qh-field">
                   <label htmlFor="qh-city">
                     {info.cityLabel} <i>*</i>
                   </label>
@@ -921,10 +1078,9 @@ export function LabelStation({
                     ))}
                   </select>
                   {tried && errors.city && <p className="err">{errors.city}</p>}
-                </div>
-              </div>
+                </div>}
 
-              <div className="qh-field">
+              <div className="qh-field" style={toIM ? undefined : { gridColumn: "1 / -1" }}>
                 <label htmlFor="receiver">
                   Send to {info.to} · Bangalore *
                 </label>
@@ -942,6 +1098,8 @@ export function LabelStation({
                   ))}
                 </select>
               </div>
+              </div>
+              {toIM && !city && <p className="err">A Bangalore hub is required for the IM handoff.</p>}
               {sending === "qc" && (
                 <p>
                   Record {cycle === "qc-im" ? "Pass" : "Fail"} in Rig checks
@@ -1024,6 +1182,17 @@ export function LabelStation({
             </form>)}
             <Options readOnly={readOnly}>
             <aside aria-label="Label setup and preview">
+              <div className="qh-seg dark qh-paper-mode" role="group" aria-label="Printer setup">
+                <button type="button" aria-pressed={thermal} onClick={() => setThermal(true)}>
+                  Thermal roll
+                </button>
+                <button type="button" aria-pressed={!thermal} onClick={() => { calibration.setDraft(null); setThermal(false); }}>
+                  Custom settings
+                </button>
+              </div>
+              {thermal ? (
+                <ThermalSettings {...calibration} />
+              ) : <>
               <div className="qh-setup">
                 <div className="qh-setup-head">
                   <label htmlFor="qh-size">Sticker size and gap</label>
@@ -1193,19 +1362,20 @@ export function LabelStation({
                   Monochrome (B&W)
                 </button>
               </div>
+              </>}
 
               <div className="qh-live-head">
                 <div>
                   <b>
-                    Live {setup.w} × {setup.h} mm label
+                    Live {thermal ? paper : `${setup.w} × ${setup.h} mm`} handoff label
                   </b>
                   <span>
-                    {setup.feed}° print rotation ·{" "}
-                    {setup.roll === "gap"
+                    {thermal ? `${setup.feed === "0" ? (tall ? "Vertical" : "Horizontal") + " label" : setup.feed + "° print rotation"} · Roll feeds vertically` :
+                      `${setup.feed}° print rotation · ${setup.roll === "gap"
                       ? "die-cut roll"
                       : setup.roll === "mark"
                         ? "black mark roll"
-                        : "continuous roll"}
+                        : "continuous roll"}`}
                   </span>
                 </div>
                 {ready.length > 1 && (
@@ -1234,48 +1404,54 @@ export function LabelStation({
                   </div>
                 )}
               </div>
-              <div className="qh-stage">
+              <div className={`qh-stage${thermal ? " qh-thermal-stage" : ""}`}>
                 <Sticker
                   item={previewItem}
                   setup={setup}
+                  thermal={thermal}
                   maxH={tall ? 290 : 210}
                 />
               </div>
 
-              <button
-                type="button"
-                className="qh-link"
-                onClick={() =>
-                  setLabels({
-                    title: "Test print · No inventory change",
-                    reprint: false,
-                    items: [
-                      {
-                        id: "test",
-                        ic: "TEST",
-                        name: "TEST",
-                        city: "Alignment only",
-                        cycle,
-                        remark: "",
-                        at: now,
-                        recipient: "",
-                        copies: 2,
-                      },
-                    ],
-                  })
-                }
-              >
-                Test print · 2 labels · No inventory change
-              </button>
-              <p className="qh-fine">1.5 mm safe margin · Keep the roll straight between the guides. Use Centre for standard alignment.</p>
+              <div className="qh-print-tools">
+                <FeedButton setup={setup} />
+                {thermal && <button type="button" className="qh-btn qh-test-roll" onClick={() => testRoll(3)}>
+                  Test 3 stickers
+                </button>}
+                <button
+                  type="button"
+                  className="qh-btn"
+                  onClick={() => testRoll(1)}
+                >
+                  <Printer size={16} />
+                  Test print · {thermal ? "1 label" : "2 labels"}
+                </button>
+              </div>
+              {thermal ? (
+                <p className="qh-fine">Set the printer to <strong>{feedWidth} mm wide × {pageHeight} mm high</strong> with gap sensing. Print at 100% without extra rotation.</p>
+              ) : <p className="qh-fine"><strong>Printer paper: {paper}.</strong> {gapHint} Print at 100% with one page per sheet.</p>}
+              <p className="qh-fine">Feed and test print do not change inventory.</p>
               {!readOnly && <>
+              <button
+                className="qh-primary qh-print-only"
+                disabled={lookingUp || busy}
+                type="button"
+                onClick={printOnly}
+              >
+                <Printer size={17} />
+                {lookingUp ? "Checking IC numbers…" : "Print labels only"}
+              </button>
+              <p className="qh-fine">
+                Uses each rig’s latest QC result, including QC passed and RTD.
+                No handoff or receipt needed.
+              </p>
               {failure && (
                 <p className="err" role="alert">
                   {failure}
                 </p>
               )}
               <button
-                disabled={busy || readOnly || noLocalIM}
+                disabled={busy || lookingUp || readOnly || noLocalIM}
                 type="submit"
                 form="qh-form"
                 className="qh-primary"
@@ -1449,7 +1625,7 @@ export function LabelStation({
                   <th>Status</th>
                   <th>Reason / remarks</th>
                   <th>Saved on (IST)</th>
-                  <th>{readOnly ? "Reprint" : "Next step / reprint"}</th>
+                  <th>{readOnly ? "Reprint / validity" : "Next step / reprint / validity"}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1478,7 +1654,7 @@ export function LabelStation({
                       </button>
                     </td>
                     <td className="c-name">
-                      {CYCLE[r.cycle].prefix} - {r.name}
+                      {labelName(r)}
                     </td>
                     <td className="c-city">{r.city}</td>
                     <td className="c-badge">
@@ -1508,7 +1684,7 @@ export function LabelStation({
                         )}
                         <button
                           type="button"
-                          className="qh-btn"
+                          className="qh-btn qh-reprint"
                           onClick={() =>
                             setLabels({
                               title: "Reprint preview",
@@ -1520,6 +1696,15 @@ export function LabelStation({
                           <Printer size={14} />
                           Reprint
                         </button>
+                        <LabelValidity
+                          id={r.id}
+                          ic={r.ic}
+                          value={validity(r)}
+                          editable={!readOnly && canReviewLabel(role, r.cycle)}
+                          onSaved={value => setReviews(prev =>
+                            new Map(prev).set(r.id, { value, stamp })
+                          )}
+                        />
                       </div>
                     </td>
                   </tr>
@@ -1563,10 +1748,14 @@ export function LabelStation({
                   {i === 0 && <em>Latest label</em>}
                 </div>
                 <p>
-                  {CYCLE[r.cycle].prefix} - {r.name}, {r.city} → {r.recipient}
+                  {r.officer ? `${r.sender} → ${r.recipient}` : `${labelName(r)}, ${r.city} → ${r.recipient}`}
                 </p>
+                {r.officer && <p>{r.officer} · {r.city}</p>}
                 {r.remark && <p>{r.remark}</p>}
                 <small>Sent {ist(r.at)}</small>
+                {validity(r) !== null && (
+                  <small>Label: {validity(r) ? "Valid" : "Invalid"}</small>
+                )}
                 {r.end !== null ? (
                   <p className="qh-received">Received by {r.receivedBy || "Unknown"} · {ist(r.end)} · {elapsed(r.end - r.at)}</p>
                 ) : r.rank === 1 ? (
@@ -1596,41 +1785,71 @@ export function LabelStation({
       {labels && (
         <Modal
           title={labels.title}
-          note={`${plural(labelTotal, "label")}, ${setup.w} × ${setup.h} mm, ${setup.mono ? "monochrome" : "colour"}. Gap ${setup.gap} mm · Page ${feedWidth} × ${pitch} mm. Print at 100%, no margins or headers. Turn off fit to page.`}
+          note={`${plural(labelTotal, "label")} · ${setup.mono ? "Monochrome" : "Colour"} · ${setup.gap} mm gap · One sticker per page`}
           onClose={() => setLabels(null)}
         >
-          <div className="qh-sheet">
-            {labels.items.map((x) => (
+          <div className={`qh-sheet${thermal ? " qh-roll-list" : ""}`}>
+            {labels.items.map((x, index) => (
               <figure key={x.id}>
-                <Sticker item={x} setup={setup} maxW={300} maxH={190} />
+                <Sticker item={x} setup={setup} thermal={thermal} maxW={thermal ? 352 : 300} maxH={thermal ? 210 : 190} />
                 <figcaption>
                   IC-{x.ic}
+                  {x.currentRig && ` · ${x.currentRig.status}`}
                   {!labels.reprint && x.copies > 1
                     ? ` · ${x.copies} copies`
                     : ""}
                 </figcaption>
+                {thermal && labelTotal > 1 && <button type="button" className="qh-btn qh-single-label"
+                  disabled={printing} onClick={() => outputLabels(false, index)}>
+                  <Printer size={15} /> Print this sticker only
+                </button>}
+                {thermal && (
+                  <button type="button" className="qh-btn qh-save-label" disabled={printing}
+                    aria-label={`Save IC-${x.ic} as a ${paper} PNG`}
+                    onClick={async () => {
+                      setPrinting(true);
+                      try {
+                        await saveThermalImage(index, labels.items.length, x.ic, setup);
+                      } catch {
+                        window.alert("Could not save this label image. Check your connection and try again.");
+                      } finally {
+                        setPrinting(false);
+                      }
+                    }}>
+                    Save label image (PNG)
+                  </button>
+                )}
               </figure>
             ))}
           </div>
-          <footer>
+          <div className="qh-printer-guide">
+            <strong>Printer paper: {paper}</strong>
+            {thermal ? <>
+              <p>In printer preferences, choose label mode: {feedWidth} mm across × {pageHeight} mm along the roll, {setup.gap} mm gap. Do not include the gap in the height.</p>
+              <p>Print at 100%, 1 page per sheet, 1 copy. Set margins to None. Turn off rotation, headers and footers.</p>
+              {labelTotal > 1 && <p>Prints down the roll, one sticker per page. Turn off multiple pages per sheet in the printer settings.</p>}
+              <p><strong>Does each sticker print lower than the last?</strong> Select Gap or Die-cut instead of Continuous and calibrate the printer’s gap sensor. Press the printer’s Feed button twice. Each press should advance exactly one sticker and stop at the same edge.</p>
+            </> : <>
+              <p>{gapHint}</p>
+              <p>Choose Actual size (100%), 1 page per sheet and 1 copy. Turn off Fit to page and auto-rotation.</p>
+            </>}
+          </div>
+          <footer className="qh-print-footer">
+            <FeedButton setup={setup} disabled={printing} />
+            <button type="button" className="qh-btn" disabled={printing} onClick={() => outputLabels(true)}>
+              Download PDF
+            </button>
             <button
               type="button"
               className="qh-primary"
-              onClick={async () => {
-                try {
-                  await printRun(
-                    setup,
-                    labels!.items.map((i) => (labels!.reprint ? 1 : i.copies)),
-                  );
-                } catch {
-                  window.alert("Unable to open the printer. Please retry.");
-                }
-              }}
+              disabled={printing}
+              onClick={() => outputLabels(false)}
             >
               <Printer size={16} />
-              Print {plural(labelTotal, "label")}
+              {printing ? "Preparing…" : `Print ${plural(labelTotal, "label")}`}
             </button>
           </footer>
+          <p className="qh-fine">If the print dialog doesn’t open, download the PDF and print it at actual size. Feed prints one blank sticker.</p>
         </Modal>
       )}
       <div className="qh-toast-wrap" role="status">

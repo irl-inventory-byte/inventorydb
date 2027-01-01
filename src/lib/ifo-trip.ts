@@ -10,7 +10,7 @@
  * straight to the other hub. The IM of the destination city then counts the items and confirms "all correct"
  * or "short".
  *
- * Return to Bangalore (user 2026-12-21): the desk can add a return when creating a trip. It is its own trip row
+ * Return to the starting hub: the desk can add a return when creating a trip. It is its own trip row
  * (return_of = the going trip) with the same steps, shown to the IFO once they reach the other city's hub;
  * the IM of the city they return to counts the items.
  */
@@ -139,6 +139,8 @@ export interface IfoTrip {
   stop_results?: Record<string, StopCheck>;
   stop_key?: 'arrived' | `stop_${number}`;
   stop_number?: number;
+  /** Derived for later deliveries only; the original flight check-ins belong to the first leg. */
+  inbound?: { departedAt?: string; hubEta?: string };
   trip_note?: string;
   trip_id: string;
   ifo_id: string;
@@ -222,6 +224,9 @@ export function whereNow(t: IfoTrip): { text: string; tone: "grey" | "amber" | "
   if (t.result === "ok") return { text: "Reached, all items correct", tone: "green" };
   if (t.result === "short") return { text: "Reached, items short", tone: "red" };
   if (t.checkins.arrived) return { text: `Reached ${t.to_city} hub, to check`, tone: "green" };
+  if (t.inbound) return t.inbound.departedAt
+    ? { text: `Left ${t.from_city} hub · Next: ${t.to_city}`, tone: "amber" }
+    : { text: `Awaiting departure from ${t.from_city} hub`, tone: "grey" };
   if (t.stops?.length) {
     const next = t.stops.findIndex((_,i) => !t.checkins[`stop_${i+1}`]);
     if (next > 0) {
@@ -334,14 +339,20 @@ export function lastCheckIn(t: Pick<IfoTrip, "checkins">): string {
 
 export function ifoTurns(ifos: { person_id: string; name: string }[], trips: IfoTrip[], nowMs: number): IfoTurn[] {
   const nowIst = new Date(nowMs + 5.5 * 3_600_000).toISOString().slice(0, 7);
+  const byIfo = new Map<string, IfoTrip[]>();
+  for (const trip of trips) {
+    if (trip.cancel_at) continue;
+    const group = byIfo.get(trip.ifo_id);
+    if (group) group.push(trip);
+    else byIfo.set(trip.ifo_id, [trip]);
+  }
   const out = ifos.map((p): IfoTurn => {
     let last = "";
     let trips_ = 0;
     let month = 0;
     let onTrip = false;
     let nextAt = "";
-    for (const t of trips) {
-      if (t.ifo_id !== p.person_id || t.cancel_at) continue;
+    for (const t of byIfo.get(p.person_id) ?? []) {
       const leave = leaveAt(t);
       const seen = lastCheckIn(t);
       const finished = !!t.checkins?.arrived || !!t.result;

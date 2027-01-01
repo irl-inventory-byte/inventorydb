@@ -2,11 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { QcCheck, QcSheetData } from "@/lib/qc-sheet";
+import { istHourOf } from "@/lib/time";
 import { Icon, type IconName } from "../dashboard/icons";
 import QcTrend from "./QcTrend";
+import { last24Hours } from "./trend-data";
 import s from "./qc.module.css";
 
-type Period = "today" | "yesterday" | "7" | "30" | "month" | "all";
+type Period = "today" | "24h" | "yesterday" | "7" | "30" | "month" | "all";
 const FEED = 60;
 type Tally = { t: number; p: number; f: number };
 
@@ -26,7 +28,7 @@ const add = (o: Tally, r: QcCheck) => {
 };
 
 /** Part 1 of the QC dashboard page: the numbers, cities, fail reasons and operators. */
-export default function QcDashboard({ data, today }: { data: QcSheetData; today: string }) {
+export default function QcDashboard({ data, today, now }: { data: QcSheetData; today: string; now: number }) {
   const [period, setPeriod] = useState<Period>("today");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -44,15 +46,18 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
 
   const [a, b] = useMemo((): [string, string] => {
     if (from || to) return [from || "0000", to || "9999"];
-    if (period === "today") return [today, today];
+    if (period === "today" || period === "24h") return [today, today];
     if (period === "yesterday") return [addDays(today, -1), addDays(today, -1)];
     if (period === "month") return [`${today.slice(0, 8)}01`, today];
     if (period === "all") return ["0000", "9999"];
     return [addDays(today, 1 - Number(period)), today];
   }, [period, from, to, today]);
 
+  const rolling = useMemo(() =>
+    period === "24h" && !from && !to ? last24Hours(data.checks, now, city) : null,
+  [period, from, to, data.checks, now, city]);
   const v = useMemo(() => {
-    const rows = data.checks.filter((r) => r[0] >= a && r[0] <= b && (!city || r[2] === city));
+    const rows = rolling?.rows ?? data.checks.filter((r) => r[0] >= a && r[0] <= b && (!city || r[2] === city));
     const pass = rows.filter((r) => r[4] === "Pass");
     const fail = rows.filter((r) => r[4] === "Fail");
     const damaged = rows.filter((r) => r[5]);
@@ -84,7 +89,7 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
       cities: [...byCity.entries()].sort((x, y) => y[1].t - x[1].t),
       ops: [...byOp.entries()],
     };
-  }, [data, a, b, city]);
+  }, [data, a, b, city, rolling]);
 
   const board = useMemo(
     () =>
@@ -124,8 +129,10 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
         <div className={s.filters}>
           <label>
             Period
-            <select value={period} onChange={(e) => pickPeriod(e.target.value as Period)}>
+            <select value={from || to ? "custom" : period} onChange={(e) => pickPeriod(e.target.value as Period)}>
+              {(from || to) && <option value="custom" disabled>Custom dates</option>}
               <option value="today">Today</option>
+              <option value="24h">Last 24 hours</option>
               <option value="yesterday">Yesterday</option>
               <option value="7">Last 7 days</option>
               <option value="30">Last 30 days</option>
@@ -164,7 +171,11 @@ export default function QcDashboard({ data, today }: { data: QcSheetData; today:
             {kpi("Fail rate", pct(v.fail.length, v.rows.length), v.fail, "activity", s.bad)}
           </div>
           <section className={s.trend}>
-            <QcTrend rows={v.rows} />
+            <QcTrend
+              rows={v.rows}
+              rolling={rolling}
+              todayHour={!rolling && a === today && b === today ? istHourOf(now) : undefined}
+            />
           </section>
         </div>
 

@@ -28,8 +28,37 @@ const COLS =
 export async function listTrips(where: { ifoId?: string } = {}): Promise<IfoTrip[]> {
   const res = where.ifoId
     ? await pool().query<IfoTrip>(`select ${COLS} from ifo_trips where ifo_id = $1 order by created_at desc limit 200`, [where.ifoId])
-    : await pool().query<IfoTrip>(`select ${COLS} from ifo_trips order by created_at desc limit 500`);
+    : await pool().query<IfoTrip>(`select ${COLS} from ifo_trips order by created_at desc, trip_id desc limit 500`);
   return res.rows;
+}
+
+/** Rank only the scheduling fields in the same 200-trip window as My trip.
+ * Keep the decision and the two possible detail reads in one fresh snapshot. */
+export async function currentTrip(ifoId: string) {
+  if (!ifoId) return { trip: undefined, going: undefined, more: 0 };
+  const { rows } = await pool().query<IfoTrip & { selected: boolean; open_count: number }>(
+    `with recent as materialized (
+       select trip_id, return_of, travel_date, travel_time, created_at, cancel_at,
+              result <> '' or checkins->>'arrived' is not null as finished
+       from ifo_trips where ifo_id = $1 order by created_at desc, trip_id desc limit 200
+     ), ranked as (
+       select t.*, not t.finished and (g.trip_id is null or g.finished or g.cancel_at <> '') as ready
+       from recent t left join recent g on g.trip_id = t.return_of
+       where t.cancel_at = ''
+     ), chosen as (
+       select trip_id, return_of, (count(*) filter (where ready) over ())::int as open_count
+       from ranked order by ready desc, case when ready then travel_date end,
+         case when ready then travel_time end, case when ready then created_at end,
+         created_at desc, trip_id desc limit 1
+     )
+     select ${COLS}, trip_id = (select trip_id from chosen) as selected,
+            (select open_count from chosen) as open_count
+     from ifo_trips where ifo_id = $1 and trip_id in (
+       select trip_id from chosen union all
+       select trip_id from recent where trip_id = (select nullif(return_of, '') from chosen)
+     )`, [ifoId]);
+  const trip = rows.find(row => row.selected);
+  return { trip, going: rows.find(row => !row.selected), more: Math.max(0, (trip?.open_count ?? 0) - 1) };
 }
 
 /** Every trip not cancelled (no row limit), for the "who to send next" counts. Only the columns those need. */

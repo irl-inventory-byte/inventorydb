@@ -1,4 +1,5 @@
 import type { QcCheck } from "@/lib/qc-sheet";
+import { istDay } from "@/lib/time";
 
 const dayMs = 86_400_000;
 const dateLabel = new Intl.DateTimeFormat("en-GB", {
@@ -12,8 +13,56 @@ const monthLabel = new Intl.DateTimeFormat("en-GB", {
   year: "2-digit",
 });
 
+const minute = 60_000;
+const hour = 60 * minute;
+const istClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const istStamp = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata", day: "numeric", month: "short",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+/** The sheet records local minutes, so include the current minute and the
+ * 1,439 before it. The chart and dashboard counts use exactly the same rows. */
+export function last24Hours(checks: QcCheck[], now: number, city: string) {
+  const end = (Math.floor(now / minute) + 1) * minute;
+  const start = end - dayMs;
+  const firstDay = istDay(start);
+  const lastDay = istDay(end - minute);
+  const points = Array.from({ length: 24 }, (_, i) => {
+    const at = start + i * hour;
+    return {
+      label: istClock.format(at),
+      detail: `${istStamp.format(at)}–${istClock.format(at + hour - minute)}`,
+      pass: 0,
+      fail: 0,
+    };
+  });
+  const rows: QcCheck[] = [];
+  let missing = 0;
+  for (const row of checks) {
+    if ((city && row[2] !== city) || row[0] < firstDay || row[0] > lastDay) continue;
+    const time = /^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(?:\+05:30)?$/.exec(row[8]);
+    if (!time || time[1] !== row[0]) {
+      missing++;
+      continue;
+    }
+    const at = Date.parse(`${row[8].slice(0, 16)}:00+05:30`);
+    if (!(at >= start && at < end)) continue;
+    rows.push(row);
+    const point = points[Math.floor((at - start) / hour)];
+    if (row[4] === "Pass") point.pass++;
+    if (row[4] === "Fail") point.fail++;
+  }
+  return {
+    rows, points, missing,
+    unit: `${istStamp.format(start)} – ${istStamp.format(end - minute)} IST`,
+  };
+}
+
 /** Use the check day for date ranges and the local entry time for one day. */
-export function trendData(rows: QcCheck[]) {
+export function trendData(rows: QcCheck[], fullDay = false) {
   let start = Infinity,
     end = -Infinity;
   const days = rows.map((row) => {
@@ -24,7 +73,7 @@ export function trendData(rows: QcCheck[]) {
     }
     return day;
   });
-  const hourly = start === end;
+  const hourly = fullDay || start === end;
   const monthly = end - start > 62;
   const unit = hourly ? "Hourly · IST" : monthly ? "Monthly" : "Daily";
   const groups = new Map<number, { pass: number; fail: number }>();
@@ -49,9 +98,9 @@ export function trendData(rows: QcCheck[]) {
   });
   const keys = [...groups.keys()].sort((a, b) => a - b);
   const points = [];
-  if (keys.length) {
-    const first = keys[0],
-      last = keys[keys.length - 1];
+  if (fullDay || keys.length) {
+    const first = fullDay ? 0 : keys[0],
+      last = fullDay ? 23 : keys[keys.length - 1];
     // Bound an all-time plot even if a sheet date was entered in the wrong century.
     const stride = Math.max(1, Math.ceil((last - first + 1) / 120));
     for (let key = first; key <= last; key += stride) {

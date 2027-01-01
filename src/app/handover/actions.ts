@@ -22,6 +22,7 @@ import {
 import type { Item, Role, TabRows } from "@/lib/schema";
 import { collectIds } from "@/lib/scan";
 import { archiveReceipt } from "@/lib/receipt-archive";
+import { checkoutNote } from "@/lib/receipt-accessories";
 import { HANDLER_ROLES, RECEIVE_ROLES, SEND_ROLES, handoverStoreFor } from "@/lib/access";
 import { getStore } from "@/lib/store";
 import { peopleActingAs } from "@/lib/roles";
@@ -491,17 +492,15 @@ async function sendChecked(formData: FormData, hwOutcome: string, desk = false, 
       if (plan.errors.length) return plan;
 
       // Use the planned custody, not the submitted role. Pending rigs can also
-      // have a separate receive batch here; only the FO receipt gets this note.
+      // have a separate receive batch here; only the FO receipt gets accessories.
       const checkout = plan.events.filter(e => e.action === "check_out" && e.status_after === "with_fo");
       if (checkout.length) {
         const answers = formData.getAll("maskAndHeadcap");
         if (answers.length !== 1 || (answers[0] !== "yes" && answers[0] !== "no")) {
           return { events: [], items: [], errors: ["Choose Yes or No for Face Mask and Headcap before FO checkout."] };
         }
-        if (answers[0] === "yes") {
-          for (const event of checkout) {
-            event.note = ["Face Mask and Headcap issued to the FO.", event.note].filter(Boolean).join(" ");
-          }
+        for (const event of checkout) {
+          event.note = checkoutNote(event.note, answers[0] === "yes");
         }
       }
       return plan;

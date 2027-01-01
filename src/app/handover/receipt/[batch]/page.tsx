@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { toDataURL as qrToDataURL } from "qrcode";
 import { requireRole } from "@/lib/authz";
 import { formatPrice, summarizeBatch } from "@/lib/receipt";
+import { extraAccessoriesLine } from "@/lib/receipt-accessories";
 import { VIEW_ROLES, storeForAll } from "@/lib/access";
 import { formatIst } from "@/lib/time";
 import { RECEIPT_TYPE_TITLE, byReceiptType, receiptColumns } from "@/lib/receipt-columns";
@@ -510,6 +511,11 @@ export default async function ReceiptPage({
         {/* SEND RECEIPT: summary and total, always after the last item. */}
         {!ret && (
           <>
+            {summary.accessories && (
+              <p style={{ margin: "0 0 14px", breakInside: "avoid", breakAfter: "avoid" }}>
+                <strong>{extraAccessoriesLine}</strong>
+              </p>
+            )}
             <section
               style={{
                 display: "grid",

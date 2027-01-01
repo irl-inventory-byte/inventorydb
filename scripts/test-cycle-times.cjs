@@ -21,15 +21,20 @@ console.log('Cycle times and rendered summaries passed');
 assert.match(markup,/<table[^>]+aria-label="Average time by stage"/);
 assert.doesNotMatch(markup,/height:[\d.]+%/);
 const comparison = (data,all) => renderToStaticMarkup(createElement(StageTable,{data,all}));
-const mixed = {...data,lead:{average:430.6,count:210},wait:{average:0.25,count:165}};
+const mixed = {...data,lead:{average:430.6,count:210},prep:{average:263/60,count:65},wait:{average:4/60,count:165}};
+const panel = renderToStaticMarkup(createElement(CycleTimes,{data:mixed})).split('<article')[2].split('</article>')[0];
+assert.match(panel,/Rig preparation[^]*?<strong>4s<\/strong><small>165 tickets<\/small><span>FO arrived → rigs ready<\/span>/);
+assert.match(panel,/FO waiting for rigs<\/span><b>4m 23s<\/b>[^]*?Ready on arrival<\/span><b>1 of 165<\/b>/);
 const full = comparison(mixed,true);
 assert.equal(full.match(/scope="row"/g).length,6);
 assert.match(full,/Booking lead[^]*?<strong>7h 10m 36s<\/strong><\/td><td>210<\/td>/);
-assert.match(full,/FO wait for rigs[^]*?<strong>15s<\/strong><\/td><td>165<\/td>/);
 const checkout = comparison(mixed,false);
+for (const table of [full,checkout]) {
+  assert.match(table,/Rig preparation[^]*?FO arrived → rigs ready \(zero if already ready\)<\/small><\/th><td><strong>4s<\/strong><\/td><td>165<\/td>[^]*?FO waiting for rigs[^]*?Preparation started → rigs ready<\/small><\/th><td><strong>4m 23s<\/strong><\/td><td>65<\/td>/);
+}
 assert.equal(checkout.match(/scope="row"/g).length,4);
 assert.doesNotMatch(checkout,/Booking lead|FO clear out/);
-assert.match(checkout,/15s/);
+assert.match(checkout,/4s/);
 assert.match(render([{...sample,ready_at:''}]),/<strong>—<\/strong><\/td><td>0<\/td>/);
 assert.match(render([{...sample,ready_at:stamp(-2)}]),/<strong>0s<\/strong><\/td><td>1<\/td>/);
 const AnalyticsMore = require('../src/app/qc-tracker/AnalyticsMore').default;
@@ -37,7 +42,7 @@ const row = {...sample,booking_id:'first',fo_id:'officer',fo_name:'Sample',creat
 const hourly = renderToStaticMarkup(createElement(AnalyticsMore,{live:[row,{...row,booking_id:'second',issued_at:''}],keep:{},team:'',now:Date.parse(stamp(100))}));
 assert.doesNotMatch(hourly,/Rigs by IC number|Times issued/);
 assert.doesNotMatch(hourly,/By person|Avg \/ role/);
-assert.match(hourly,/What went wrong[^]*Peak hours · Average FO wait[^]*By IM person/);
+assert.match(hourly,/Repeat late FOs[^]*Peak hours · Average FO wait[^]*Late allocations \(after the Ops deadline\)[^]*Who is not following the process[^]*What went wrong[^]*By IM person/);
 assert.match(hourly,/Equipment \(selected dates\)[^]*From[^]*To[^]*Planned[^]*Issued/);
 assert.match(hourly,/14:00: 7m 00s · 1\/2 timed/);
 const bySeconds = seconds => renderToStaticMarkup(createElement(AnalyticsMore,{
@@ -54,7 +59,15 @@ const chart = renderToStaticMarkup(createElement(AnalyticsMore,{
   live:hourlyRows.reverse(),keep:{},team:'',now:Date.parse(stamp(300)),
 })).match(/<figure[^>]*aria-label="Average FO wait by arrival hour"[^]*?<\/details>/)[0];
 assert.deepEqual([...chart.matchAll(/scope="row">([^<]+)/g)].map(m=>m[1]),['14:00','15:00','16:00','17:00']);
-assert.match(chart,/<path d="M0,0 L33\.33\d*,50 L66\.66\d*,100"/);
+// Read each plotted x coordinate back as an IST hour on a fixed midnight–23:00 axis.
+const hourPaths = html => html.replace(/([ML])([\d.]+),/g,(_,op,x)=>`${op}${Number((Number(x)*23/100).toFixed(4))},`);
+const checkDay = html => assert.deepEqual([...html.matchAll(/data-hour="(\d+)"[^>]*><span>(\d\d:00)<\/span>/g)]
+  .map(m=>[Number(m[1]),m[2]]),Array.from({length:24},(_,i)=>[i,`${String(i).padStart(2,'0')}:00`]));
+checkDay(chart);
+assert.match(hourPaths(chart),/<path d="M14,0 L15,50 L16,100"/);
+assert.match(chart,/<linearGradient/);
+assert.match(chart,/Peak wait<\/span><strong>10m 00s<\/strong>[^]*<b>14:00 IST<\/b>/);
+assert.match(chart,/data-align="[^"]+" data-below="false">5m 00s<\/span>/);
 assert.doesNotMatch(chart,/stroke-dasharray|Dotted lines/);
 assert.match(chart,/16:00: 0s · 1\/1 timed/);
 assert.match(chart,/17:00: No recorded time · 0\/1 timed/);
@@ -63,15 +76,19 @@ const HourlyLine = require('../src/app/qc-tracker/TimeColumns').default;
 const plot = points=>renderToStaticMarkup(createElement(HourlyLine,{title:'Wait',points}));
 const hour = (h,value)=>({label:`${h}:00`,value,detail:value===null?'0/1 timed':'1/1 timed'});
 const gaps = plot([hour(10,0),hour(12,5),hour(13,null),hour(14,10)]);
-assert.match(gaps,/<path d="M0,100 M50,50 M100,0"/);
-assert.match(gaps,/<path d="M0,100 L50,50 M50,50 L100,0"[^>]*stroke-dasharray="[^"]+" stroke-linecap="round"/);
+assert.doesNotMatch(gaps,/<linearGradient/);
+assert.match(hourPaths(gaps),/<path d="M10,100 M12,50 M14,0"/);
+assert.match(hourPaths(gaps),/<path d="M10,100 L12,50 M12,50 L14,0"[^>]*stroke-dasharray="[^"]+" stroke-linecap="round"/);
 assert.match(gaps,/Dotted lines connect across hours with no recorded wait/);
 assert.match(gaps,/13:00: No recorded time/);
 const afternoon = plot([hour(12,10),hour(13,8),hour(15,1),hour(16,2)]);
-assert.match(afternoon,/<path d="M0,0 L25,20 M75,90 L100,80"/);
-assert.match(afternoon,/<path d="M25,20 L75,90"[^>]*stroke-dasharray/);
+assert.match(hourPaths(afternoon),/<path d="M12,0 L13,20 M15,90 L16,80"/);
+assert.match(hourPaths(afternoon),/<path d="M13,20 L15,90"[^>]*stroke-dasharray/);
+assert.match(hourPaths(afternoon),/<path d="M12,100 L12,0 L13,20 L13,100 Z M15,100 L15,90 L16,80 L16,100 Z" fill="url/);
 assert.doesNotMatch(afternoon,/aria-label="14:00:/);
-assert.match(plot([hour(10,0)]),/<path d="M50,100"/);
+assert.match(hourPaths(plot([hour(10,0)])),/<path d="M10,100"/);
+assert.match(plot([hour('00',0),hour(23,10)]),/<path d="M0,100 M100,0"/);
+for (const points of [[],[hour(10,null)],[hour(10,0)]]) checkDay(plot(points));
 assert.doesNotMatch(plot([hour(10,null)]),/<svg|NaN|Infinity/);
 console.log('Stage comparison and hourly wait charts passed');
 

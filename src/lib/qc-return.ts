@@ -165,7 +165,7 @@ export type ReturnCycle = {
   batch: string;
   checkout: string;
   receiver: string;
-  team?: "IM" | "QC";
+  team?: "IM" | "QC" | "Ops";
   reservation?: true;
   returnedAt: string;
   reason: string;

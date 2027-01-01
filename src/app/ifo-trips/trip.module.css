@@ -333,3 +333,49 @@
 .stopHead label { flex: 1; min-width: 130px; }
 .stopItem { padding-block: 6px; border-top: 1px solid var(--edge); font-size: .9rem; }
 .stops button, .stops select, .stopItem input { min-height: 44px; }
+
+@media (max-width: 700px) {
+  .tripList, .tripList tbody { display: block; }
+  .tripList thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .tripList tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px 12px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--grid);
+  }
+  .tripList tbody tr td {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+    min-width: 0;
+  }
+  .tripList tbody td.travelDay { grid-area: 1 / 2; text-align: right; }
+  .tripList tbody td:nth-child(2), .tripList tbody td:nth-child(n+8) { grid-column: 1 / -1; }
+  .tripList td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: .8rem;
+    color: var(--muted-text);
+  }
+  .tripList td[data-label="Items"]::before { display: inline; margin-right: 6px; }
+  .tripList tbody td:last-child:empty { display: none; }
+}
+.historyPages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  margin: 8px 0;
+}
+.historyPages a { padding: 11px 14px; }

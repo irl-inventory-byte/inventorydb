@@ -14,6 +14,7 @@ import { ROLE_LABELS, STATUS_LABELS } from "./labels";
 import type { Role } from "./schema";
 import { LOGO_HEIGHT, LOGO_PATHS, LOGO_WIDTH } from "./receipt-logo";
 import { formatPrice, summarizeBatch, type BatchSummary } from "./receipt";
+import { extraAccessoriesLine } from "./receipt-accessories";
 import { sendReceiptEmail, type ReceiptEmailResult } from "./receipt-email";
 import { bagAuthorizationFromReceipt, fillBagAuthorization } from "./bag-authorization";
 import { kannadaDetails } from "./translate-kannada";
@@ -511,7 +512,12 @@ export async function buildReceiptPdf(
   const sumWidth = 260;
   const sumX = margin + contentWidth - sumWidth;
   const sumHeight = 70 + (returnedCount > 0 ? 16 : 0);
-  ensureSpace(sumHeight + 10);
+  const accessoriesHeight = summary.accessories ? 28 : 0;
+  ensureSpace(sumHeight + 10 + accessoriesHeight);
+  if (summary.accessories) {
+    text(extraAccessoriesLine, margin, 10.5, bold);
+    y -= accessoriesHeight;
+  }
 
   page.drawRectangle({
     x: sumX,

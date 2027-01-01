@@ -1,5 +1,6 @@
 ﻿import nodemailer from "nodemailer";
 import type { BatchSummary } from "./receipt";
+import { extraAccessoriesLine } from "./receipt-accessories";
 import { getStore } from "./store";
 import { formatIst } from "./time";
 import { acknowledgmentText } from "./acknowledgment-text";
@@ -164,7 +165,7 @@ async function emailsByPersonId(): Promise<Map<string, string>> {
   return out;
 }
 
-function escapeHtml(value: string) {
+export function escapeHtml(value: string) {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -194,7 +195,7 @@ export function isEmailSettingsError(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EAUTH";
 }
 
-function transport() {
+export function createSmtpTransport() {
   const user = process.env.SMTP_USER;
   const pass = (process.env.SMTP_PASS ?? "").replace(/\s+/g, "");
   if (!user || !pass) {
@@ -304,6 +305,7 @@ export async function sendReceiptEmail(options: {
     `Sent to: ${sentToLabel}`,
     `Date & time: ${when}`,
     `Items: ${itemCount}`,
+    ...(summary.accessories ? [extraAccessoriesLine] : []),
     `Total listed penalty amount: ${totalPenalty}`,
     "",
     `View the receipt online: ${receiptUrl}`,
@@ -337,6 +339,7 @@ export async function sendReceiptEmail(options: {
     ${row("Sent to", sentToLabel)}
     ${row("Date & time", when)}
     ${row("Items", String(itemCount))}
+    ${summary.accessories ? `<tr><td colspan="2" style="padding:4px 0"><strong>${escapeHtml(extraAccessoriesLine)}</strong></td></tr>` : ""}
     ${row("Total listed penalty amount", totalPenalty)}
   </table>
   <p style="margin:16px 0"><a href="${escapeHtml(receiptUrl)}">View the receipt online</a></p>
@@ -366,7 +369,7 @@ export async function sendReceiptEmail(options: {
   }
 </div>`;
 
-  await transport().sendMail({
+  await createSmtpTransport().sendMail({
     from: process.env.MAIL_FROM || process.env.SMTP_USER,
     to: sentTo,
     subject,

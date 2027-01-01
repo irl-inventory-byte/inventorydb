@@ -18,7 +18,7 @@ const JUMPS: { id: string; label: string; icon: IconName }[] = [
 ];
 
 /** QC dashboard page, in two parts (user 2026-12-23): 1 Dashboard, 2 QC Record. */
-export default function QcPage({ data, today, view: initial, userName }: { data: QcSheetData; today: string; view: QcView; userName: string }) {
+export default function QcPage({ data, today, now, view: initial, userName }: { data: QcSheetData; today: string; now: number; view: QcView; userName: string }) {
   const router = useRouter();
   const path = usePathname();
   const [view, setView] = useState<QcView>(initial);
@@ -97,7 +97,7 @@ export default function QcPage({ data, today, view: initial, userName }: { data:
         </div>
       </aside>
 
-      {view === "dashboard" ? <QcDashboard data={data} today={today} /> : <QcEntries data={data} today={today} />}
+      {view === "dashboard" ? <QcDashboard data={data} today={today} now={now} /> : <QcEntries data={data} today={today} />}
     </div>
   );
 }

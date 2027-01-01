@@ -17,7 +17,7 @@ run = "AUTH_URL=${AUTH_URL:-https://$REPLIT_DEV_DOMAIN} npm run dev"
 [services.production]
 
 [services.production.build]
-args = [ "bash", "-c", "cd artifacts/inventorydb && npm ci && npm run build" ]
+args = [ "bash", "artifacts/inventorydb/scripts/build-prod.sh" ]
 
 [services.production.build.env]
 NODE_ENV = "production"

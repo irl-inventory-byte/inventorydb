@@ -52,6 +52,38 @@ export default function AnalyticsMore({ live, team, keep, equipmentRows = live }
         </tbody>
       </Section>
 
+      <section className={c.chartBox}>
+        <HourlyWaitLine title="Average FO wait by arrival hour" points={peak} />
+      </section>
+
+      <Section title="Late allocations (after the Ops deadline)" note={`${lateAlloc.length} late allocation(s) in the selected dates.`}>
+        <thead><tr><th>Ops person</th><th>Late allocations</th><th>Total allocations</th><th>Late %</th></tr></thead>
+        <tbody>
+          {!opsRows.length && <Empty cols={4} text="No late allocations." />}
+          {opsRows.map(([name, o]) => (
+            <tr key={name}>
+              <td><b>{name}</b></td><td><span className={`${s.chip} ${s.red}`}>{o.late}</span></td><td>{o.total}</td>
+              <td>{Math.round((o.late / o.total) * 100)}%</td>
+            </tr>
+          ))}
+        </tbody>
+      </Section>
+      {lateAlloc.length > 0 && (
+        <div className={`${s.tableWrap} ${s.scrollBox}`}>
+          <table className={`${s.table} ${s.recTable}`}>
+            <thead><tr><th>Date</th><th>Ops person</th><th>FO</th><th>Allocated at</th><th>Flag</th></tr></thead>
+            <tbody>
+              {lateAlloc.slice(0, 500).map((b) => (
+                <tr key={b.booking_id}>
+                  <td>{istDay(t(b.report_at))}</td><td>{b.created_by_name || "—"}</td><td><b>{b.fo_name}</b></td>
+                  <td>{time(b.created_at)}</td><td><span className={`${s.chip} ${s.red}`}>Late allocation</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       <h2 className={s.secHead}>Who is not following the process</h2>
       <form method="get" className={s.row} style={{ alignItems: "flex-end" }}>
         {Object.entries(keep).filter(([, v]) => v).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
@@ -82,40 +114,6 @@ export default function AnalyticsMore({ live, team, keep, equipmentRows = live }
           </tbody>
         </table>
       </div>
-
-      <section className={c.chartBox}>
-        <h3>Peak hours · Average FO wait</h3>
-        <p className={s.muted}>Time from FO arrival to asset issue, grouped by arrival hour (IST).</p>
-        {peak.length ? <HourlyWaitLine title="Average FO wait by arrival hour" points={peak} /> : <p className={s.muted}>No arrivals for these filters.</p>}
-      </section>
-
-      <Section title="Late allocations (after the Ops deadline)" note={`${lateAlloc.length} late allocation(s) in the selected dates.`}>
-        <thead><tr><th>Ops person</th><th>Late allocations</th><th>Total allocations</th><th>Late %</th></tr></thead>
-        <tbody>
-          {!opsRows.length && <Empty cols={4} text="No late allocations." />}
-          {opsRows.map(([name, o]) => (
-            <tr key={name}>
-              <td><b>{name}</b></td><td><span className={`${s.chip} ${s.red}`}>{o.late}</span></td><td>{o.total}</td>
-              <td>{Math.round((o.late / o.total) * 100)}%</td>
-            </tr>
-          ))}
-        </tbody>
-      </Section>
-      {lateAlloc.length > 0 && (
-        <div className={`${s.tableWrap} ${s.scrollBox}`}>
-          <table className={`${s.table} ${s.recTable}`}>
-            <thead><tr><th>Date</th><th>Ops person</th><th>FO</th><th>Allocated at</th><th>Flag</th></tr></thead>
-            <tbody>
-              {lateAlloc.slice(0, 500).map((b) => (
-                <tr key={b.booking_id}>
-                  <td>{istDay(t(b.report_at))}</td><td>{b.created_by_name || "—"}</td><td><b>{b.fo_name}</b></td>
-                  <td>{time(b.created_at)}</td><td><span className={`${s.chip} ${s.red}`}>Late allocation</span></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
 
       <Section title="IM time analysis" note="Handover time starts when IM opens Assets handover. Tickets without a separate start time are excluded from this metric." scroll={false}>
         <thead><tr><th>Metric</th><th>Average</th><th>Fastest</th><th>Slowest</th><th>Tickets</th></tr></thead>

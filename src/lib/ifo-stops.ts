@@ -1,4 +1,4 @@
-import { cleanCounts, TRIP_ITEMS, type IfoTrip, type ItemCounts, type DeliveryStop, type StopCheck } from './ifo-trip';
+import { cleanCounts, modeOf, TRIP_ITEMS, type IfoTrip, type ItemCounts, type DeliveryStop, type StopCheck } from './ifo-trip';
 import { SHARED_CITY } from './ifo-cities';
 import { sameCity } from './booking-sheet';
 
@@ -31,19 +31,26 @@ export const arrivalKey = (tr: IfoTrip, index: number): 'arrived' | `stop_${numb
   index < (tr.stops?.length ?? 0) - 1 ? `stop_${index+1}` : 'arrived';
 export function arrivals(tr: IfoTrip) {
   const stops = tr.stops?.length ? tr.stops : [{city:tr.to_city,items:tr.items}];
-  return stops.map((s,i) => ({...s, key:arrivalKey(tr,i), number:i+1, photo:tr.checkins[arrivalKey(tr,i)]}));
+  return stops.map((stop, i) => {
+    const key = arrivalKey(tr, i);
+    // Only the first leg can include a flight. Subsequent legs start at the preceding delivery.
+    const fromCity = i === 0 ? tr.from_city : stops[i - 1].city;
+    const departure = i === 0 ? tr.checkins.left_hub : tr.checkins[`depart_${i}`];
+    const hubEta = i === 0 && modeOf(tr) === 'flight' ? tr.checkins.landed?.eta_at : departure?.eta_at;
+    return {...stop, key, number:i+1, photo:tr.checkins[key], fromCity, hubEta, departedAt:departure?.at};
+  });
 }
 
 /** Keep delivery keys stable. Never ask for a missing departure after a later arrival was saved. */
 export function hubSteps(tr: IfoTrip) {
   const stops = arrivals(tr);
   return stops.flatMap((stop, i) => {
-    const reach = {...stop, key:tr.stop_key ?? stop.key, departure:false};
+    const next = stops[i+1];
+    const reach = {...stop, key:tr.stop_key ?? stop.key, departure:false, nextCity:next?.city};
     const key = `depart_${tr.stop_number ?? stop.number}` as const;
     const photo = tr.checkins[key];
-    const next = stops[i+1];
     if (!photo && (!next || next.photo)) return [reach];
-    return [reach, {...stop, key, photo, departure:true}];
+    return [reach, {...reach, key, photo, departure:true}];
   });
 }
 
@@ -60,13 +67,15 @@ export function itemText(items: ItemCounts) {
 // A hub sees one delivery. Never substitute a different stop's check-in or result.
 export function deliveries(tr: IfoTrip): IfoTrip[] {
   if (!tr.stops?.length) return [tr];
-  return arrivals(tr).map(({city,items,key,photo,number})=>{
+  return arrivals(tr).map(({city,items,key,photo,number,fromCity,hubEta,departedAt})=>{
     const check = tr.stop_results?.[key];
     const {left_hub,airport,landed} = tr.checkins;
     const departure = `depart_${number}` as const;
     const photos = Object.fromEntries(Object.entries(tr.photos ?? {}).filter(([slot]) =>
       slot.startsWith('other_') || Object.hasOwn(items,slot)));
-    return {...tr, photos, stop_key:key, stop_number:number, to_city:city, items, stops:[], stop_results:{},
+    return {...tr, photos, stop_key:key, stop_number:number, from_city:fromCity, to_city:city, items, stops:[], stop_results:{},
+      // Share only the inbound timing, not another hub's departure photo or location.
+      inbound: number > 1 ? {departedAt, hubEta} : undefined,
       checkins:{left_hub,airport,landed,arrived:photo,
         ...(tr.checkins[departure] ? {[departure]:tr.checkins[departure]} : {})}, received:check?.received ?? {},
       received_at:check?.received_at ?? '',received_note:check?.received_note ?? '',
